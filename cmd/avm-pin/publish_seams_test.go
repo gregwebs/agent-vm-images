@@ -20,8 +20,8 @@ import (
 // publishSeamNames are the suite-only inputs a fixture build honours. Written out
 // rather than imported, because a shipped build cannot compile the tagged file: this
 // list is the contract the test holds.
-var publishSeamNames = []string{"fixture-seams", "AVM_PIN_FIXTURE_SEAMS", "pause-at",
-	"fail-write", "fail-restore"}
+var publishSeamNames = []string{"fixture-seams", "AVM_PIN_FIXTURE_SEAMS",
+	"AVM_PIN_FIXTURE_CAPTURE", "pause-at", "fail-write", "fail-restore"}
 
 func TestShippedPublishCarriesNoFixtureSeam(t *testing.T) {
 	shippedPath := buildAVMPin(t, "")

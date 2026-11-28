@@ -19,6 +19,7 @@ package publication
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -34,6 +35,13 @@ type FixtureSeams struct {
 	FailWrite int
 	// FailRestore is the destination index whose restore fails, or -1.
 	FailRestore int
+	// Capture names a directory a suite watches: the staged bytes this request carries
+	// are written there, and every copy the transaction attempts is appended to
+	// `copies.log` as `backup N`, `publish N` or `restore N`. The shell suites used to
+	// read that order out of a fake `cp`; with the publisher in Go, this is the same
+	// observation taken from the transaction's own hook, and it is compiled into the
+	// fixture build only.
+	Capture string
 }
 
 // NoFixtureSeams is a publication with no seam installed.
@@ -115,12 +123,18 @@ func parsePause(value string) (window, int, error) {
 }
 
 func (seams FixtureSeams) install(transaction *Transaction) {
-	if seams.FailWrite >= 0 || seams.FailRestore >= 0 {
+	if seams.Capture != "" {
+		captureStaged(transaction, seams.Capture)
+	}
+	if seams.Capture != "" || seams.FailWrite >= 0 || seams.FailRestore >= 0 {
 		real := transaction.copyFile
 		if real == nil {
 			real = copyFile
 		}
 		transaction.copyFile = func(source, destination string, mode os.FileMode) error {
+			if seams.Capture != "" {
+				logCopy(seams.Capture, transaction, source, destination)
+			}
 			// The source is what tells the two halves of a transaction apart: a
 			// publication reads from `staged/`, a restore reads a numbered backup.
 			if seams.FailWrite >= 0 && destinationAt(transaction, seams.FailWrite) == destination &&
@@ -152,6 +166,60 @@ func (seams FixtureSeams) install(transaction *Transaction) {
 		}
 		fmt.Fprintf(os.Stderr, "avm-pin-fixture: paused at %s\n", seams.Pause)
 		<-transaction.interrupted
+	}
+}
+
+// captureStaged writes the bytes this request carries, so a suite can compare what was
+// published with what was asked for instead of with a version number. Its failures go to
+// stderr and never to the publication: a fixture that cannot record is a suite bug, not a
+// maintainer's publication error.
+func captureStaged(transaction *Transaction, directory string) {
+	staged := filepath.Join(directory, "staged")
+	if err := os.MkdirAll(staged, 0o700); err != nil {
+		fmt.Fprintf(os.Stderr, "avm-pin-fixture: cannot capture the staged bytes: %v\n", err)
+		return
+	}
+	if err := os.WriteFile(filepath.Join(directory, "copies.log"), nil, 0o600); err != nil {
+		fmt.Fprintf(os.Stderr, "avm-pin-fixture: cannot truncate the copy log: %v\n", err)
+	}
+	for index, raw := range transaction.Staged {
+		if err := os.WriteFile(filepath.Join(staged, strconv.Itoa(index)), raw, 0o600); err != nil {
+			fmt.Fprintf(os.Stderr, "avm-pin-fixture: cannot capture staged %d: %v\n", index, err)
+		}
+	}
+}
+
+// logCopy appends one copy attempt, before it runs, so a refused restore is still part of
+// the recorded order.
+func logCopy(directory string, transaction *Transaction, source, destination string) {
+	kind, index := "", -1
+	for at, name := range transaction.Destinations {
+		switch {
+		case name == destination && strings.HasPrefix(source, transaction.stagedDir()):
+			kind, index = "publish", at
+		case name == destination && strings.HasPrefix(source, transaction.backupDir()):
+			kind, index = "restore", at
+		case name == source && strings.HasPrefix(destination, transaction.backupDir()):
+			kind, index = "backup", at
+		}
+		if kind != "" {
+			break
+		}
+	}
+	if kind == "" {
+		return
+	}
+	file, err := os.OpenFile(filepath.Join(directory, "copies.log"),
+		os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "avm-pin-fixture: cannot record the copy: %v\n", err)
+		return
+	}
+	if _, err := fmt.Fprintf(file, "%s %d\n", kind, index); err != nil {
+		fmt.Fprintf(os.Stderr, "avm-pin-fixture: cannot record the copy: %v\n", err)
+	}
+	if err := file.Close(); err != nil {
+		fmt.Fprintf(os.Stderr, "avm-pin-fixture: cannot record the copy: %v\n", err)
 	}
 }
 

@@ -443,6 +443,15 @@ trap only up to the `exec`, for the staging failures that end the run before the
 publisher exists, and the publisher disposes of the caller's scratch itself (a decided
 outcome removes it; anything else retains and prints it).
 
+`--owner` is a recursive delete driven by an argument, so the publisher removes a
+caller's scratch only when the handover is proved: the script writes a fresh random token
+into the directory (`script/build/publication-handover.sh`) and passes the same token as
+`--owner-token`, and a directory whose marker does not hold it is reported once and left
+alone, on success and on failure. The proof is content, never the shape of the path.
+Because the `exec` takes the caller's EXIT trap with it, every pre-publication refusal the
+adapter returns also disposes of a proved scratch; a leak would be a directory nothing
+names.
+
 `script/build/avm-pin.sh` is the one owner of the writer's build line: `go -C` so a
 caller's relative argv keeps its meaning, the `example_fixture` variant at its own
 path, and PATH's `avm-pin` for a tree without `cmd/avm-pin` — the rule

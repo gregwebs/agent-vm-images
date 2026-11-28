@@ -39,7 +39,10 @@ grep -Fq 're-pin deliberately with upgrade-plugins.sh' "$work/log"
 [ ! -e "$CALLS" ]
 : >"$CALLS"
 if MANAGER_VERSION=11.11.0 sh "$SOURCE/prepare-lock.sh" "$work/project" 1.4.2 --refresh-lock >"$work/log" 2>&1; then exit 1; fi
-! grep -q 'npm invoked' "$CALLS"
+if grep -q 'npm invoked' "$CALLS"; then
+    echo 'a frozen-lock run invoked the package manager' >&2
+    exit 1
+fi
 for file in package.json pnpm-lock.yaml pnpm-workspace.yaml pnpm-inputs.sha256; do cmp "$SOURCE/$file" "$work/project/$file"; done
 if sh "$SOURCE/prepare-lock.sh" "$work" '' >"$work/log" 2>&1; then exit 1; fi
 rm -f "$CALLS"

@@ -18,7 +18,7 @@ mkdir -p "$work/repo/images/tools" "$work/repo/images/standard" "$work/repo/scri
 cp -R "$ROOT/images/tools/opencode" "$work/repo/images/tools/"
 cp -R "$ROOT/images/recipe-contract" "$work/repo/images/"
 cp "$ROOT/images/standard/Dockerfile" "$work/repo/images/standard/"
-cp "$ROOT/script/build/"{npm-pin,dockerfile-label,avm-pin,recipe-contract}.sh "$work/repo/script/build/"
+cp "$ROOT/script/build/"{npm-pin,dockerfile-label,avm-pin,publication-handover,recipe-contract}.sh "$work/repo/script/build/"
 # The writer on the locator's PATH route, built once with the suite-only seams.
 AVM_PIN=$(bash "$ROOT/script/build/avm-pin.sh" --fixture) ||
     { echo 'opencode plugin upgrade: cannot build the fixture writer' >&2; exit 1; }
@@ -60,9 +60,11 @@ reset_owner() {
 }
 
 # run_upgrade SEAMS: one publication, with the named fixture seams, in $status.
+capture="$work/capture"
 run_upgrade() {
     status=0
-    env -u GITHUB_ACTIONS AVM_PIN_FIXTURE_SEAMS="$1" \
+    rm -rf "$capture"
+    env -u GITHUB_ACTIONS AVM_PIN_FIXTURE_SEAMS="$1" AVM_PIN_FIXTURE_CAPTURE="$capture" \
         bash "$upgrade" 1.4.2 >"$work/log" 2>&1 || status=$?
 }
 
@@ -70,7 +72,8 @@ run_upgrade() {
 # deliver TERM. The pause is released by the signal, not by a timer.
 run_signalled() {
     : >"$work/log"
-    env -u GITHUB_ACTIONS AVM_PIN_FIXTURE_SEAMS="$1" \
+    rm -rf "$capture"
+    env -u GITHUB_ACTIONS AVM_PIN_FIXTURE_SEAMS="$1" AVM_PIN_FIXTURE_CAPTURE="$capture" \
         bash "$upgrade" 1.4.2 >"$work/log" 2>&1 &
     local pid=$! waited=0
     while [ "$waited" -lt 900 ]; do
@@ -110,6 +113,18 @@ run_upgrade ''
 grep -Fq 'AGENT_VERSION_OPENCODE_CLAUDE:-1.4.2' "$work/repo/images/standard/Dockerfile"
 # The report is the owner's: printed only after a decided 0.
 grep -Fq 'Pinned @openchamber/opencode-claude@1.4.2' "$work/log"
+# The published bytes are the ones the publisher was handed, and a capture that is
+# empty would make that comparison vacuous.
+index=0
+for file in package.json pnpm-lock.yaml pnpm-workspace.yaml pnpm-inputs.sha256; do
+    [ -f "$capture/staged/$index" ] ||
+        { echo "opencode plugin upgrade: the publisher was handed no destination $index" >&2; exit 1; }
+    cmp "$capture/staged/$index" "$owner/$file"
+    index=$((index + 1))
+done
+[ -f "$capture/staged/$index" ] ||
+    { echo 'opencode plugin upgrade: the publisher was handed no Dockerfile' >&2; exit 1; }
+cmp "$capture/staged/$index" "$work/repo/images/standard/Dockerfile"
 # The regenerated lock is re-pinned deliberately and the committed checker then
 # accepts the staged bytes; a pin that still matched the old lock would not.
 [ "$(node "$owner/check-lock.mjs" "$owner")" = 1.4.2 ]
@@ -123,7 +138,10 @@ reset_owner
 run_upgrade 'fail-write=1'
 [ "$status" = 1 ] || { echo "opencode plugin upgrade: a refused write must exit 1 (got $status)" >&2; exit 1; }
 grep -Fq 'publication failed (' "$work/log"
-! grep -Fq 'recovery material retained' "$work/log"
+if grep -Fq 'recovery material retained' "$work/log"; then
+    echo 'opencode plugin upgrade: a restored failure retained recovery material' >&2
+    exit 1
+fi
 assert_unchanged
 # A restore that cannot put the lock back is status 3: the material is retained,
 # printed and authoritative.
@@ -152,7 +170,10 @@ reset_owner
 run_signalled 'pause-at=publish:1'
 [ "$status" = 143 ] || { echo "opencode plugin upgrade: a TERM mid-publication must exit 143 (got $status): $(cat "$work/log")" >&2; exit 1; }
 grep -Fq 'publication interrupted; sources restored' "$work/log"
-! grep -Fq 'Pinned @openchamber' "$work/log"
+if grep -Fq 'Pinned @openchamber' "$work/log"; then
+    echo 'opencode plugin upgrade: the report was printed by an interrupted run' >&2
+    exit 1
+fi
 assert_unchanged
 recovery=$(sed -n 's/^recovery material retained at //p' "$work/log")
 [ -n "$recovery" ] && [ -d "$recovery" ]

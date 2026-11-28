@@ -343,7 +343,10 @@ edit, build or commit.
 
 Each of those five upgrades stages as before and then ends in `exec avm-pin publish`
 (`script/build/avm-pin.sh` prints the writer's absolute path; a checkout builds it,
-a tree without `cmd/avm-pin` takes PATH's). One Go process therefore owns every
+a tree without `cmd/avm-pin` takes PATH's). The scratch is handed over with a marker file
+and `--owner-token` (`script/build/publication-handover.sh`), so the publisher removes
+only a directory whose handover it can prove; one it cannot prove is reported and left in
+place, on success and on failure alike. One Go process therefore owns every
 publication window from the first backup to the exit, and the statuses are the shared
 owner's, not the shell's: `0` published — the pinned line and the Next block are the
 publisher's report and print only then — `1` failed with the sources unchanged or

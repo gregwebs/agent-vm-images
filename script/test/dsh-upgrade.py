@@ -26,6 +26,10 @@ def composed_contract():
                          + (result.stderr.strip() or 'no diagnostic'))
     return Path(result.stdout.strip())
 INPUTS = ('package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'pnpm-inputs.sha256')
+# The inclusive rollback matrix: one forward failure at each of the five destinations,
+# and one restore failure at each destination up to and including it. A reviewed count,
+# not a minimum found by trial.
+MATRIX_CELLS = 20
 OVERRIDES = {'@deepseek-ai/dsh>@deepseek-ai/cordis': '4.0.2',
              '@deepseek-ai/dsh>@deepseek-ai/cordis-plugin-loader': '1.0.3',
              '@deepseek-ai/dsh>@deepseek-ai/cordis-plugin-timer': '1.1.4',
@@ -141,6 +145,9 @@ class Case:
         self.before = [target.read_bytes() for target in self.targets]
         self.log = self.root / 'events.jsonl'
         self.state = self.root / 'docker.json'
+        # What the publisher was handed, and the order in which it copied: the shell
+        # suites used to read that out of a fake `cp`, which the Go publisher never runs.
+        self.capture = self.root / 'capture'
         self.env = {key: value for key, value in os.environ.items() if not key.lower().startswith(('npm_config_', 'pnpm_config_', 'corepack_'))
                     and key not in ['NODE_OPTIONS', 'NODE_PATH', 'BUN_OPTIONS', 'NODE_EXTRA_CA_CERTS', 'AGENT_VM_DSH_PNPM_PACKAGE', 'AGENT_VM_FIXTURE_BASE_PNPM', 'DSH_TEST_UPSTREAM']}
         self.env.update(PATH=str(self.tools) + os.pathsep + os.environ['PATH'], TMPDIR=str(self.root),
@@ -148,7 +155,7 @@ class Case:
                         AGENT_VM_CONTRACT_DIR=str(self.native_contract),
                         RECIPE_CONTRACT_CONTEXT=str(self.contract),
                         DSH_TEST_REPO=str(ROOT), DSH_TEST_GRAPH=str(self.graph), DSH_TEST_LOG=str(self.log),
-                        DSH_TEST_AVM_PIN=str(AVM_PIN),
+                        DSH_TEST_AVM_PIN=str(AVM_PIN), AVM_PIN_FIXTURE_CAPTURE=str(self.capture),
                         DSH_TEST_TARGETS=json.dumps(list(map(str, self.targets))), AVM_FAKE_STATE=str(self.state))
 
     def clean_checkout(self):
@@ -225,6 +232,13 @@ class Case:
                       for line in self.output.splitlines()
                       if line.startswith('owner scratch retained at ')), None)
         return work, owner
+
+    def copies(self, kind):
+        """The destination indices the publisher's own copy hook recorded, in order."""
+        log = self.capture / 'copies.log'
+        assert log.is_file(), 'the publication recorded no copies: ' + self.output[-2000:]
+        return [int(line.split()[1]) for line in log.read_text().splitlines()
+                if line.startswith(kind + ' ')]
 
     def read_only_scratch(self):
         """A read-only directory holding a file, inside the invocation scratch.
@@ -337,12 +351,27 @@ def main():
                 gate = next(i for i,e in enumerate(events) if e['kind'] == 'layout')
                 assert gate < publish
             state = json.loads(case.state.read_text())
-            uploads = [event for event in state['commands'] if event[0] == 'cp'][:4]
-            assert all('/final/' in event[1] and '/tentative/' not in event[1] for event in uploads)
+            if name == 'default':
+                # The real focused harness is the only row that uploads anything; the
+                # others substitute a trivial harness, so the claim is made where its
+                # subject exists instead of over an empty list.
+                uploads = state.get('uploads') or {}
+                assert len(uploads) == 4, state
+                sources = list(uploads.values())
+                assert all('/final/' in source and '/tentative/' not in source for source in sources), sources
             case.clean()
-            # Pi/bridge inputs and base are never publication destinations.
-            for source in ['images/tools/pi/package.json', 'images/tools/pi/bridge/package.json']:
-                assert str(case.root / source) not in [event['value'][-1] for event in events if event['kind'] == 'cp']
+            # The publication's argv is the subject of the isolation claim: the five
+            # destinations are this project's files, and no other project's file is
+            # published at all. Bytes alone cannot see that, and neither can `cp` events
+            # now that the publisher is Go — an `all()` over an empty list was true.
+            publications = [event['value'][0] for event in events if event['kind'] == 'avm-pin']
+            assert len(publications) == 1, publications
+            argv = publications[0].split()
+            published = [token for token in argv if token in {str(target) for target in case.targets}]
+            assert published == [str(target) for target in case.targets], (argv, case.output)
+            for source in ['images/tools/pi/package.json', 'images/tools/pi/bridge/package.json',
+                           'images/tools/pi/antigravity/package.json']:
+                assert str(case.root / source) not in argv, argv
             print('dsh upgrade: ' + name + ' PASS')
         docker_client_config_cases(root)
         # A source checkout carries no composed helper, so the native build has to
@@ -452,9 +481,11 @@ def main():
         assert (owner / 'final/pnpm-workspace.yaml').is_file()
         case.clean()
         print('dsh upgrade: mid-publication signal restores sources and keeps backups PASS')
-        # A signal while a backup is still being written must not restore from it: a
-        # killed `cp -p` leaves an incomplete file under a temporary name only, so
-        # every source stays untouched while the recovery material is retained.
+        # A signal while the backups are being taken lands before `.complete`, when no
+        # destination has been written: the seam pauses after the first numbered backup
+        # and the delivered TERM releases it. There is nothing to restore and a partial
+        # backup set is not recovery material, so R1 applies — 128+N, the sources
+        # unchanged, and both directories removed rather than retained.
         case = Case(root, 'backup-signal', fast_gate=True)
         assert case.run_paused('pause-at=backup:0') == 143, (case.status, case.output)
         assert 'interrupted before publication; sources unchanged' in case.output, case.output
@@ -605,12 +636,22 @@ def main():
         print('dsh upgrade: unseeded refresh drops, retains and re-selects PASS')
         # Each forward failure includes the partially written destination. Every
         # restore position is then independently made to fail; later restores continue.
+        # The cells are counted: five forward positions and one restore position for each
+        # destination up to and including it is twenty, and a matrix that quietly stopped
+        # iterating would otherwise pass on the cells it still ran.
+        cells = 0
         for index in range(5):
             for rollback in [''] + list(range(index + 1)):
                 case = Case(root, f'publish-{index}-restore-{rollback}', fast_gate=True)
                 expected_status = 1 if rollback == '' else 3
                 seams = f'fail-write={index}' + ('' if rollback == '' else f',fail-restore={rollback}')
                 assert case.run(['next'], seams=seams) == expected_status, case.output
+                cells += 1
+                # The publisher's own record: the forward walk stopped at `index`, and
+                # every touched destination was restored in reverse — the walk does not
+                # stop at a refused restore.
+                assert case.copies('publish') == list(range(index + 1)), case.output
+                assert case.copies('restore') == list(range(index, -1, -1)), case.output
                 if expected_status == 1:
                     case.unchanged()
                     assert case.retained() == (None, None), case.output
@@ -621,17 +662,22 @@ def main():
                     assert owner is not None and (owner / 'final/pnpm-workspace.yaml').is_file(), case.output
                     for i, original in enumerate(case.before):
                         assert (retained / f'backup/{i}').read_bytes() == original, i
-                    # Every destination after the refused write is back to the
-                    # committed bytes; the one whose restore was refused keeps the
-                    # bytes the failed publication left there.
-                    for i in range(index + 1, 5):
+                    # Every destination the forward walk touched before the failure is
+                    # back to the committed bytes, except the one whose restore was
+                    # refused; every destination it never reached is untouched.
+                    for i in range(index):
+                        if i == rollback:
+                            continue
                         assert case.targets[i].read_bytes() == case.before[i], i
+                    for i in range(index, 5):
+                        assert case.targets[i].read_bytes() == case.before[i] or i in (index, rollback), i
                     # The refused restore is named by the owner, which is the only
                     # evidence left when the staged bytes equal the committed ones (a
                     # fixture re-pin does not change every file).
                     assert f'restore incomplete ({case.targets[int(rollback)]}: ' in case.output, case.output
                 case.clean()
             print(f'dsh upgrade: publication index {index}, inclusive rollback matrix PASS')
+        assert cells == MATRIX_CELLS, f'the matrix ran {cells} cells, want {MATRIX_CELLS}'
     print('dsh upgrade-script black-box tests passed (fake managers/Docker, not runtime acceptance)')
 
 

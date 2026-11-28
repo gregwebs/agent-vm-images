@@ -32,7 +32,10 @@ if sh "$ROOT/images/recipe-contract/run-pnpm.sh" "$work/missing/result" -- "$wor
 fi
 OUTPUT='https://user:secret@registry.invalid/ Bearer secret _authToken=secret' \
     sh "$ROOT/images/recipe-contract/run-pnpm.sh" "$work/result" -- "$work/manager"
-! grep -q secret "$work/result"
+if grep -q secret "$work/result"; then
+    echo 'the runner leaked a credential into its captured output' >&2
+    exit 1
+fi
 # A manager writes multi-megabyte files (package tarballs, store content). The
 # runner must not impose RLIMIT_FSIZE: doing so killed a correct install with
 # SIGXFSZ (status 153), which reads as an unclassifiable signal failure.

@@ -167,6 +167,8 @@ CASE=""
 new_case() {
     unset STUB_VIEW_FAIL STUB_SEED_LOCK STUB_INSTALL_JQ PI_INTEGRITY AVM_PIN_FIXTURE_SEAMS
     CASE="$TEST_ROOT/$1"
+    CAPTURE=$CASE/capture
+    rm -rf "$CAPTURE"
     mkdir -p "$CASE/home" "$CASE/script/build" "$CASE/images/tools/pi/bridge" \
         "$CASE/images/tools/pi/antigravity" "$CASE/images/tools/dsh" \
         "$CASE/expected/pi" "$CASE/expected/dsh" "$CASE/expected/bridge" \
@@ -175,6 +177,7 @@ new_case() {
     cp "$REPO_ROOT/script/build/dockerfile-label.sh" "$CASE/script/build/"
     # The locator, not the shell engine: the upgrades no longer source the engine.
     cp "$REPO_ROOT/script/build/avm-pin.sh" "$CASE/script/build/"
+    cp "$REPO_ROOT/script/build/publication-handover.sh" "$CASE/script/build/"
     cp "$REPO_ROOT/images/tools/pnpm-project.py" "$REPO_ROOT/images/tools/pnpm-host-manager.py" \
         "$CASE/images/tools/"
     cp "$REPO_ROOT/images/tools/pi/upgrade-pi.sh" "$REPO_ROOT/images/tools/pi/prepare-lock.sh" \
@@ -273,6 +276,7 @@ run_upgrade() {
         "STUB_SEED_LOCK=${STUB_SEED_LOCK:-}" \
         "STUB_INSTALL_JQ=${STUB_INSTALL_JQ:-.}" \
         "AVM_PIN_FIXTURE_SEAMS=${AVM_PIN_FIXTURE_SEAMS:-}" \
+        "AVM_PIN_FIXTURE_CAPTURE=$CAPTURE" \
         "$BASH_BIN" "$script" "$@" 2>&1)"
     RUN_STATUS=$?
     set -e
@@ -298,6 +302,7 @@ run_upgrade_signalled() {
         "STUB_SEED_LOCK=${STUB_SEED_LOCK:-}" \
         "STUB_INSTALL_JQ=${STUB_INSTALL_JQ:-.}" \
         "AVM_PIN_FIXTURE_SEAMS=$AVM_PIN_FIXTURE_SEAMS" \
+        "AVM_PIN_FIXTURE_CAPTURE=$CAPTURE" \
         "$BASH_BIN" "$script" "$@" >"$log" 2>&1 &
     local pid=$! waited=0
     while [ "$waited" -lt 900 ]; do
@@ -439,6 +444,65 @@ PUBLICATION_ROWS_FLOOR=17
 
 DESTINATION_NAMES=(package.json pnpm-lock.yaml pnpm-workspace.yaml pnpm-inputs.sha256 Dockerfile)
 
+# mode_of PATH: the permission bits, so a row can hold a published file to the mode its
+# pre-image had instead of to whatever the copy happened to leave.
+mode_of() {
+    if stat -c '%a' "$1" >/dev/null 2>&1; then
+        stat -c '%a' "$1"
+    else
+        stat -f '%Lp' "$1"
+    fi
+}
+
+# write_modes FILE PATH...: one `MODE PATH` line per path, for a later comparison.
+write_modes() {
+    local out=$1 dest
+    shift
+    : >"$out"
+    for dest in "$@"; do
+        printf '%s %s\n' "$(mode_of "$dest")" "$dest" >>"$out"
+    done
+}
+
+# capture_count: the destinations the publisher was actually handed. A capture that is
+# empty would make every byte comparison below vacuous, so its size is a floor.
+capture_count() {
+    local count=0
+    while [ -f "$CAPTURE/staged/$count" ]; do count=$((count + 1)); done
+    printf '%s' "$count"
+}
+
+capture_floor() { # $1 which
+    local count
+    count=$(capture_count)
+    [ "$count" -eq 5 ] ||
+        fail "$1: the publisher was handed $count destinations, want 5 (capture $CAPTURE)"
+}
+
+# assert_staged_published WHICH PROJECT: every live file is byte-identical to the file
+# the publisher was handed, not merely a self-consistent set naming the new version.
+assert_staged_published() { # $1 which, $2 project dir
+    local which="$1" base="$2" index=0 name
+    capture_floor "$which"
+    for name in package.json pnpm-lock.yaml pnpm-workspace.yaml pnpm-inputs.sha256; do
+        cmp -s "$CAPTURE/staged/$index" "$CASE/$base/$name" ||
+            fail "$which: $name is not the bytes the publisher was handed"
+        index=$((index + 1))
+    done
+    cmp -s "$CAPTURE/staged/$index" "$CASE/images/standard/Dockerfile" ||
+        fail "$which: the Dockerfile is not the bytes the publisher was handed"
+}
+
+# assert_copies WHICH KIND EXPECTED: the destination indices the publisher's own copy
+# hook recorded, in order. EXPECTED ends with a space, as the rendered sequence does.
+assert_copies() { # $1 which, $2 kind, $3 expected
+    local which="$1" kind="$2" expected="$3" actual
+    [ -f "$CAPTURE/copies.log" ] ||
+        fail "$which: no copy log; the capture is empty (capture $CAPTURE)"
+    actual=$(sed -n "s/^$kind //p" "$CAPTURE/copies.log" | tr '\n' ' ')
+    [ "$actual" = "$expected" ] || fail "$which: $kind was [$actual], want [$expected]"
+}
+
 # retained_path OUTPUT LABEL: the absolute path the owner printed after LABEL.
 retained_path() {
     printf '%s\n' "$1" | sed -n "s|^$2 ||p" | head -n 1
@@ -455,14 +519,30 @@ assert_retained_publication() { # $1 which, $2 staged relative path
         fail "$which: no retained publication directory: $RUN_OUTPUT"
     [ -n "$owner" ] && [ -d "$owner" ] ||
         fail "$which: no retained owner scratch: $RUN_OUTPUT"
-    [ -f "$work/backup/.complete" ] ||
+    # Every artefact the outcome names must exist as a regular file before it is
+    # compared: an absent file is not evidence that a backup was retained.
+    [ -f "$work/backup/.complete" ] && [ ! -L "$work/backup/.complete" ] ||
         fail "$which: the retained backups are not complete"
+    RETAINED_WORK=$work
     for index in 0 1 2 3 4; do
+        [ -f "$work/backup/$index" ] && [ ! -L "$work/backup/$index" ] ||
+            fail "$which: retained backup $index is missing or not a regular file"
         cmp -s "$work/backup/$index" "$CASE/expected/$which/${DESTINATION_NAMES[$index]}" ||
             fail "$which: retained backup $index is not the pre-publication bytes"
     done
     [ -f "$owner/$staged/pnpm-workspace.yaml" ] ||
         fail "$which: the owner scratch does not hold the staged inputs"
+}
+
+# assert_recovery_record WHICH: an undecided outcome carries a readable record of what it
+# was doing. A mid-copy signal retains the backups without one, because nothing was left
+# undecided — the sources were restored.
+assert_recovery_record() { # $1 which
+    [ -n "${RETAINED_WORK:-}" ] && [ -f "$RETAINED_WORK/recovery.json" ] &&
+        [ ! -L "$RETAINED_WORK/recovery.json" ] ||
+        fail "$1: the retained directory holds no recovery record: ${RETAINED_WORK:-none}"
+    jq -e . "$RETAINED_WORK/recovery.json" >/dev/null ||
+        fail "$1: the recovery record is not JSON"
 }
 
 # assert_nothing_retained WHICH: no recovery material and no leftover scratch. R1
@@ -474,20 +554,35 @@ assert_nothing_retained() { # $1 which
         fail "$which: the backup phase retained recovery material"
     [ -z "$(retained_path "$RUN_OUTPUT" 'owner scratch retained at')" ] ||
         fail "$which: the backup phase retained the owner scratch"
+    # Both directories: the caller's scratch and the publisher's own work directory.
     [ -z "$(find "$CASE" -maxdepth 1 -name "$which-upgrade.*" -type d -print -quit)" ] ||
         fail "$which: the backup phase left its scratch behind"
+    [ -z "$(find "$CASE" -maxdepth 1 -name 'pin-publish.*' -type d -print -quit)" ] ||
+        fail "$which: the backup phase left the publisher's work directory behind"
 }
 
 # publication_rows WHICH SCRIPT PACKAGE VERSION STAGED
 publication_rows() {
-    local which="$1" script="$2" package="$3" version="$4" staged="$5"
+    local which="$1" script="$2" package="$3" version="$4" staged="$5" base lock
+    base=$(project_dir "$which")
 
     new_case "$which-upgrade-publishes-four-inputs"
     fixture_prepare "$CASE"
     registry_add_version "$package" "$version"
+    write_modes "$CASE/modes.before" "$CASE/$base/package.json" \
+        "$CASE/$base/pnpm-lock.yaml" "$CASE/$base/pnpm-workspace.yaml" \
+        "$CASE/$base/pnpm-inputs.sha256" "$CASE/images/standard/Dockerfile"
     run_upgrade "$CASE/$script" "$version"
     assert_status_ok
     assert_published "$which" "$version"
+    # The subject of a publication row is the staged bytes and the mode each destination
+    # already had, not a self-consistent set that could be wrong everywhere at once.
+    assert_staged_published "$which" "$base"
+    write_modes "$CASE/modes.after" "$CASE/$base/package.json" \
+        "$CASE/$base/pnpm-lock.yaml" "$CASE/$base/pnpm-workspace.yaml" \
+        "$CASE/$base/pnpm-inputs.sha256" "$CASE/images/standard/Dockerfile"
+    cmp -s "$CASE/modes.before" "$CASE/modes.after" ||
+        fail "$which: a published destination changed mode"
     # The report is the owner's: it is printed only after a decided 0.
     assert_contains "$RUN_OUTPUT" "==> pinned $package@$version"
     publication_row
@@ -504,6 +599,11 @@ publication_rows() {
     assert_not_contains "$RUN_OUTPUT" "recovery material retained at"
     assert_not_contains "$RUN_OUTPUT" "==> pinned"
     assert_files_unchanged "$which"
+    # The inclusive walk is the publisher's own record: three publishes were attempted
+    # and every touched destination was restored in reverse, including the one whose
+    # write failed.
+    assert_copies "$which" publish "0 1 2 "
+    assert_copies "$which" restore "2 1 0 "
     publication_row
 
     # A restore that cannot put one destination back is status 3: the material is
@@ -517,10 +617,16 @@ publication_rows() {
     assert_contains "$RUN_OUTPUT" "restore incomplete ("
     assert_not_contains "$RUN_OUTPUT" "==> pinned"
     assert_retained_publication "$which" "$staged"
-    # The destination whose restore was refused keeps its published bytes; every
-    # other destination is back to the committed ones.
-    cmp -s "$CASE/expected/$which/pnpm-lock.yaml" "$CASE/$(project_dir "$which")/pnpm-lock.yaml" &&
+    assert_recovery_record "$which"
+    # The walk continues past the refused restore, and only that destination keeps the
+    # bytes the failed publication left there. Its existence is asserted first: a
+    # missing file would make the comparison below fail for the wrong reason.
+    assert_copies "$which" restore "2 1 0 "
+    lock="$CASE/$(project_dir "$which")/pnpm-lock.yaml"
+    [ -f "$lock" ] || fail "$which: the refused restore left no file at all"
+    if cmp -s "$CASE/expected/$which/pnpm-lock.yaml" "$lock"; then
         fail "$which: the refused restore was ignored"
+    fi
     for index in 0 2 3; do
         cmp -s "$CASE/expected/$which/${DESTINATION_NAMES[$index]}" \
             "$CASE/$(project_dir "$which")/${DESTINATION_NAMES[$index]}" ||
@@ -540,6 +646,7 @@ publication_rows() {
     assert_not_contains "$RUN_OUTPUT" "==> pinned"
     assert_files_unchanged "$which"
     assert_retained_publication "$which" "$staged"
+    assert_copies "$which" restore "2 1 0 "
     publication_row
 
     # A TERM while the backups are being taken writes nothing, so it restores nothing
@@ -563,22 +670,34 @@ publication_rows bridge images/tools/pi/bridge/upgrade-bridge.sh pi-claude-bridg
 publication_rows antigravity images/tools/pi/antigravity/upgrade-antigravity.sh pi-antigravity \
     1.0.1 antigravity
 
-# An absent pre-image is not "nothing to restore": the owner records the absence and
-# removes the partially published file on a failed publication.
+# A committed input that is absent stops the run while it stages, before anything is
+# published: these five read every destination as a staging input, so an absent
+# pre-image cannot reach the owner from here. The owner's own absent-destination
+# rollback is witnessed where the transaction is
+# (`internal/publication`: TestRollbackRemovesADestinationPublicationCreated); what this
+# row owns is that a missing input is refused with nothing published, nothing retained
+# and no scratch left behind.
 for spec in "pi:images/tools/pi/upgrade-pi.sh:@earendil-works/pi-coding-agent:1.4.1" \
     "bridge:images/tools/pi/bridge/upgrade-bridge.sh:pi-claude-bridge:0.8.1"; do
     IFS=: read -r which script package version <<<"$spec"
-    new_case "$which-upgrade-absent-preimage"
+    new_case "$which-upgrade-absent-input"
     fixture_prepare "$CASE"
     registry_add_version "$package" "$version"
     rm "$CASE/$(project_dir "$which")/pnpm-workspace.yaml"
-    AVM_PIN_FIXTURE_SEAMS=fail-write=3
     run_upgrade "$CASE/$script" "$version"
-    assert_status_fail
-    [ ! -e "$CASE/$(project_dir "$which")/pnpm-workspace.yaml" ] ||
-        fail "$which: an originally absent input was invented by the rollback"
+    [ "$RUN_STATUS" -eq 1 ] ||
+        fail "$which: a missing committed input must exit 1 (got $RUN_STATUS): $RUN_OUTPUT"
+    assert_contains "$RUN_OUTPUT" "No such file or directory"
+    [ ! -f "$CAPTURE/copies.log" ] ||
+        fail "$which: the missing input still reached the publication"
+    for name in package.json pnpm-lock.yaml pnpm-inputs.sha256; do
+        cmp -s "$CASE/expected/$which/$name" "$CASE/$(project_dir "$which")/$name" ||
+            fail "$which: $name changed although nothing was published"
+    done
     cmp -s "$CASE/expected/$which/Dockerfile" "$CASE/images/standard/Dockerfile" ||
-        fail "$which: the Dockerfile changed although the publication failed"
+        fail "$which: the Dockerfile changed although nothing was published"
+    [ -z "$(find "$CASE" -maxdepth 1 \( -name "$which-upgrade.*" -o -name 'pin-publish.*' \) -print -quit)" ] ||
+        fail "$which: a refused run left scratch behind"
     publication_row
 done
 
@@ -598,6 +717,7 @@ for index in 0 1 2 3 4; do
     assert_status_fail
     assert_contains "$RUN_OUTPUT" "publication failed ("
     assert_files_unchanged pi
+    assert_copies pi restore "$(seq "$index" -1 0 | tr '\n' ' ')"
 done
 
 new_case pi-upgrade-refuses-npm-model

@@ -36,6 +36,8 @@ REPO_ROOT="$(cd "$DIR/../../.." && pwd -P)"
 . "$REPO_ROOT/script/build/npm-pin.sh"
 # shellcheck source=/dev/null
 . "$REPO_ROOT/script/build/dockerfile-label.sh"
+# shellcheck source=/dev/null
+. "$REPO_ROOT/script/build/publication-handover.sh"
 require_tools jq npm node python3 timeout docker curl git
 # The publisher, located before any staging: a run that cannot build it must fail
 # before it spends the graph work below.
@@ -203,7 +205,9 @@ EOF
 # handed over as this invocation's own scratch (removed on a decided outcome, retained
 # and printed otherwise), and the success lines travel in --report so they cannot be
 # printed after a signal decided something else.
-exec "$AVM_PIN" publish --root "$REPO_ROOT" --owner "$work" --report "$work/report.txt" \
+owner_token=$(hand_over_scratch "$work") || fail 'cannot record the scratch handover'
+exec "$AVM_PIN" publish --root "$REPO_ROOT" --owner "$work" \
+    --owner-token "$owner_token" --report "$work/report.txt" \
     "$work/final/package.json" "$DIR/package.json" \
     "$work/final/pnpm-lock.yaml" "$DIR/pnpm-lock.yaml" \
     "$work/final/pnpm-workspace.yaml" "$DIR/pnpm-workspace.yaml" \

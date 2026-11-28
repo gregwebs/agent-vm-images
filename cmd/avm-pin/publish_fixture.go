@@ -25,12 +25,17 @@ import (
 	"github.com/gregwebs/agent-vm-images/internal/publication"
 )
 
-// fixtureSeamsVariable names the seam list this build honours. Nothing else reads it.
-const fixtureSeamsVariable = "AVM_PIN_FIXTURE_SEAMS"
+// fixtureSeamsVariable names the seam list this build honours, and
+// fixtureCaptureVariable the directory it records into. Nothing else reads either.
+const (
+	fixtureSeamsVariable   = "AVM_PIN_FIXTURE_SEAMS"
+	fixtureCaptureVariable = "AVM_PIN_FIXTURE_CAPTURE"
+)
 
 // publishFixtureSeamNames are the suite-only inputs this build honours.
 var publishFixtureSeamNames = []string{
-	"fixture-seams", fixtureSeamsVariable, "pause-at", "fail-write", "fail-restore",
+	"fixture-seams", fixtureSeamsVariable, fixtureCaptureVariable, "pause-at",
+	"fail-write", "fail-restore",
 }
 
 // publishFixtureArguments is the suite-only grammar.
@@ -54,5 +59,6 @@ func (publishFixtureArguments) publish(request publication.Request) int {
 	if err != nil {
 		return refuse(publishPrefix, 2, err.Error())
 	}
+	seams.Capture = os.Getenv(fixtureCaptureVariable)
 	return publication.PublishWithSeams(request, seams)
 }

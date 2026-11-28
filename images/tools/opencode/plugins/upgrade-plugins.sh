@@ -31,6 +31,8 @@ REPO_ROOT="$(cd "$DIR/../../../.." && pwd)"
 # here because this plugin path resolves versions with `pnpm view`, never npm.
 . "$REPO_ROOT/script/build/npm-pin.sh"
 . "$REPO_ROOT/script/build/dockerfile-label.sh"
+# shellcheck source=/dev/null
+. "$REPO_ROOT/script/build/publication-handover.sh"
 
 require_tools jq pnpm node
 [ "${GITHUB_ACTIONS:-}" != true ] || { echo 'refusing GitHub Actions' >&2; exit 1; }
@@ -101,7 +103,12 @@ EOF
 # this script had no signal handling at all and its EXIT trap deleted the backups a
 # half-published tree needs, so a TERM left a half-published tree with nothing to
 # restore from; the exec deletes that window rather than reporting it.
-exec "$AVM_PIN" publish --root "$REPO_ROOT" --owner "$work" --report "$work/report.txt" \
+owner_token=$(hand_over_scratch "$work") || {
+    echo 'cannot record the scratch handover' >&2
+    exit 1
+}
+exec "$AVM_PIN" publish --root "$REPO_ROOT" --owner "$work" \
+    --owner-token "$owner_token" --report "$work/report.txt" \
     "$work/plugins/package.json" "$DIR/package.json" \
     "$work/plugins/pnpm-lock.yaml" "$DIR/pnpm-lock.yaml" \
     "$work/plugins/pnpm-workspace.yaml" "$DIR/pnpm-workspace.yaml" \
