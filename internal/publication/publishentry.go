@@ -50,12 +50,17 @@
 // than its contract: 3 means "undecided, or an incomplete rollback"
 // (CONTRIBUTING.md), and neither holds when no destination was written.
 //
-// The outcome is committed in the same critical section that looks for a signal
-// accepted but not yet answered: a signal recorded before that point is one whose
-// handler is waiting for the lock, so the publication hands the decision over instead
-// of setting `committed` over it. A signal accepted after the commit is answered with
-// the decided status, because nothing is left to retain and the discard is what the
-// status says.
+// # The handover is one word, adjudicated by CompareAndSwap
+//
+// The publication's commit and a signal handler's accept are the same word, and each
+// CompareAndSwaps it: exactly one of them wins, and the loser does what the winner
+// decided. A handler that wins takes the outcome under the mutex and ends the process;
+// the publication that loses unlocks and waits for that exit. A publication that wins
+// commits, and a handler that arrives afterwards is answered with the decided status —
+// that discard is correct by construction, because the accept did not happen before the
+// commit. Neither side reads the word and writes it back later, so no point exists at
+// which a signal is accepted and then overwritten: there is no inside of a single
+// comparison to land in.
 //
 // The other windows moved without a ruling, because the merged Go engine contradicted
 // #213's proofs: P4 and P5 reported 128+N over a completed or already-taken outcome

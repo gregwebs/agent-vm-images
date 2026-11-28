@@ -7,8 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 )
@@ -682,8 +684,10 @@ func TestP6ScratchRemovalFailureAfterSuccessStaysZero(t *testing.T) {
 // told, and the outcome is still undecided, so the status must be 3 with the material
 // and not a quiet 0 over directories that were about to be removed.
 //
-// The mutation this case holds down: delete the pending-signal check between the report
-// and the disposal, and this case finds status 0 with both directories gone.
+// What it holds is the behaviour: the report may already have reached the caller, and
+// the status still says the outcome is unknown. The atomicity behind it — that the
+// commit cannot run over an accepted signal — is asserted where both paths can be
+// observed at once, in TestTheCommitAndAnAcceptedSignalCannotBothTakeTheOutcome.
 func TestSignalDuringTheSuccessReportKeepsTheOutcomeUndecided(t *testing.T) {
 	created := newFixture(t)
 	work := created.work(t)
@@ -847,6 +851,75 @@ func TestSignalArrivingAtTheCommitAfterARollbackTakesTheOutcome(t *testing.T) {
 	requireRetained(t, work, owner)
 	requireBackups(t, work, created)
 	requireUndecidedRecord(t, work, created)
+}
+
+// TestTheCommitAndAnAcceptedSignalCannotBothTakeTheOutcome: the publication's commit
+// and a handler's accept adjudicate one word, and each CompareAndSwaps it, so exactly one
+// of them acts. No window hook can sit between the halves of a single comparison, so this
+// races the two in-process rather than re-executing the binary, and counts the outcomes.
+//
+// The mutation this case holds down: replace the commit's comparison with a read followed
+// by a store. With a scheduling point between the read and the store — any instruction
+// boundary may yield — that shape lets the handler win the accept inside the gap and the
+// publication commit over it, so both paths end the process; the same scheduling point
+// before the comparison changes nothing, because a comparison has no inside.
+func TestTheCommitAndAnAcceptedSignalCannotBothTakeTheOutcome(t *testing.T) {
+	const rounds = 2000
+	work := t.TempDir()
+	accepted, committed := 0, 0
+	for round := 0; round < rounds; round++ {
+		var guard sync.Mutex
+		exits := []int{}
+		transaction := &Transaction{
+			Prefix: "pin-artifact: ",
+			Work:   work,
+			exit: func(status int) {
+				guard.Lock()
+				exits = append(exits, status)
+				guard.Unlock()
+			},
+		}
+		transaction.removeAll = func(string) error { return nil }
+		if err := transaction.prepare(""); err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		transaction.mu.Lock()
+		handlerDone := make(chan struct{})
+		go func() {
+			transaction.onSignal(syscall.SIGINT)
+			close(handlerDone)
+		}()
+		if round%2 == 0 {
+			runtime.Gosched()
+		}
+		status := transaction.end(0, discard)
+		<-handlerDone
+		guard.Lock()
+		count := len(exits)
+		guard.Unlock()
+		if count != 1 {
+			t.Fatalf("round %d: the commit and the handler both ended the process: %v",
+				round, exits)
+		}
+		switch status {
+		case 0:
+			committed++
+		case 130:
+			accepted++
+		default:
+			t.Fatalf("round %d: status %d is neither the commit nor the signal's",
+				round, status)
+		}
+	}
+	// The floor: a case where the handler never won raced nothing. Both directions are
+	// legitimate — whichever side takes the word first owns the outcome — but the
+	// handler has to have won at least once for this to be about the handover at all.
+	if accepted == 0 {
+		t.Fatalf("%d rounds and the handler never won the accept: %d commits", rounds, committed)
+	}
+	if committed+accepted != rounds {
+		t.Fatalf("%d rounds produced %d outcomes", rounds, committed+accepted)
+	}
 }
 
 // TestRetainedCallerDirectoriesArePrintedOnlyWhenTheOutcomeIsRetained: a directory the

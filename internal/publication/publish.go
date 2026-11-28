@@ -82,10 +82,10 @@ type Transaction struct {
 	// the outcome itself) or is handed the outcome by the publication.
 	mu      sync.Mutex
 	settled bool
-	// committed records that the outcome is decided and the exit is imminent. It is
-	// what a handler that arrives during the removal reads: nothing is retained from
-	// here on, so its answer is the decided status and not a retention claim.
-	committed bool
+	// state is the one word that decides who owns the outcome: the publication's
+	// commit or a signal handler's accept. Each side CompareAndSwaps it, so exactly
+	// one wins and neither reads it and writes it back later (see outcomeState).
+	state atomic.Int32
 	// handling records that the signal handler itself owns the outcome, so the check
 	// that hands an accepted signal the decision does not hand it to itself.
 	handling bool
@@ -99,6 +99,21 @@ type Transaction struct {
 	number      atomic.Int32
 	exited      chan struct{}
 }
+
+// outcomeState is what the publication's commit and a signal handler's accept
+// adjudicate. There is no third writer: CompareAndSwap makes one of them the owner and
+// the other the reader of that decision, so a signal can never be accepted and then
+// discarded by a commit that ran over the top of it.
+type outcomeState int32
+
+const (
+	// stateRunning: the publication is working and nobody owns the outcome yet.
+	stateRunning outcomeState = iota
+	// stateSignalAccepted: a handler accepted a signal and owns the outcome.
+	stateSignalAccepted
+	// stateCommitted: the publication committed its outcome and is exiting.
+	stateCommitted
+)
 
 // phase names where a publication had reached when a signal arrived.
 type phase string
@@ -456,10 +471,8 @@ func (t *Transaction) Run(owner string) int {
 	// A signal that arrives while the report is being written owns the outcome: the
 	// report may have reached the caller, but nothing has been disposed of yet, and
 	// an undecided 3 with the material is the only status that does not claim an
-	// outcome nobody reported.
-	if t.handedOver() {
-		return t.decided
-	}
+	// outcome nobody reported. There is no check of its own here — the commit's
+	// comparison in `end` is that check, and it cannot be followed by a commit.
 	return t.end(0, discard)
 }
 
@@ -550,24 +563,26 @@ func (t *Transaction) recover(cause error) int {
 // left to recover.
 func (t *Transaction) end(status int, f fate) int {
 	if t.hook != nil && !t.handling {
-		// The seam sits in the critical section that commits the outcome, which is
+		// The seam sits in the critical section that decides the outcome, which is
 		// where a signal used to be able to slip between the last handover check and
-		// `committed`. The status is the index so a case can name either exit.
+		// the commit. The status is the index so a case can name either exit.
 		t.hook(windowEnd, status)
 	}
-	// A signal recorded before this point is one whose handler is waiting for the very
-	// lock this branch holds: nothing has committed it, and the check above is the last
-	// one that can hand it the decision. Doing the check and the commit in one critical
-	// section is what closes the race the earlier checks left open — a check followed by
-	// a commit set later lets the handler wake up after `committed` and discard a signal
-	// it had already accepted.
-	if !t.handling && t.signalled() {
-		t.mu.Unlock()
-		<-t.exited
-		return t.decided
+	// The commit and a handler's accept adjudicate the same word, so exactly one of
+	// them wins: losing the comparison is the handover, and it is decided by the
+	// comparison rather than by a check that could be followed by a commit later.
+	if !t.handling {
+		if !t.state.CompareAndSwap(int32(stateRunning), int32(stateCommitted)) {
+			t.mu.Unlock()
+			<-t.exited
+			return t.decided
+		}
+	} else {
+		// The handler already won the accept; recording the commit is the last write
+		// this process makes to the word.
+		t.state.Store(int32(stateCommitted))
 	}
 	t.decided = status
-	t.committed = true
 	// The lock is released before the removal, so a handler that arrives now is not
 	// blocked behind it: the outcome is committed, and the handler's answer is the
 	// decided status rather than a retention claim it could not honour.
@@ -680,17 +695,20 @@ func (t *Transaction) onSignal(received os.Signal) {
 	if !ok {
 		number = syscall.SIGINT
 	}
-	if t.number.CompareAndSwap(0, int32(number)) {
-		close(t.interrupted)
-	}
-	t.mu.Lock()
-	if t.committed {
-		// The outcome is decided and the exit is imminent; this invocation's
-		// directories are already being removed. Nothing is retained to claim, and the
-		// publication is the path that ends the process.
-		t.mu.Unlock()
+	t.number.CompareAndSwap(0, int32(number))
+	// The accept is this comparison, not the channel close below: exactly one of this
+	// handler and the publication's commit wins, and the loser does what the winner
+	// decided rather than overwriting it.
+	if !t.state.CompareAndSwap(int32(stateRunning), int32(stateSignalAccepted)) {
+		// The publication committed first. The outcome is decided, the report is
+		// written and the directories are being removed, so this signal is answered
+		// with that status: the accept did not happen before the commit.
 		return
 	}
+	// Only now, with the outcome in hand, stop the copy phases: closing this first
+	// would be a signal accepted before anyone had decided who owns it.
+	close(t.interrupted)
+	t.mu.Lock()
 	t.handling = true
 	status, f := t.signalOutcome(int(t.number.Load()))
 	t.end(status, f)
