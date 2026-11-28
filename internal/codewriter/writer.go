@@ -318,11 +318,32 @@ func (c *Client) PublishStage(stageDir string) int {
 		[]publication.Retention{{Label: "staged proposal", Path: directory}})
 }
 
+// disposeUnpublished removes a scratch this invocation created when the publication
+// never took it over, naming a removal that fails rather than hiding it.
+func (c *Client) disposeUnpublished(owner string) {
+	if owner == "" {
+		return
+	}
+	if err := os.RemoveAll(owner); err != nil {
+		c.diagnose("owner scratch cleanup failed (%s); %s left behind", err, owner)
+	}
+}
+
 // publishStaged publishes the proposal in directory. owner is a scratch directory
 // this invocation created, which the publisher disposes of and, when the outcome is
 // undecided, prints beside its own work directory. retain names directories the
 // caller must keep but this invocation did not create.
 func (c *Client) publishStaged(directory, owner string, retain []publication.Retention) int {
+	// Ownership of this invocation's scratch transfers to the publisher only when the
+	// publication is actually called: every refusal between here and there leaves a
+	// directory the caller has already been told is the publisher's, so this path must
+	// remove it rather than leak it.
+	published := false
+	defer func() {
+		if !published {
+			c.disposeUnpublished(owner)
+		}
+	}()
 	files, err := readStage(directory, stageNames())
 	if err != nil {
 		c.diagnose("%s", err)
@@ -361,6 +382,7 @@ func (c *Client) publishStaged(directory, owner string, retain []publication.Ret
 	for _, file := range files {
 		staged = append(staged, publication.Staged{Path: destinationOf(file.name), Raw: file.raw})
 	}
+	published = true
 	return c.Publish(publication.Request{
 		Prefix:     Prefix,
 		Root:       c.Env.Root,

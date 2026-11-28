@@ -242,6 +242,30 @@ func TestPublishStageRefusesAnUnrelatedDockerfileEdit(t *testing.T) {
 	}
 }
 
+// TestARefusalBeforePublicationDisposesOfThisInvocationsScratch: the writer creates its
+// own scratch, announces it as the publisher's, and then refuses the proposal before the
+// publication runs. Nobody else knows that directory still exists, so the refusal has to
+// remove it — the ownership transfer happens when Publish is called, not when the scratch
+// is announced.
+//
+// The mutation this case holds down: dispose only after Publish has been reached, and this
+// case finds the scratch left behind on a status 1 that published nothing.
+func TestARefusalBeforePublicationDisposesOfThisInvocationsScratch(t *testing.T) {
+	root := fixtureRoot(t)
+	client, _, errOut := newClient(t, root)
+	work := filepath.Join(t.TempDir(), "pin-codex.work.")
+	if err := os.MkdirAll(filepath.Join(work, "publish"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// An empty stage is incomplete: readStage refuses it before the publication.
+	if status := client.publishStaged(filepath.Join(work, "publish"), work, nil); status != 1 {
+		t.Fatalf("an incomplete stage: status %d: %s", status, errOut)
+	}
+	if _, err := os.Stat(work); !os.IsNotExist(err) {
+		t.Fatalf("a refusal before the publication left this invocation's scratch: %v", err)
+	}
+}
+
 // TestPublishStageCarriesTheUnownedArgEdits: the bumper stages its own single-slot ARG
 // defaults into the Codex proposal, and the proposal this owner hands to the publisher
 // must leave the Codex slot alone.
