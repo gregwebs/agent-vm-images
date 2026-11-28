@@ -1471,24 +1471,96 @@ rm -f "$FIXTURE_ROOT/images/tools/codex/evidence"
 mv "$CASE/evidence-moved" "$FIXTURE_ROOT/images/tools/codex/evidence"
 echo '  ok: a destination reached through a symlink is refused'
 
-# --- a signalled writer keeps the bumper's own scratch ---------------------
+# --- every retention call site keeps the bumper's own scratch --------------
 #
 # The publisher retains its work directory, and names the scratch it was given, on 3
 # and after a signal whose rollback restored the sources (128+N). This scratch is what
 # it was given for the Codex staging and publication, so the bumper's EXIT trap must
 # keep it for exactly those statuses; a decided outcome is the only case where
-# deleting it is safe. The writer is replaced by a stub here because a compiled writer
-# has no seam that can make it exit 130.
+# deleting it is safe.
+#
+# `publisher_retained` is consulted at four places — agy, claude, the Codex staging
+# step and the Codex publication — and a branch that forgets it deletes a directory
+# the publisher has just told a maintainer to recover. One case per site: a compiled
+# writer has no seam that can make it exit 3 or 130, so the site under test is a stub
+# and the writers before it exit 0, which keeps the run reaching that site.
+#
+# The scratch is read from the line the bumper prints (both halves of the rule name
+# it), never guessed: where `mktemp` puts it depends on the host.
+retained_scratch() {
+    sed -n 's/.*owner scratch retained at //p' "$CASE/stderr" | tail -1
+}
+
+stub_writer() { # $1 = pin-<tool>.sh, $2 = the exit status it reports
+    printf '#!/usr/bin/env bash\nexit %s\n' "$2" >"$FIXTURE_ROOT/script/dev/pin-$1.sh"
+    chmod 0755 "$FIXTURE_ROOT/script/dev/pin-$1.sh"
+}
+
+# The stub for the Codex writer has to answer only the step under test: the bumper
+# stages through the same entry point it publishes through.
+stub_codex_step() { # $1 = the flag whose step fails, $2 = the status it reports
+    cat >"$FIXTURE_ROOT/script/dev/pin-codex.sh" <<SH
+#!/usr/bin/env bash
+set -u
+for argument in "\$@"; do
+    if [ "\$argument" = $1 ]; then exit $2; fi
+done
+exec bash $(printf '%q' "$REPO_ROOT/script/dev/pin-codex.sh") \
+    --fixture-upstream $(printf '%q' "$CASE/codex-upstream") "\$@"
+SH
+    chmod 0755 "$FIXTURE_ROOT/script/dev/pin-codex.sh"
+}
+
 new_case signal-status-keeps-scratch
-printf '#!/usr/bin/env bash\nexit 130\n' >"$FIXTURE_ROOT/script/dev/pin-agy.sh"
-chmod 0755 "$FIXTURE_ROOT/script/dev/pin-agy.sh"
+stub_writer agy 130
 run_agent_versions
 [[ $RUN_STATUS -eq 130 ]] || fail "a signalled writer must keep its status, got $RUN_STATUS"
 assert_contains "$RUN_STDERR" "agy publication retains material (130); owner scratch retained at "
-retained="$(sed -n 's/.*owner scratch retained at //p' "$CASE/stderr" | tail -1)"
+retained="$(retained_scratch)"
 [[ -n "$retained" ]] || fail 'the bumper named no retained scratch'
 [[ -d "$retained" ]] || fail "the bumper deleted the scratch the publisher retained: $retained"
-echo '  ok: a signalled writer keeps the bumper scratch the publisher named'
+echo '  ok: the agy branch keeps the bumper scratch on 128+N'
+
+new_case retained-agy-status-three
+stub_writer agy 3
+run_agent_versions
+[[ $RUN_STATUS -eq 3 ]] || fail "a status-3 writer must keep its status, got $RUN_STATUS"
+assert_contains "$RUN_STDERR" "agy publication retains material (3); owner scratch retained at "
+retained="$(retained_scratch)"
+[[ -d "$retained" ]] || fail "the agy branch deleted the scratch it named: $retained"
+echo '  ok: the agy branch keeps the bumper scratch on 3'
+
+new_case retained-claude-material
+stub_writer agy 0
+stub_writer claude 3
+run_agent_versions
+[[ $RUN_STATUS -eq 3 ]] || fail "a status-3 claude writer must keep its status, got $RUN_STATUS"
+assert_contains "$RUN_STDERR" "claude publication retains material (3); owner scratch retained at "
+retained="$(retained_scratch)"
+[[ -d "$retained" ]] || fail "the claude branch deleted the scratch it named: $retained"
+echo '  ok: the claude branch keeps the bumper scratch it names'
+
+new_case retained-codex-staging-material
+stub_writer agy 0
+stub_writer claude 0
+stub_codex_step --stage-dir 3
+run_agent_versions
+[[ $RUN_STATUS -eq 3 ]] || fail "a status-3 codex staging must keep its status, got $RUN_STATUS"
+assert_contains "$RUN_STDERR" "codex staging retains material (3); owner scratch retained at "
+retained="$(retained_scratch)"
+[[ -d "$retained" ]] || fail "the codex staging branch deleted the scratch it named: $retained"
+echo '  ok: the codex staging branch keeps the bumper scratch it names'
+
+new_case retained-codex-publication-material
+stub_writer agy 0
+stub_writer claude 0
+stub_codex_step --publish-stage 3
+run_agent_versions
+[[ $RUN_STATUS -eq 3 ]] || fail "a status-3 codex publication must keep its status, got $RUN_STATUS"
+assert_contains "$RUN_STDERR" "recovery material retained; owner scratch retained at "
+retained="$(retained_scratch)"
+[[ -d "$retained" ]] || fail "the codex publication branch deleted the scratch it named: $retained"
+echo '  ok: the codex publication branch keeps the bumper scratch it names'
 
 # The other half of the rule, on a decided failure: status 1 is not retained material,
 # so it must not leave the scratch behind either, and the bumper must not claim it does.
@@ -1496,16 +1568,7 @@ echo '  ok: a signalled writer keeps the bumper scratch the publisher named'
 # — because a writer that fails earlier exits before naming one, and a control that
 # cannot name the directory it checks is not a control.
 new_case failure-status-discards-scratch
-cat >"$FIXTURE_ROOT/script/dev/pin-codex.sh" <<SH
-#!/usr/bin/env bash
-set -u
-for argument in "\$@"; do
-    if [ "\$argument" = --publish-stage ]; then exit 1; fi
-done
-exec bash $(printf '%q' "$REPO_ROOT/script/dev/pin-codex.sh") \
-    --fixture-upstream $(printf '%q' "$CASE/codex-upstream") "\$@"
-SH
-chmod 0755 "$FIXTURE_ROOT/script/dev/pin-codex.sh"
+stub_codex_step --publish-stage 1
 run_agent_versions
 [[ $RUN_STATUS -eq 1 ]] || fail "a failed writer must keep its status, got $RUN_STATUS"
 assert_not_contains "$RUN_STDERR" 'retains material'
