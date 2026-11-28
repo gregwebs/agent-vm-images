@@ -758,6 +758,76 @@ func TestSignalDuringAFailingCopyRestores(t *testing.T) {
 	requireBackups(t, work, created)
 }
 
+// TestSignalArrivingAtTheCommitTakesTheOutcome: the outcome is settled, the report is
+// written, and the signal lands in the one gap left between the last handover check and
+// the commit. The handler has accepted the signal and is waiting for the lock the
+// publication holds, so the publication must hand the decision over rather than set
+// `committed` and exit 0 over directories it already removed.
+//
+// The mutation this case holds down: drop the signal check from the commit itself (the
+// old "check, then later commit" shape), and this case exits 0 with both directories
+// gone.
+func TestSignalArrivingAtTheCommitTakesTheOutcome(t *testing.T) {
+	created := newFixture(t)
+	work := created.work(t)
+	owner := ownerScratch(t)
+	result := runWindow(t, map[string]string{
+		rootVariable:  created.root,
+		workVariable:  work,
+		ownerVariable: owner,
+		windowVar:     string(windowEnd),
+		indexVariable: "0",
+	})
+	result.requireStatus(t, 3)
+	result.require(t, "window end 0")
+	result.require(t, "publication result undecided when the signal arrived")
+	result.require(t, "recovery material retained at "+work)
+	result.require(t, "owner scratch retained at "+owner)
+	if published := created.republished(); len(published) != len(created.paths) {
+		t.Fatalf("the completed publication was left in place, republished: %v", published)
+	}
+	if remoded := created.remoded(); len(remoded) > 0 {
+		t.Fatalf("the completed publication kept every mode, remoded: %v", remoded)
+	}
+	requireRetained(t, work, owner)
+	requireBackups(t, work, created)
+	requireUndecidedRecord(t, work, created)
+}
+
+// TestSignalArrivingAtTheCommitAfterARollbackTakesTheOutcome: the same gap, reached by
+// the other exit — the rollback finished and its status was settled, but nothing is
+// committed yet. The signal owns the outcome (3, material retained) instead of being
+// discarded in favour of a status the handler can no longer stop.
+//
+// The mutation this case holds down: as above, a commit that does not look for an
+// accepted signal, and this case exits 1 with the work directory already removed.
+func TestSignalArrivingAtTheCommitAfterARollbackTakesTheOutcome(t *testing.T) {
+	created := newFixture(t)
+	work := created.work(t)
+	owner := ownerScratch(t)
+	result := runWindow(t, map[string]string{
+		rootVariable:  created.root,
+		workVariable:  work,
+		ownerVariable: owner,
+		failVariable:  "Dockerfile",
+		windowVar:     string(windowEnd),
+		indexVariable: "1",
+	})
+	result.requireStatus(t, 3)
+	result.require(t, "window end 1")
+	result.require(t, "publication result undecided when the signal arrived")
+	result.require(t, "recovery material retained at "+work)
+	if changed := created.changed(); len(changed) > 0 {
+		t.Fatalf("the rollback restored every destination, changed: %v", changed)
+	}
+	if remoded := created.remoded(); len(remoded) > 0 {
+		t.Fatalf("the rollback restored every destination's mode, remoded: %v", remoded)
+	}
+	requireRetained(t, work, owner)
+	requireBackups(t, work, created)
+	requireUndecidedRecord(t, work, created)
+}
+
 // TestRetainedCallerDirectoriesArePrintedOnlyWhenTheOutcomeIsRetained: a directory the
 // caller must keep but did not create (the stage `--publish-stage` is given) is named on
 // 3 and after a restored signal, and never on a decided outcome. The transaction is the

@@ -86,6 +86,9 @@ type Transaction struct {
 	// what a handler that arrives during the removal reads: nothing is retained from
 	// here on, so its answer is the decided status and not a retention claim.
 	committed bool
+	// handling records that the signal handler itself owns the outcome, so the check
+	// that hands an accepted signal the decision does not hand it to itself.
+	handling bool
 	// decided is the status the outcome gave. The handler sets it before it ends
 	// the process, so a publication waiting for that exit reports the same status.
 	decided int
@@ -119,6 +122,9 @@ const (
 	windowCopied window = "copied"
 	// windowDecided is after the outcome was taken and before it is reported.
 	windowDecided window = "decided"
+	// windowEnd is once the outcome is settled and before it is committed: the last
+	// moment a signal can arrive and still be answered rather than overwritten.
+	windowEnd window = "end"
 )
 
 // fate is what the end of a publication does with this invocation's directories.
@@ -543,6 +549,23 @@ func (t *Transaction) recover(cause error) int {
 // publication into a failure, and it is not recovery material, because nothing is
 // left to recover.
 func (t *Transaction) end(status int, f fate) int {
+	if t.hook != nil && !t.handling {
+		// The seam sits in the critical section that commits the outcome, which is
+		// where a signal used to be able to slip between the last handover check and
+		// `committed`. The status is the index so a case can name either exit.
+		t.hook(windowEnd, status)
+	}
+	// A signal recorded before this point is one whose handler is waiting for the very
+	// lock this branch holds: nothing has committed it, and the check above is the last
+	// one that can hand it the decision. Doing the check and the commit in one critical
+	// section is what closes the race the earlier checks left open — a check followed by
+	// a commit set later lets the handler wake up after `committed` and discard a signal
+	// it had already accepted.
+	if !t.handling && t.signalled() {
+		t.mu.Unlock()
+		<-t.exited
+		return t.decided
+	}
 	t.decided = status
 	t.committed = true
 	// The lock is released before the removal, so a handler that arrives now is not
@@ -668,6 +691,7 @@ func (t *Transaction) onSignal(received os.Signal) {
 		t.mu.Unlock()
 		return
 	}
+	t.handling = true
 	status, f := t.signalOutcome(int(t.number.Load()))
 	t.end(status, f)
 }

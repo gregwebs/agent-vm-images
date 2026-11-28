@@ -47,6 +47,13 @@
 // than its contract: 3 means "undecided, or an incomplete rollback"
 // (CONTRIBUTING.md), and neither holds when no destination was written.
 //
+// The outcome is committed in the same critical section that looks for a signal
+// accepted but not yet answered: a signal recorded before that point is one whose
+// handler is waiting for the lock, so the publication hands the decision over instead
+// of setting `committed` over it. A signal accepted after the commit is answered with
+// the decided status, because nothing is left to retain and the discard is what the
+// status says.
+//
 // The other windows moved without a ruling, because the merged Go engine contradicted
 // #213's proofs: P4 and P5 reported 128+N over a completed or already-taken outcome
 // and now report 3, and P1 kept its status but deleted the backups it had just
