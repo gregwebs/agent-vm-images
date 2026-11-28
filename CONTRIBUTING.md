@@ -400,17 +400,21 @@ bash script/build/agent-versions.sh --write --cosign /abs/cosign
   decided outcome and retains and prints it otherwise — and it ends the process,
   so no report of its own outcome can disagree with its exit status. Those paths
   are proved where the transaction is: `internal/publication/windows_test.go`
-  re-executes the test binary for each signal window and asserts the real exit
-  status, every destination's bytes and mode, the retained backups' bytes and
-  modes, the `.complete` marker, the retained `recovery.json` entry by entry, and
-  whether the report was printed; `publish_test.go` holds the 20-cell inclusive
-  rollback matrix. The seam that drives those windows is an unexported function
-  field on the transaction: it is compiled into every build, and `go tool objdump`
-  on a built `avm-pin` shows its nil guard — it ships and cannot be reached,
-  rather than not shipping at all. `script/test/agent-versions.sh` keeps the bumper's side of it
-  — a refused run leaves the closure byte- and mode-identical, and the bumper's
-  own scratch survives exactly the statuses the publisher reports as retained
-  (3 and 128+N) and is deleted for a decided one.
+  re-executes the test binary for each signal window — including the last gap, between
+  the decision and the commit — and asserts the real exit status, every destination's
+  bytes and mode, the retained backups' bytes and modes, the `.complete` marker, the
+  retained `recovery.json` entry by entry with the backup each entry names resolving to
+  that destination's committed bytes, and whether the report was printed (at 3 the
+  success line may already be on stdout: the status is what says the outcome is not
+  known); `publish_test.go` holds the 20-cell inclusive rollback matrix. The seam that
+  drives those windows is an unexported function field on the transaction: it is
+  compiled into every build, and `go tool objdump` on a built `avm-pin` shows its nil
+  guard — it ships and cannot be reached, rather than not shipping at all.
+  `script/test/agent-versions.sh` keeps the bumper's side of it — a refused run leaves
+  the closure byte- and mode-identical, and the bumper keeps its own scratch at every
+  one of the four places the publisher can retain it (agy, claude, the Codex staging
+  step and the Codex publication, each with its own case) and deletes it for a decided
+  outcome, success or failure.
 - Every upstream request is bounded by one 300 s budget for the whole request —
   connection, headers, redirects and body — enforced by an independent timer as
   well as by per-read re-clamping, so a peer that drips bytes cannot hold a

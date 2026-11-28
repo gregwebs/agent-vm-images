@@ -572,8 +572,20 @@ func requireUndecidedRecord(t *testing.T, work string, created *fixture) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if entry.Destination != relative || !entry.Existed || entry.Backup == nil {
-			t.Fatalf("record entry %d is %+v, want %q with its backup", index, entry, relative)
+		if entry.Destination != relative || !entry.Existed {
+			t.Fatalf("record entry %d is %+v, want %q", index, entry, relative)
+		}
+		// The record is the only thing a maintainer reads at 3: a pointer that names
+		// nothing is worse than no record, so it has to resolve to this destination's
+		// backup and that backup has to be the committed bytes.
+		want := filepath.Join(work, "backup", strconv.Itoa(index))
+		if entry.Backup == nil || *entry.Backup != want {
+			t.Fatalf("record entry %d names backup %v, want %s", index, entry.Backup, want)
+		}
+		raw, err := os.ReadFile(want)
+		if err != nil || !bytes.Equal(raw, created.raw[index]) {
+			t.Fatalf("the backup record entry %d names is not the committed byte: %v",
+				index, err)
 		}
 	}
 }
@@ -693,6 +705,9 @@ func TestSignalDuringTheSuccessReportKeepsTheOutcomeUndecided(t *testing.T) {
 	if published := created.republished(); len(published) != len(created.paths) {
 		t.Fatalf("the publication stands, republished: %v", published)
 	}
+	if remoded := created.remoded(); len(remoded) > 0 {
+		t.Fatalf("the publication kept every destination's mode, remoded: %v", remoded)
+	}
 	requireRetained(t, work, owner)
 	requireBackups(t, work, created)
 }
@@ -724,6 +739,9 @@ func TestSignalDuringAnOrdinaryRollbackKeepsTheMaterial(t *testing.T) {
 	if changed := created.changed(); len(changed) > 0 {
 		t.Fatalf("the rollback restored every destination, changed: %v", changed)
 	}
+	if remoded := created.remoded(); len(remoded) > 0 {
+		t.Fatalf("the rollback restored every destination's mode, remoded: %v", remoded)
+	}
 	requireRetained(t, work, owner)
 	requireBackups(t, work, created)
 }
@@ -753,6 +771,9 @@ func TestSignalDuringAFailingCopyRestores(t *testing.T) {
 	result.require(t, "recovery material retained at "+work)
 	if changed := created.changed(); len(changed) > 0 {
 		t.Fatalf("a signal inside a failing copy restored every destination, changed: %v", changed)
+	}
+	if remoded := created.remoded(); len(remoded) > 0 {
+		t.Fatalf("a signal inside a failing copy restored every mode, remoded: %v", remoded)
 	}
 	requireRetained(t, work, owner)
 	requireBackups(t, work, created)

@@ -21,11 +21,14 @@
 //	P4  copies done, outcome not yet  the publication is left in place; backups,
 //	    taken                         recovery record and owner scratch are retained
 //	                                  and printed; 3.
-//	P5  outcome taken, not reported   no success line is printed; the publication is
-//	                                  left in place; material retained and printed; 3.
-//	   (also: the signal arrives
-//	    while the report is being
-//	    written)
+//	P5  outcome taken, not reported   the publication is left in place; material
+//	                                  retained and printed; 3.  The success line is
+//	                                  not printed when the signal lands before the
+//	                                  report, and it may already be on stdout when the
+//	                                  signal lands while the report is being written or
+//	                                  just before the outcome is committed — the status
+//	                                  is what stops a caller reading that line as a
+//	                                  success.
 //	P6  scratch removal fails after a the decided status stands (0 for a completed
 //	    decided 0                     publication), the report is printed, and the
 //	                                  leftover is named once as a leftover, never as
