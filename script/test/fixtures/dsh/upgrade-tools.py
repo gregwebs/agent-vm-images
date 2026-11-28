@@ -167,49 +167,15 @@ def main():
             print(json.dumps({'version': args[1].rsplit('@', 1)[1], 'dist': {'integrity': 'sha512-fixture'}, 'peerDependencies': {}}))
         return 0
     if name == 'cp':
-        source, destination = args[-2:]
-        log('cp', [source, destination])
-        targets = json.loads(os.environ['DSH_TEST_TARGETS'])
-        rollback = '/publish-backup/' in source
-        if destination in targets:
-            index = targets.index(destination)
-            if rollback and str(index) == os.environ.get('DSH_TEST_ROLLBACK'):
-                return 9
-            if not rollback and str(index) == os.environ.get('DSH_TEST_PUBLISH'):
-                Path(destination).write_text('partial')
-                return 8
-        if '/publish-backup/' in destination and os.environ.get('DSH_TEST_MODE') == 'backup-failure': return 8
-        backup_index = os.environ.get('DSH_TEST_SLEEP_BACKUP', '')
-        if backup_index and '/publish-backup/' in destination and Path(destination).name.endswith(backup_index):
-            # Emulate a `cp -p` killed mid-write: the destination it was given holds
-            # only a partial prefix and the copy never completes. With an atomic
-            # backup the incomplete bytes sit under the temporary name, so no
-            # restore can read them.
-            Path(destination).write_bytes(Path(source).read_bytes()[:8])
-            time.sleep(float(os.environ.get('DSH_TEST_SLEEP_SECONDS', '2')))
-            return 8
-        sleep_index = os.environ.get('DSH_TEST_SLEEP_PUBLISH', '')
-        if not rollback and sleep_index and destination in targets and sleep_index == str(index):
-            # Widen the publication window so the caller can deliver a real signal
-            # between two of the five copies.
-            time.sleep(float(os.environ.get('DSH_TEST_SLEEP_SECONDS', '2')))
+        # Staging copies only: the publication is Go (#262), so no copy of a
+        # destination or a backup passes through this shim. The circuit breaker that
+        # used to live here (DSH_TEST_PUBLISH/ROLLBACK/SLEEP_*) is a fixture seam in
+        # the writer, delivered instead of simulated.
+        log('cp', args[-2:])
         return subprocess.call(['/bin/cp', *args])
     if name == 'rm':
-        # The EXIT-trap scratch removal fails only for the case that asks for it,
-        # exactly as a real `rm -rf` does when the redirected HOME holds a
-        # read-only entry (#138). Only the trap's own target matches: the
-        # invocation scratch is a single `dsh-upgrade.*` component directly under
-        # the case root. A removal nested inside that scratch - a helper's own
-        # `rm -rf` of its temporary copy, which Linux runs where macOS does not -
-        # is delegated to the real one, so the script's decided status is still
-        # its own by the time the trap runs.
-        case_root = os.environ.get('DSH_TEST_RM_FAILS_CASE', '')
-        if args[:1] == ['-rf'] and case_root:
-            assert len(args) >= 2, args
-            target = Path(args[-1]).resolve()
-            if target.parent == Path(case_root).resolve() and target.name.startswith('dsh-upgrade.'):
-                print('rm: ' + args[-1] + '/home/.cache/go-build: Permission denied', file=sys.stderr)
-                return 1
+        # The scratch removal is the writer's now (os.RemoveAll, not PATH rm); #138's
+        # read-only entry is injected into the invocation scratch by the case itself.
         return subprocess.call(['/bin/rm', *args])
     if name == 'go':
         # The consumer harness records the mounted helper's compiler; the fixture

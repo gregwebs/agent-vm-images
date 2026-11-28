@@ -5,8 +5,5 @@
 set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH='' cd -- "$here/../.." && pwd)
-build="$root/target/avm-pin-bin"
-mkdir -p "$build"
-cd "$root"
-go build -o "$build/avm-pin" ./cmd/avm-pin
-exec "$build/avm-pin" agy "$@"
+writer=$(bash "$root/script/build/avm-pin.sh") || exit 1
+exec "$writer" agy "$@"

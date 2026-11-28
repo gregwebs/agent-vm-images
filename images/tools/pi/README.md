@@ -163,10 +163,15 @@ policy, the candidate is validated with the same no-predecessor
 validated and published. It refuses a project that already has a lock; a
 published project is maintained by `prepare` like the other two.
 
-Publication is one four-input transaction with reverse rollback; status 1 is a
-restored failure, 2 usage, 3 an incomplete rollback that keeps the scratch and
-prints an absolute recovery path. The temporary npm lock used for `pnpm import`
-is unlinked before candidate validation and never committed or copied.
+Publication is one `exec avm-pin publish` transaction over the four inputs and the
+central Dockerfile label, owned by the shared Go publisher (#262). Status 0 means
+published — the pinned line and the Next block are printed only then — 1 a restored
+failure, 2 usage, 3 an undecided outcome or an incomplete rollback that keeps the
+publisher's work directory and the invocation scratch and prints both absolutely,
+and 128+N after a signal whose rollback restored the sources. A signal during the backup
+phase exits 128+N with the sources unchanged and retains nothing (R1); so does a signal
+before the first copy. The temporary npm lock used for `pnpm import` is unlinked
+before candidate validation and never committed or copied.
 
 ## Upgrades and verification
 

@@ -9,8 +9,11 @@ canonical for that contract. This file covers runtime shape.
 resolves the composed helper and names its environment as flags, so the slot grammar,
 the softening rule, the fixture-root authorization, the reviewed bytes, the payload
 gates and the access audits live once, in `./internal/opencode` (ADR 0017, #218,
-#219). `plugins/upgrade-plugins.sh` keeps its policy because its publication
-transaction is shared with the other upgrades.
+#219). `plugins/upgrade-plugins.sh` keeps its staging policy in shell; its publication is
+the shared Go transaction (`exec avm-pin publish`, ADR 0017, #262), so a TERM stops a
+half-published tree from existing at all: the publisher restores every destination and
+retains the complete backup set, and the EXIT trap cannot delete material a status 3
+needs.
 
 ## One shared background server per HOME
 

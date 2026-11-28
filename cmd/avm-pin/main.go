@@ -29,6 +29,7 @@ type arguments struct {
 	Codex    *codexCommand         `arg:"subcommand:codex" help:"refresh the Codex payload closure"`
 	Rust     *rustToolchainCommand `arg:"subcommand:rust-toolchain" help:"stage the rust-dev example's toolchain pin"`
 	Gopls    *goplsCommand         `arg:"subcommand:gopls" help:"stage the go-dev example's gopls closure"`
+	Publish  *publishCommand       `arg:"subcommand:publish" help:"publish staged files through the shared transaction"`
 }
 
 func (arguments) Description() string {
@@ -106,9 +107,13 @@ func run(args []string) int {
 		return 2
 	}
 	if parsed.Artifact == nil && parsed.Agy == nil && parsed.Claude == nil &&
-		parsed.Codex == nil && parsed.Rust == nil && parsed.Gopls == nil {
+		parsed.Codex == nil && parsed.Rust == nil && parsed.Gopls == nil &&
+		parsed.Publish == nil {
 		parser.WriteHelp(os.Stderr)
 		return 2
+	}
+	if parsed.Publish != nil {
+		return runPublish(parsed.Publish)
 	}
 	if parsed.Agy != nil {
 		return runAgy(parsed.Agy)
@@ -196,6 +201,8 @@ func prefixFor(args []string) string {
 			return rustToolchainPrefix
 		case "gopls":
 			return goplsstage.Prefix
+		case "publish":
+			return publishPrefix
 		}
 	}
 	return artifactwriter.Prefix

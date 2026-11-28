@@ -31,16 +31,23 @@ REPO_ROOT="$(cd "$DIR/../../../.." && pwd)"
 # here because this plugin path resolves versions with `pnpm view`, never npm.
 . "$REPO_ROOT/script/build/npm-pin.sh"
 . "$REPO_ROOT/script/build/dockerfile-label.sh"
-. "$REPO_ROOT/script/build/transactional-publish.sh"
 
 require_tools jq pnpm node
 [ "${GITHUB_ACTIONS:-}" != true ] || { echo 'refusing GitHub Actions' >&2; exit 1; }
+# The publisher, located before any staging: a run that cannot build it must fail
+# before it spends the graph work below.
+AVM_PIN=$(bash "$REPO_ROOT/script/build/avm-pin.sh") || {
+    echo 'cannot locate avm-pin (the publisher)' >&2
+    exit 1
+}
 
 current=$(jq -r --arg p "$PACKAGE" '.dependencies[$p]' "$DIR/package.json")
 
 work=$(mktemp -d)
-keep_recovery=false
-trap 'if [ "$keep_recovery" = false ]; then rm -rf "$work"; fi' EXIT
+# The trap covers the run that ends before the publisher takes $work over; once the
+# publication is `exec`ed, no trap of this shell exists to run, and the publisher
+# disposes of $work itself.
+trap 'rm -rf "$work"' EXIT
 context=$(bash "$REPO_ROOT/script/build/recipe-contract.sh" --native) ||
     { echo 'cannot build the native recipe-contract helper' >&2; exit 1; }
 CONTRACT="$context/out"
@@ -86,22 +93,17 @@ grep -Fq "org.agent-vm.version.opencode-claude=\"\${AGENT_VERSION_OPENCODE_CLAUD
     exit 1
 }
 
-if publish_transactional "$work/publish-backup" \
+cat >"$work/report.txt" <<EOF
+Pinned ${PACKAGE}@${version}; review manifest, lock, workspace, pins and Dockerfile.
+EOF
+# exec, not a child call: the publisher then owns every window from the first backup to
+# its exit, including the ones between a child's return and the decision. Before #262
+# this script had no signal handling at all and its EXIT trap deleted the backups a
+# half-published tree needs, so a TERM left a half-published tree with nothing to
+# restore from; the exec deletes that window rather than reporting it.
+exec "$AVM_PIN" publish --root "$REPO_ROOT" --owner "$work" --report "$work/report.txt" \
     "$work/plugins/package.json" "$DIR/package.json" \
     "$work/plugins/pnpm-lock.yaml" "$DIR/pnpm-lock.yaml" \
     "$work/plugins/pnpm-workspace.yaml" "$DIR/pnpm-workspace.yaml" \
     "$work/plugins/pnpm-inputs.sha256" "$DIR/pnpm-inputs.sha256" \
-    "$work/Dockerfile" "$REPO_ROOT/images/standard/Dockerfile"; then
-    status=0
-else
-    status=$?
-fi
-if [ "$status" -ne 0 ]; then
-    if [ "$status" -eq 3 ]; then
-        keep_recovery=true
-        echo "error: recovery material retained at $work" >&2
-    fi
-    exit "$status"
-fi
-
-echo "Pinned ${PACKAGE}@${version}; review manifest, lock, workspace, pins and Dockerfile."
+    "$work/Dockerfile" "$REPO_ROOT/images/standard/Dockerfile"

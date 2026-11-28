@@ -7,14 +7,13 @@
 # recovery, 128+N after a signal). `go build` is incremental, so a warm cache costs
 # a few hundred milliseconds.
 #
-# The binary lives under this checkout's own ignored scratch directory rather than a
-# shared temp path: a predictable path outside the checkout can be pre-created or
-# left behind by a different worktree, and either one runs the wrong code.
+# The build line and the binary's location live in script/build/avm-pin.sh, which this
+# wrapper and the Rust writer's locator both call: the binary stays under this
+# checkout's own ignored scratch directory rather than a shared temp path, because a
+# predictable path outside the checkout can be pre-created or left behind by a
+# different worktree, and either one runs the wrong code.
 set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH='' cd -- "$here/../.." && pwd)
-build="$root/target/avm-pin-bin"
-mkdir -p "$build"
-cd "$root"
-go build -o "$build/avm-pin" ./cmd/avm-pin
-exec "$build/avm-pin" artifact "$@"
+writer=$(bash "$root/script/build/avm-pin.sh") || exit 1
+exec "$writer" artifact "$@"

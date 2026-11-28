@@ -73,10 +73,17 @@
 // signal through an unexported function field on Transaction. That field and its nil
 // guard are compiled into every build — `go tool objdump` on a built `avm-pin` shows
 // the check — so the seam is in shipped code. What ships is a seam nothing can reach:
-// the field is unexported, it is nil in every production run (Publish is its only
-// constructor and never sets it), and no exported field, flag, environment variable or
-// build tag names it. TestNoExportedFieldReachesTheWindowSeam freezes the exported
-// field set of Transaction and Request to keep it that way.
+// the field is unexported, it is nil in every production run (Publish never sets it,
+// and its only other caller is the `example_fixture` file described next), and no exported
+// field, flag or environment variable names it.
+// TestNoExportedFieldReachesTheWindowSeam freezes the exported field set of Transaction
+// and Request to keep it that way.
+//
+// A `//go:build example_fixture` build additionally compiles seam_example_fixture.go,
+// which names the field for the shell suites that drive this owner through
+// `avm-pin publish`: those entry points cannot pass a flag to a program they exec, so
+// the fixture grammar is an environment variable that no shipped build parses. That
+// file is the whole difference between the two builds.
 //
 // Statuses, unchanged: 0 published, 1 failed with the sources unchanged or fully
 // restored, 2 usage, 3 undecided or incomplete recovery (the work directory, the
@@ -170,7 +177,13 @@ func StderrOf(errOut any) *os.File {
 // printed), 128+N after a signal whose rollback succeeded. It ends the process
 // itself on every decided outcome, so the status it returns is only reached by a
 // test's substituted exit.
-func Publish(request Request) int {
+func Publish(request Request) int { return request.publish(nil) }
+
+// publish is Publish with an optional installer for the transaction the request
+// describes. Only an `example_fixture` build passes one (seam_example_fixture.go):
+// the installer is unexported, so a shipped build has no caller for it, and the
+// transaction it may reach is the one seam that already ships unreachable.
+func (request Request) publish(install func(*Transaction)) int {
 	pattern := request.TempPrefix
 	if pattern == "" {
 		pattern = "pin-publish."
@@ -184,7 +197,11 @@ func Publish(request Request) int {
 	if absolute, err := filepath.Abs(work); err == nil {
 		work = absolute
 	}
-	return request.transaction(work).Run(request.Owner)
+	transaction := request.transaction(work)
+	if install != nil {
+		install(transaction)
+	}
+	return transaction.Run(request.Owner)
 }
 
 // transaction is the one mapping from a caller's request to the transaction that
