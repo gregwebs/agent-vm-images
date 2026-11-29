@@ -38,12 +38,18 @@ func TestGuardSignalEndsTheChildGroupAndRemovesTheScratch(t *testing.T) {
 	if _, err := os.Lstat(scratch); err == nil {
 		t.Fatalf("the scratch %s survived the signal", scratch)
 	}
+	// Reap before asking whether the group is gone: an unreaped child is a zombie, and
+	// `kill -0` on a zombie's group still succeeds.
+	_ = child.Wait()
+	status, ok := child.ProcessState.Sys().(syscall.WaitStatus)
+	if !ok || !status.Signaled() {
+		t.Fatalf("the child was not ended by a signal: %v", child.ProcessState)
+	}
 	// The group is gone, not only the leader: a signal to the pid alone would leave a
 	// manager's own children running.
 	if err := syscall.Kill(-group, 0); err == nil {
 		t.Fatalf("the child's process group %d survived the signal", group)
 	}
-	_ = child.Wait()
 }
 
 // TestGuardHandsItsOneStateWordToTheTransaction: the publication adopts the guard's
