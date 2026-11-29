@@ -1,0 +1,195 @@
+// Package dshwriter is the policy of the dsh upgrade, `avm-pin dsh-upgrade`
+// (#263): the argv grammar, the refusals, the scratch, the two resolutions, the
+// Cordis derivation, the focused gate and the in-process publication.
+//
+// It is the developer counterpart of `internal/dshupgrade`, and it must not link it.
+// The staging rules live in the composed helper (`recipe-contract
+// dsh-upgrade-stage|dsh-cordis-overrides|pnpm-lock`) and run from the directory
+// `project.py contract-dir` authorized; this package starts them as children and
+// never calls them in-process, because the guard authorized that directory and not
+// this binary. `cmd/avm-pin` holds that boundary with a `go list -deps` test.
+//
+// # Rule table
+//
+// `images/tools/dsh/upgrade-dsh.sh` at fa0f008 is the oracle: same statuses and
+// meanings. Each row names the row that fails when the rule is deleted; the deletion
+// mutations were run in the #263 PR, and whether each produced acceptance or only a
+// different message is recorded there.
+//
+//	rule                                                    witness
+//	argv grammar: VERSION, --pnpm once, one Cordis option    TestGrammar; dsh-upgrade.py duplicate/missing/unknown
+//	an option-looking value is refused                       TestGrammar
+//	runtime injection is refused before any child            dsh-upgrade.py "runtime injection is refused before any child"
+//	the CI refusal is scoped to the real manager             dsh-upgrade.py "the CI refusal is scoped to the real manager"
+//	the base pin is the reviewed 11.11.0                     dsh-upgrade.py "an unreviewed base manager is refused"
+//	--pnpm equals the base                                   dsh-upgrade.py "pnpm12" and the host-checkout row
+//	packageManager is an assertion                           dsh-upgrade.py "packageManager disagreement is refused"
+//	the refusals precede the native build and every child    dsh-upgrade.py host-checkout row
+//	the guard, contract-dir and pnpm-lock check              dsh-upgrade.py "default"
+//	the scratch, HOME/XDG redirect, DOCKER_CONFIG kept        dsh-upgrade.py docker-config rows
+//	the PNPM_CONFIG_* policy                                  script/test/fixtures/dsh/upgrade-tools.py (manager asserts it)
+//	the npm metadata query is private and bounded            dsh-upgrade.py "query-failure"
+//	the tentative stage, host manager, version check         dsh-upgrade.py "default" and "manager12"
+//	the Cordis derivation and the propose route              dsh-upgrade.py "proposal"
+//	a relative caller path is resolved once                  dsh-upgrade.py "a relative Cordis path is resolved against the caller"
+//	the reviewed map decides the graph                        dsh-upgrade.py "reviewed map decides an ambiguous family"
+//	both resolutions                                         dsh-upgrade.py "changed-selection-reviewed-map"
+//	check-final, the node_modules check, the focused gate    dsh-upgrade.py "lock-installed-tree" and "oracle-failure"
+//	the label rewrite stays the shell helper                 script/test/upgrade-scripts.sh label probe
+//	the report is printed only after a decided 0             dsh-upgrade.py publication signal rows
+//	the pre-publication signal owns the run                  dsh-upgrade.py "a pre-publication signal ends the child and removes the scratch";
+//	                                                         publication: TestGuardSignalEndsTheChildGroupAndRemovesTheScratch
+//	avm-pin does not link the staging package                cmd/avm-pin: TestAVMPinDoesNotLinkTheDshStagePackage
+//
+// # What stays a child, and why
+//
+// The recipe-contract verbs stay children because the guard authorized that
+// directory; the manager stays under `run-pnpm.sh` because that envelope is its
+// confinement; `standard-node-consumers.sh` is the focused harness; `prepare-lock.sh`
+// keeps its own refresh rule; `project.py` and `host-manager.py` are Python until
+// #62; `git ls-files`, npm, `resolve_npm_version` and `set_version_label` keep one
+// owner each until their last shell caller ports (#62–#65, #191). None is
+// reimplemented here.
+//
+// # The scratch
+//
+// This program creates its own temporary directory, so it owns it outright and no
+// handover marker is involved: the marker in `script/build/publication-handover.sh`
+// exists for a scratch a shell made and can no longer dispose of. The directory is
+// handed to the publication as its owner, which removes it on a decided outcome and
+// retains and prints it otherwise; a failure before publication removes it here,
+// verified, and names a directory that would not go.
+package dshwriter
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+)
+
+// Usage is the wrapper's documented grammar. It is frozen: CONTRIBUTING prints it.
+const Usage = "usage: upgrade-dsh.sh [VERSION] [--pnpm EXACT] " +
+	"[--propose-cordis-overrides FILE | --cordis-overrides FILE]"
+
+// invoke is the wrapper's own prefix: `--project DIR` is the location the locator
+// already resolved, so the verb never guesses which checkout it is upgrading. The
+// user's grammar begins after it, and a second occurrence is refused there rather
+// than being allowed to name another repository.
+const projectOption = "--project"
+
+// Arguments is the caller's grammar after parsing.
+type Arguments struct {
+	// Version is the requested selection: empty for the `latest` dist-tag.
+	Version string
+	// Pnpm is `--pnpm`'s value: empty when the flag was not given with a value.
+	Pnpm string
+	// Proposal is `--propose-cordis-overrides`'s file, or empty.
+	Proposal string
+	// Approved is `--cordis-overrides`'s file, or empty.
+	Approved string
+}
+
+// UsageError is a malformed invocation, which exits 2.
+type UsageError struct{ Message string }
+
+func (e *UsageError) Error() string { return e.Message }
+
+// ErrHelp is `--help`/`-h`: the usage line and status 0.
+var ErrHelp = errors.New("help")
+
+// Invocation is the wrapper's location plus the caller's arguments.
+type Invocation struct {
+	Project   string
+	Arguments Arguments
+}
+
+// Parse reads the wrapper's `--project DIR` and then the caller's grammar.
+//
+// The grammar is hand-written rather than go-arg's because two of its rules are not
+// expressible there: an option at most once, and a value that looks like an option is
+// refused rather than taken. Both decide an exit status that the suites hold.
+func Parse(args []string) (Invocation, error) {
+	if len(args) < 2 || args[0] != projectOption || !filepath.IsAbs(args[1]) {
+		return Invocation{}, &UsageError{Message: Usage}
+	}
+	invocation := Invocation{Project: args[1]}
+	arguments := &invocation.Arguments
+	seenPnpm := false
+	for index := 2; index < len(args); index++ {
+		token := args[index]
+		switch {
+		case token == "--help" || token == "-h":
+			return Invocation{}, ErrHelp
+		case token == "--pnpm":
+			value, next, err := optionValue(args, index)
+			if err != nil {
+				return Invocation{}, err
+			}
+			if seenPnpm {
+				return Invocation{}, &UsageError{Message: Usage}
+			}
+			seenPnpm = true
+			arguments.Pnpm = value
+			index = next
+		case token == "--propose-cordis-overrides" || token == "--cordis-overrides":
+			value, next, err := optionValue(args, index)
+			if err != nil {
+				return Invocation{}, err
+			}
+			if arguments.Proposal != "" || arguments.Approved != "" {
+				return Invocation{}, &UsageError{Message: Usage}
+			}
+			if token == "--propose-cordis-overrides" {
+				arguments.Proposal = value
+			} else {
+				arguments.Approved = value
+			}
+			index = next
+		case strings.HasPrefix(token, "-"):
+			return Invocation{}, &UsageError{Message: Usage}
+		default:
+			if arguments.Version != "" || token == "" {
+				return Invocation{}, &UsageError{Message: Usage}
+			}
+			arguments.Version = token
+		}
+	}
+	return invocation, nil
+}
+
+// optionValue is the value of the flag at index: present, non-empty and not another
+// option. The last rule is the shell's `case "$2" in --*) usage`, which stopped a
+// mistyped `--pnpm --cordis-overrides` from consuming the next flag as a version.
+func optionValue(args []string, index int) (string, int, error) {
+	if index+1 >= len(args) {
+		return "", index, &UsageError{Message: Usage}
+	}
+	value := args[index+1]
+	if value == "" || strings.HasPrefix(value, "--") {
+		return "", index, &UsageError{Message: Usage}
+	}
+	return value, index + 1, nil
+}
+
+// CallerPath is a path the caller spelled, resolved once against the directory they
+// ran from.
+//
+// It is a newtype because the resolution is a rule and not a convenience: `git -C
+// <root> ls-files example.json` resolves against the root while the contract child
+// resolves against the caller's directory, so the tracked-collision check and the
+// write used to see two different files. One absolute spelling is used everywhere.
+type CallerPath string
+
+// resolveCallerPath makes the spelling absolute against the caller's working
+// directory, which is where the shell that exec'd this program stood.
+func resolveCallerPath(spelling string) (CallerPath, error) {
+	if spelling == "" {
+		return "", nil
+	}
+	absolute, err := filepath.Abs(spelling)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve %s (%s)", spelling, err)
+	}
+	return CallerPath(absolute), nil
+}

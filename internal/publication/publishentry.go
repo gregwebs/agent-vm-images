@@ -7,7 +7,10 @@
 // # The signal windows
 //
 // One process owns every window, from the first backup to the exit, so a signal can
-// never be answered by a second owner that read the transaction halfway. What a
+// never be answered by a second owner that read the transaction halfway. A writer that
+// stages through children installs a Guard first (guard.go): it owns the process's one
+// notification before the publication exists and hands this transaction the same state
+// word and channel, so the windows below are unchanged by the handover. What a
 // caller may rely on after each window:
 //
 //	P1  mid-copy                      every destination publication wrote is
@@ -184,6 +187,13 @@ func Publish(request Request) int { return request.publish(nil) }
 // the installer is unexported, so a shipped build has no caller for it, and the
 // transaction it may reach is the one seam that already ships unreachable.
 func (request Request) publish(install func(*Transaction)) int {
+	return request.publishWithGuard(nil, install)
+}
+
+// publishWithGuard is the same publication adopting a pre-publication Guard: the
+// transaction takes the guard's channel, state word and handler slot instead of
+// installing a second signal notification.
+func (request Request) publishWithGuard(guard *Guard, install func(*Transaction)) int {
 	pattern := request.TempPrefix
 	if pattern == "" {
 		pattern = "pin-publish."
@@ -198,6 +208,9 @@ func (request Request) publish(install func(*Transaction)) int {
 		work = absolute
 	}
 	transaction := request.transaction(work)
+	if guard != nil {
+		transaction.adopt(guard)
+	}
 	if install != nil {
 		install(transaction)
 	}
@@ -222,6 +235,17 @@ func (request Request) transaction(work string) *Transaction {
 		transaction.Staged = append(transaction.Staged, entry.Raw)
 	}
 	return transaction
+}
+
+// adopt takes a pre-publication guard's signal state. The transaction's own
+// allocation in prepare is skipped, so both owners adjudicate one word and read one
+// channel.
+func (t *Transaction) adopt(guard *Guard) {
+	t.guard = guard
+	t.state = guard.state
+	t.number = guard.number
+	t.interrupted = guard.interrupted
+	t.exited = guard.exited
 }
 
 func diagnoseRequest(request Request, format string, args ...any) {

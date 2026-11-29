@@ -17,6 +17,7 @@ package publication
 // atomicity; a sleep would be a guess about the scheduler.
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -206,6 +207,14 @@ func captureStaged(transaction *Transaction, directory string) {
 			fmt.Fprintf(os.Stderr, "avm-pin-fixture: cannot capture staged %d: %v\n", index, err)
 		}
 	}
+	// The destinations are the request's own: with the publication in-process there is
+	// no publisher argv for a suite to read, so the same claim — which files this
+	// invocation may write — is recorded here.
+	if raw, err := json.Marshal(transaction.Destinations); err == nil {
+		if err := os.WriteFile(filepath.Join(directory, "destinations.json"), raw, 0o600); err != nil {
+			fmt.Fprintf(os.Stderr, "avm-pin-fixture: cannot record the destinations: %v\n", err)
+		}
+	}
 }
 
 // logCopy appends one copy attempt, before it runs, so a refused restore is still part of
@@ -247,4 +256,11 @@ func destinationAt(transaction *Transaction, index int) string {
 		return ""
 	}
 	return transaction.Destinations[index]
+}
+
+// PublishWithSeamsGuard runs one publication with the pre-publication guard adopted and
+// the seams installed. A writer that started a Guard still gets the same transaction;
+// the guard is what makes the run's one signal notification cover its children too.
+func PublishWithSeamsGuard(request Request, guard *Guard, seams FixtureSeams) int {
+	return request.publishWithGuard(guard, seams.install)
 }

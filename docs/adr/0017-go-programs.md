@@ -468,6 +468,44 @@ The shell engine still has five consumers, and `internal/publication`'s
 an empty derivation red and `script/test/` (the engine's own harness) excluded by name.
 A sixth upgrade back on the engine is red.
 
+**dsh's upgrade policy is `avm-pin dsh-upgrade` (#263).** `images/tools/dsh/upgrade-dsh.sh`
+keeps its path, its documented usage and its name, and becomes a locator: it resolves the
+directory it stands in and `exec`s `avm-pin dsh-upgrade --project DIR …`. The grammar, the
+refusals, the invocation scratch, both resolutions, the focused gate, the report and the
+publication are `internal/dshwriter`; the publication is in-process through
+`internal/publication`, so the five destinations are written by the same transaction as
+before without a second process and without a handover marker — this program created the
+scratch, so it owns it outright.
+
+`--project` is the locator's word and not part of the user grammar: the verb must know
+which checkout it is upgrading because a suite runs the wrapper from a disposable copy,
+and a caller cannot name a second one (the option is consumed before the grammar begins,
+and a later occurrence is a usage refusal).
+
+**The staging verbs stay children, and linking them is a build error.** `dsh-upgrade-stage`,
+`dsh-cordis-overrides` and `pnpm-lock` run from the directory `project.py contract-dir`
+authorized; the manager runs under `run-pnpm.sh`; `standard-node-consumers.sh`,
+`prepare-lock.sh --refresh-lock`, `project.py`, `host-manager.py`, `git ls-files`, npm,
+`resolve_npm_version` and `set_version_label` keep one owner each. `cmd/avm-pin` holds the
+boundary with a `go list -deps` test: `internal/dshupgrade` appearing in the writer's
+closure is red, because that package is exactly the policy the guard authorized for the
+contract directory and for nothing else.
+
+**One signal owner covers the whole run, including the children.** `internal/publication`'s
+`Guard` installs the process's one `signal.Notify` before the first child, ends every child
+process group and removes the invocation scratch on a signal (128+N, sources untouched),
+and hands the same state word, channel and handler slot to the transaction when the
+publication begins. There is no second notification in the program, and the transaction's
+windows (P1–P6, R1) are unchanged by the handover.
+
+**The locator's own build is excluded from "never pay for a compile".** On a checkout,
+`script/build/avm-pin.sh` builds or incrementally rebuilds the writer before any argv is
+parsed, so a refused invocation has already paid that build. The ordering rule the suites
+hold is about the upgrade's children — the recipe-contract build, the manager, npm, docker,
+git and python3 — and the host-checkout row records zero of them before a refusal. The
+self-build is the price of one binary owning the policy, and it is stated here rather than
+counted as a violation.
+
 **Fixture seams reach an `exec`-ing entry point through the environment.** A flag is
 how `avm-pin gopls` takes its suite-only inputs, and it works there because a suite
 drives the program directly. These five are started by a shell entry point the suite

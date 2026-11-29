@@ -267,6 +267,7 @@ must not change when one owner is bumped.
 
 ```bash
 bash script/build/agent-versions.sh --write
+# upgrade-dsh.sh is a locator: it builds/execs `avm-pin dsh-upgrade`, which owns the policy.
 bash images/tools/dsh/upgrade-dsh.sh VERSION --pnpm 11.11.0
 bash images/tools/pi/upgrade-pi.sh VERSION
 bash images/tools/pi/bridge/upgrade-bridge.sh VERSION
@@ -667,7 +668,10 @@ failed with the sources unchanged or fully restored; 2 is usage; 3 means the
 publication result is undecided or a rollback is incomplete — the scratch
 directory is retained and its path printed, and must be recovered from before
 further edits, builds or commits; a signal reports 128+N, or 3 when its window
-cannot restore the sources. Never hand-edit a pin to clear a failure.
+cannot restore the sources. The same statuses hold for `upgrade-dsh.sh`, whose
+signal window starts before the first child: a TERM while a child is running ends
+every child's process group, removes the invocation scratch and exits 143 with the
+sources untouched. Never hand-edit a pin to clear a failure.
 
 agent-vm launches `npx -y chrome-devtools-mcp@1.0.1` and the wrapper maps exactly
 that spelling. Publishing a different version makes the launcher's MCP entry
@@ -685,7 +689,13 @@ same identity, so it requires `gh` too.
 dsh uses four reviewed pnpm inputs (`package.json`, `pnpm-lock.yaml`,
 `pnpm-workspace.yaml`, `pnpm-inputs.sha256`) and the inherited base manager.
 `--pnpm` and `AGENT_VERSION_PNPM` accept only empty or the base pin;
-`packageManager` is an assertion, not another selection. Host image maintenance
+`packageManager` is an assertion, not another selection. `upgrade-dsh.sh` keeps its
+path and usage and is a locator: it resolves the directory it stands in and `exec`s
+`avm-pin dsh-upgrade --project DIR …`, where the policy lives
+(`internal/dshwriter`, #263). The script's refusals, the cordis step, the focused gate
+and the publication are the verb's; the recipe-contract staging verbs, the manager under
+`run-pnpm.sh`, the focused harness, `prepare-lock.sh`, npm, `git ls-files` and the two
+shared shell helpers stay children. Host image maintenance
 requires authenticated pnpm **11.11.0**, never a PATH `pnpm` 12, and Go: a host
 upgrade builds and authorizes the native composed helper
 (`script/build/recipe-contract.sh --native`) before the first graph check, so a

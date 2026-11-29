@@ -822,11 +822,22 @@ assert_status_fail
 assert_contains "$RUN_OUTPUT" "single-pkg@9.9.9 is not a published version"
 
 # --- the helpers cannot drift out of the scripts they are meant to back -----
-
-for s in images/tools/pi/upgrade-pi.sh images/tools/dsh/upgrade-dsh.sh \
-    images/tools/pi/bridge/upgrade-bridge.sh; do
-    grep -Fq 'script/build/npm-pin.sh' "$REPO_ROOT/$s" \
-        || fail "$s no longer sources the shared npm-pin.sh helper"
+# The subject is each script that still stages in shell, and the shared helpers it
+# sources. dsh left this table in #263: its policy is `avm-pin dsh-upgrade` and it
+# sources neither helper. A row floor keeps a table that silently lost a script red.
+helper_scripts=(
+    'images/tools/pi/upgrade-pi.sh|script/build/npm-pin.sh script/build/dockerfile-label.sh'
+    'images/tools/pi/bridge/upgrade-bridge.sh|script/build/npm-pin.sh script/build/dockerfile-label.sh'
+    'images/tools/pi/antigravity/upgrade-antigravity.sh|script/build/npm-pin.sh script/build/dockerfile-label.sh'
+    'images/tools/opencode/plugins/upgrade-plugins.sh|script/build/npm-pin.sh script/build/dockerfile-label.sh'
+)
+[ "${#helper_scripts[@]}" -eq 4 ] || fail "the helper table has ${#helper_scripts[@]} rows, want 4"
+for row in "${helper_scripts[@]}"; do
+    script=${row%%|*}
+    for helper in ${row#*|}; do
+        grep -Fq "$helper" "$REPO_ROOT/$script" \
+            || fail "$script no longer sources the shared $helper"
+    done
 done
 
 # --- dockerfile-label.sh: exactly one match, or fail ------------------------
@@ -850,10 +861,5 @@ label_status=$?
 set -e
 [[ $label_status -ne 0 ]] || fail "a duplicated label must fail"
 
-for s in images/tools/dsh/upgrade-dsh.sh images/tools/pi/upgrade-pi.sh \
-    images/tools/pi/bridge/upgrade-bridge.sh; do
-    grep -Fq 'script/build/dockerfile-label.sh' "$REPO_ROOT/$s" \
-        || fail "$s no longer sources the shared dockerfile-label.sh helper"
-done
 
 echo 'upgrade-script black-box tests passed'

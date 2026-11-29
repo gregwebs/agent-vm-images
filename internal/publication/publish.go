@@ -85,7 +85,10 @@ type Transaction struct {
 	// state is the one word that decides who owns the outcome: the publication's
 	// commit or a signal handler's accept. Each side CompareAndSwaps it, so exactly
 	// one wins and neither reads it and writes it back later (see outcomeState).
-	state atomic.Int32
+	// It is a pointer because a Guard may have created it before the transaction
+	// existed: the pre-publication owner and the publication must adjudicate one
+	// word, not two (guard.go).
+	state *atomic.Int32
 	// handling records that the signal handler itself owns the outcome, so the check
 	// that hands an accepted signal the decision does not hand it to itself.
 	handling bool
@@ -96,8 +99,12 @@ type Transaction struct {
 	// which one. Recording happens before the handler takes the lock: that is how a
 	// publication already inside the critical section learns a signal is pending.
 	interrupted chan struct{}
-	number      atomic.Int32
+	number      *atomic.Int32
 	exited      chan struct{}
+	// guard is the pre-publication lifecycle when the writer started one. It owns
+	// the process's only signal notification; the transaction adopts its channel and
+	// state rather than installing a second one.
+	guard *Guard
 }
 
 // outcomeState is what the publication's commit and a signal handler's accept
@@ -184,11 +191,19 @@ func (t *Transaction) prepare(owner string) error {
 	if t.exit == nil {
 		t.exit = os.Exit
 	}
-	if t.interrupted == nil {
-		t.interrupted = make(chan struct{})
-	}
-	if t.exited == nil {
-		t.exited = make(chan struct{})
+	if t.guard == nil {
+		if t.state == nil {
+			t.state = new(atomic.Int32)
+		}
+		if t.number == nil {
+			t.number = new(atomic.Int32)
+		}
+		if t.interrupted == nil {
+			t.interrupted = make(chan struct{})
+		}
+		if t.exited == nil {
+			t.exited = make(chan struct{})
+		}
 	}
 	for _, directory := range []string{t.backupDir(), t.stagedDir()} {
 		if err := os.MkdirAll(directory, 0o700); err != nil {
@@ -614,12 +629,20 @@ func (t *Transaction) removeScratch() {
 
 // removeAndVerify removes one directory and reports a failure or a surviving directory.
 func (t *Transaction) removeAndVerify(path, label string) {
-	if err := t.removeAll(path); err != nil {
-		t.diagnose("%s cleanup failed (%s); %s left behind", label, err, path)
+	removeVerified(t.removeAll, path, label, t.Prefix, t.Stderr)
+}
+
+// removeVerified is the one removal check: a failed removal is named, and so is a
+// removal that reported success while the directory survived. The pre-publication
+// guard and the transaction both dispose of directories, and a cleanup believed done
+// is worse than one reported missing.
+func removeVerified(removeAll func(string) error, path, label, prefix string, stderr *os.File) {
+	if err := removeAll(path); err != nil {
+		diagnoseFile(stderr, prefix, "%s cleanup failed (%s); %s left behind", label, err, path)
 		return
 	}
 	if _, err := os.Lstat(path); err == nil {
-		t.diagnose("%s cleanup reported success, but %s still exists", label, path)
+		diagnoseFile(stderr, prefix, "%s cleanup reported success, but %s still exists", label, path)
 	}
 }
 
@@ -682,6 +705,9 @@ func togetherWith(owner string, retentions []Retention) string {
 // a goroutine rather than in a signal handler so the contract lines it prints are
 // ordinary writes.
 func (t *Transaction) watchSignals() func() {
+	if t.guard != nil {
+		return t.guard.adopt(t)
+	}
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	done := make(chan struct{})
@@ -787,10 +813,15 @@ func copyFile(source, destination string, mode os.FileMode) error {
 }
 
 func (t *Transaction) diagnose(format string, args ...any) {
-	if t.Stderr == nil {
+	diagnoseFile(t.Stderr, t.Prefix, format, args...)
+}
+
+// diagnoseFile writes one contract line, when there is a file to write it to.
+func diagnoseFile(stderr *os.File, prefix, format string, args ...any) {
+	if stderr == nil {
 		return
 	}
-	_, _ = fmt.Fprintf(t.Stderr, t.Prefix+format+"\n", args...)
+	_, _ = fmt.Fprintf(stderr, prefix+format+"\n", args...)
 }
 
 // relativeTo is the repository-relative name of one destination, refused when it is
