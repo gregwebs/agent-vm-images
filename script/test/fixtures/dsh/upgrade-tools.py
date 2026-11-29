@@ -49,6 +49,21 @@ def honour_overrides(graph, overrides):
                     edges[family] = pinned
 
 
+def nested_manager():
+    """True when this manager was started by the composed helper, not by the writer.
+
+    `recipe-contract dsh-prepare-lock` runs its manager in a group of its own, so a
+    signal has to reach it through that helper's escalation rather than the writer's
+    direct-child group.
+    """
+    try:
+        comm = subprocess.check_output(
+            ['ps', '-p', str(os.getppid()), '-o', 'comm='], text=True).strip()
+    except Exception:
+        return False
+    return 'recipe-contract' in comm
+
+
 def manager(args):
     log('pnpm', {'args': args, 'cwd': os.getcwd(), 'env': {key: value for key, value in os.environ.items() if key.startswith(('PNPM_CONFIG_', 'XDG_')) or key in ('HOME', 'TMPDIR')}})
     mode = os.environ.get('DSH_TEST_MODE')
@@ -68,6 +83,13 @@ def manager(args):
         with open(os.environ['DSH_TEST_DESCENDANT'], 'a') as handle:
             handle.write(str(descendant.pid) + '\n')
         print('11.11.0')
+        return 0
+    if os.environ.get('AVM_FAKE_CASE') == 'nested-ignore-hard' and '--version' in args and nested_manager():
+        # The nested manager ignores TERM and blocks: the composed helper must finish
+        # its own TERM-to-KILL escalation before the outer lifecycle gives up.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        Path(os.environ['DSH_TEST_NESTED_READY']).write_text(str(os.getpid()))
+        time.sleep(120)
         return 0
     if mode == 'manager-term-error':
         # A manager that fails immediately when its group is signalled: the writer's

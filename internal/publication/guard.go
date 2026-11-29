@@ -12,6 +12,17 @@ package publication
 // (128+N, sources untouched), and hands the same state word, channel and handler
 // slot to the Transaction when the publication begins.
 //
+// # Accept, stop work, decide
+//
+// The three steps are ordered and each one is what makes the next safe. A handler
+// first marks a termination in progress, then records the signal in the transaction
+// (CAS its outcome word to accepted and close its interrupted channel), then ends the
+// child groups, and only then lets the transaction roll back and end. Recording before
+// the kill is what keeps a publication from committing during the grace: its commit
+// loses the word the record took. A commit that won the word before the record still
+// waits for the termination to finish before it exits, so no status is reported while a
+// KILL is pending.
+//
 // # Which owner decides is its own word
 //
 // The publication's outcome state adjudicates *what* the process reports; it cannot
@@ -95,9 +106,22 @@ type Guard struct {
 
 	mu      sync.Mutex
 	cond    *sync.Cond
-	owner   func(os.Signal)
+	owner   *Transaction
 	stopped bool
 	ending  bool
+	// terminating is set before the ownership word is adjudicated and cleared after
+	// the groups are ended. A committing transaction waits for the clear, so a KILL
+	// is never still pending when the process exits.
+	terminating     bool
+	terminationDone chan struct{}
+	// scratchDirs are directories this lifecycle must remove on a signal besides the
+	// invocation scratch: the publication's own work directory is created after the
+	// guard starts, so it is registered rather than assumed to be inside the owner.
+	scratchDirs []string
+	// terminationHook is a test's seam at the start of the group grace: it is nil in
+	// every production run, and it lets a case release a copy window exactly while the
+	// handler is inside the kill.
+	terminationHook func()
 	// starting counts children between `Starting` and `Track`; the handler waits for
 	// it to reach zero before it snapshots, so a just-started group is never missed.
 	starting int
@@ -183,6 +207,52 @@ func (g *Guard) Starting() (func(), bool) {
 	}, true
 }
 
+// AddScratch registers a directory the guard removes on a signal. The publication's
+// work directory is created after the guard exists and may live outside the owner
+// scratch, so the guard has to be told about it before the handover.
+func (g *Guard) AddScratch(path string) {
+	if path == "" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.scratchDirs = append(g.scratchDirs, path)
+}
+
+// beginTermination marks a kill in progress; waitTermination waits for it to finish.
+func (g *Guard) beginTermination() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.terminating {
+		return
+	}
+	g.terminating = true
+	g.terminationDone = make(chan struct{})
+}
+
+// finishTermination releases a commit waiting on the kill.
+func (g *Guard) finishTermination() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.terminating {
+		return
+	}
+	g.terminating = false
+	close(g.terminationDone)
+	g.terminationDone = nil
+}
+
+// waitTermination waits for a kill that is in progress. It returns at once when no
+// signal is being handled, so a normal commit does not wait for the writer's Stop.
+func (g *Guard) waitTermination() {
+	g.mu.Lock()
+	done := g.terminationDone
+	g.mu.Unlock()
+	if done != nil {
+		<-done
+	}
+}
+
 // Track registers a child's process group so a signal ends it.
 func (g *Guard) Track(group int) {
 	g.mu.Lock()
@@ -241,18 +311,26 @@ func (g *Guard) handle(received os.Signal) {
 	if !ok {
 		number = syscall.SIGINT
 	}
-	// The ownership word decides first. A handler that loses is the reader of the
-	// publication's decision, not a second owner: it forwards and returns.
+	// The order is accept, stop work, decide. Marking a termination in progress first
+	// means a commit that wins the ownership word still waits for the kill; recording
+	// the transaction's signal before the kill means its commit must lose even while
+	// the grace runs.
+	g.beginTermination()
 	if !g.phase.CompareAndSwap(phaseChild, phaseSignalAccepted) {
 		g.mu.Lock()
 		owner := g.owner
 		g.mu.Unlock()
+		recorded := false
+		if owner != nil {
+			recorded = owner.recordSignal(int(number))
+		}
 		// Earlier children may have exited leaving descendants in their groups (a
 		// manager that spawned one and returned). The publication owns the outcome, but
-		// ending those groups is still this lifecycle's job: forward only after them.
+		// ending those groups is still this lifecycle's job.
 		g.endChildren()
-		if owner != nil {
-			owner(received)
+		g.finishTermination()
+		if recorded {
+			owner.decideRecorded(int(number))
 		}
 		return
 	}
@@ -272,6 +350,7 @@ func (g *Guard) handle(received os.Signal) {
 	close(g.interrupted)
 	g.cancel()
 	g.endChildren()
+	g.finishTermination()
 	g.diagnose("interrupted before publication; sources unchanged")
 	g.removeScratch()
 	g.mu.Lock()
@@ -284,15 +363,31 @@ func (g *Guard) handle(received os.Signal) {
 // TerminationGrace is the room a group gets between TERM and KILL. It bounds the
 // group, not one leader: a descendant that ignores TERM is killed when the grace
 // expires, and a group that empties sooner is not waited on.
-const TerminationGrace = 5 * time.Second
+//
+// It outlasts the composed helper's own escalation. `recipe-contract dsh-prepare-lock`
+// runs its manager in a new group and gives that group its own TERM-to-KILL bound
+// (`internal/dsh`'s cancelGrace = the envelope's 5 s backstop + 1 s). A shorter outer
+// grace would kill the helper before it finished cleaning its own group, leaving the
+// nested manager alive; eight seconds is that six plus the same margin again.
+const TerminationGrace = 8 * time.Second
+
+// terminationGrace is the value endChildren uses. It is a variable so a test can
+// shorten the window it has to hold open; production never writes it.
+var terminationGrace = TerminationGrace
 
 // TerminateGroups ends every process group: TERM, wait until every group is empty or
 // the grace expires, then KILL. Both the signal lifecycle and a writer's deadline use
-// it, so "the group gets five seconds" means one thing in this program.
+// it, so "the group gets a grace" means one thing in this program.
 func TerminateGroups(groups []int, grace time.Duration) {
 	for _, group := range groups {
 		_ = syscall.Kill(-group, syscall.SIGTERM)
 	}
+	terminateGroupsAfterTerm(groups, grace)
+}
+
+// terminateGroupsAfterTerm is the wait-and-KILL half, shared with endChildren's own
+// TERM (which has to happen under the lock before the hook).
+func terminateGroupsAfterTerm(groups []int, grace time.Duration) {
 	expiry := time.Now().Add(grace)
 	for time.Now().Before(expiry) {
 		if !anyGroupAlive(groups) {
@@ -326,7 +421,13 @@ func (g *Guard) endChildren() {
 	for group := range g.children {
 		groups = append(groups, group)
 	}
-	TerminateGroups(groups, TerminationGrace)
+	for _, group := range groups {
+		_ = syscall.Kill(-group, syscall.SIGTERM)
+	}
+	if g.terminationHook != nil {
+		g.terminationHook()
+	}
+	terminateGroupsAfterTerm(groups, terminationGrace)
 	g.children = map[int]struct{}{}
 }
 
@@ -334,11 +435,17 @@ func (g *Guard) endChildren() {
 // reported success while the directory survived: a cleanup believed done is worse
 // than one reported missing.
 func (g *Guard) removeScratch() {
-	if g.options.Scratch == "" {
-		return
+	g.mu.Lock()
+	directories := []string{}
+	if g.options.Scratch != "" {
+		directories = append(directories, g.options.Scratch)
 	}
-	removeVerified(g.removeAll, g.options.Scratch, "invocation scratch", g.options.Prefix,
-		g.options.Stderr)
+	directories = append(directories, g.scratchDirs...)
+	g.mu.Unlock()
+	for _, directory := range directories {
+		removeVerified(g.removeAll, directory, "invocation scratch", g.options.Prefix,
+			g.options.Stderr)
+	}
 }
 
 func (g *Guard) diagnose(format string, args ...any) {
@@ -367,6 +474,6 @@ func (g *Guard) adopt(transaction *Transaction) (func(), bool) {
 	if !g.phase.CompareAndSwap(phaseChild, phaseTransaction) {
 		return func() {}, false
 	}
-	g.owner = transaction.onSignal
+	g.owner = transaction
 	return g.Stop, true
 }

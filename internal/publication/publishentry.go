@@ -260,6 +260,10 @@ func (t *Transaction) adopt(guard *Guard) {
 	if t.copyFile == nil {
 		t.copyFile = copyFile
 	}
+	// The work directory exists before this handover and the guard may own the signal
+	// before the transaction does; it has to know both directories, or a signal in that
+	// window leaves the publication's scratch behind.
+	guard.AddScratch(t.Work)
 }
 
 func diagnoseRequest(request Request, format string, args ...any) {

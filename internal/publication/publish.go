@@ -614,6 +614,11 @@ func (t *Transaction) end(status int, f fate) int {
 	// blocked behind it: the outcome is committed, and the handler's answer is the
 	// decided status rather than a retention claim it could not honour.
 	t.mu.Unlock()
+	// A kill may still be in progress: a commit that won the ownership word before the
+	// signal was recorded must not exit while a group KILL is pending.
+	if t.guard != nil {
+		t.guard.waitTermination()
+	}
 	if f == discard {
 		t.removeScratch()
 	}
@@ -744,28 +749,46 @@ func (t *Transaction) watchSignals() func() {
 
 // onSignal records the signal and then takes the outcome, unless the
 // publication is inside the critical section and takes it first (in which case that
-// path hands the outcome back and waits for this one to end the process).
+// path hands the outcome back and waits for this one to end the process). A writer
+// with a guard never reaches this method: the guard splits it into recordSignal and
+// decideRecorded around its own child termination.
 func (t *Transaction) onSignal(received os.Signal) {
 	number, ok := received.(syscall.Signal)
 	if !ok {
 		number = syscall.SIGINT
 	}
-	t.number.CompareAndSwap(0, int32(number))
-	// The accept is this comparison, not the channel close below: exactly one of this
-	// handler and the publication's commit wins, and the loser does what the winner
-	// decided rather than overwriting it.
-	if !t.state.CompareAndSwap(int32(stateRunning), int32(stateSignalAccepted)) {
-		// The publication committed first. The outcome is decided, the report is
-		// written and the directories are being removed, so this signal is answered
-		// with that status: the accept did not happen before the commit.
-		return
+	if t.recordSignal(int(number)) {
+		t.decideRecorded(int(number))
 	}
-	// Only now, with the outcome in hand, stop the copy phases: closing this first
-	// would be a signal accepted before anyone had decided who owns it.
-	close(t.interrupted)
+}
+
+// recordSignal takes the outcome word without deciding anything: it is the accept that
+// makes the publication's commit lose and the interrupted channel readable. The guard
+// calls it before it ends the children, so work stops before the grace runs and no
+// commit can exit while a KILL is pending.
+func (t *Transaction) recordSignal(number int) bool {
+	if t.number != nil {
+		t.number.CompareAndSwap(0, int32(number))
+	}
+	if t.state == nil {
+		return false
+	}
+	// The accept is this comparison: exactly one of a handler and the publication's
+	// commit wins, and the loser does what the winner decided.
+	if !t.state.CompareAndSwap(int32(stateRunning), int32(stateSignalAccepted)) {
+		return false
+	}
+	if t.interrupted != nil {
+		close(t.interrupted)
+	}
+	return true
+}
+
+// decideRecorded decides and ends a signal that recordSignal accepted.
+func (t *Transaction) decideRecorded(number int) {
 	t.mu.Lock()
 	t.handling = true
-	status, f := t.signalOutcome(int(t.number.Load()))
+	status, f := t.signalOutcome(number)
 	t.end(status, f)
 }
 

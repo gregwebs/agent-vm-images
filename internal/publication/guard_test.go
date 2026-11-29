@@ -289,3 +289,107 @@ func atoi(text string) int {
 	}
 	return value
 }
+
+// TestRecordBeforeKillStopsACommit is the ordering witness: a handler records the
+// transaction's signal before it ends the children, so a publication that resumes
+// during the grace cannot commit. It holds a real copy window open, delivers the
+// signal through Guard.handle, and asserts 143 with the source restored.
+func TestRecordBeforeKillStopsACommit(t *testing.T) {
+	previous := terminationGrace
+	terminationGrace = 500 * time.Millisecond
+	defer func() { terminationGrace = previous }()
+
+	root := t.TempDir()
+	destination := filepath.Join(root, "file")
+	if err := os.WriteFile(destination, []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	request := Request{
+		Prefix:   "test: ",
+		Root:     root,
+		TempRoot: t.TempDir(),
+		Files:    []Staged{{Path: "file", Raw: []byte("new\n")}},
+	}
+	guard := newGuard(GuardOptions{Scratch: t.TempDir()})
+	// A tracked group that ignores TERM, so the grace is what the handler spends its
+	// time on; the transaction must not be able to commit during it.
+	stubborn := exec.Command("sh", "-c", `trap "" TERM; exec sleep 60`)
+	stubborn.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := stubborn.Start(); err != nil {
+		t.Fatal(err)
+	}
+	group := stubborn.Process.Pid
+	guard.Track(group)
+	defer func() {
+		_ = syscall.Kill(-group, syscall.SIGKILL)
+		_ = stubborn.Wait()
+	}()
+
+	transaction := request.transaction(t.TempDir())
+	transaction.adopt(guard)
+	statuses := make(chan int, 2)
+	transaction.exit = func(status int) { statuses <- status }
+	copied := make(chan struct{})
+	release := make(chan struct{})
+	transaction.hook = func(at window, index int) {
+		if at == windowCopy && index == 0 {
+			close(copied)
+			<-release
+		}
+	}
+	// The publication resumes exactly while the handler is inside the grace, after its
+	// TERM and before its KILL: the window the ordering exists for.
+	guard.terminationHook = func() { close(release) }
+	done := make(chan struct{})
+	go func() {
+		transaction.Run("")
+		close(done)
+	}()
+	<-copied
+	handler := make(chan struct{})
+	go func() {
+		guard.handle(syscall.SIGTERM)
+		close(handler)
+	}()
+	// The hook releases the copy window; the handler continues through its grace. With
+	// the record before the kill the publication must lose the commit and wait.
+	<-handler
+	<-done
+	close(statuses)
+	seen := []int{}
+	for status := range statuses {
+		seen = append(seen, status)
+	}
+	if len(seen) != 1 || seen[0] != 128+int(syscall.SIGTERM) {
+		t.Fatalf("statuses = %v, want only %d", seen, 128+int(syscall.SIGTERM))
+	}
+	raw, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "old\n" {
+		t.Fatalf("the destination committed during the grace: %q", raw)
+	}
+}
+
+// TestGuardRemovesRegisteredScratch: the publication's work directory is created after
+// the guard exists and is registered by the field handover, so a signal before adoption
+// removes it together with the owner scratch.
+func TestGuardRemovesRegisteredScratch(t *testing.T) {
+	owner := t.TempDir()
+	work := t.TempDir()
+	guard := newGuard(GuardOptions{Scratch: owner})
+	transaction := &Transaction{Work: work}
+	transaction.adopt(guard)
+	statuses := make(chan int, 1)
+	guard.exit = func(status int) { statuses <- status }
+	guard.handle(syscall.SIGTERM)
+	if status := <-statuses; status != 128+int(syscall.SIGTERM) {
+		t.Fatalf("the signal reported %d", status)
+	}
+	for _, directory := range []string{owner, work} {
+		if _, err := os.Lstat(directory); err == nil {
+			t.Fatalf("%s survived the signal", directory)
+		}
+	}
+}

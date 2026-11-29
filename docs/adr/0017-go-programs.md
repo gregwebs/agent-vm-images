@@ -501,12 +501,20 @@ publication begins. There is no second notification in the program, and the tran
 windows (P1–P6, R1) are unchanged by the handover. Two words decide, and neither is read
 and acted on later: the outcome word says *what* is reported, and an ownership word
 (`phaseChild → phaseSignalAccepted` or `phaseChild → phaseTransaction`) says *who* reports
-it. A handler that loses the ownership word forwards the signal into the transaction and
-removes nothing; an adoption that loses waits for the guard's decision and writes nothing.
-Child groups are registered before they start (a counted start the handler waits for), a
-group is signalled as a group under one lock and only dropped once `kill -pgid 0` says it
-is empty, and a Go deadline ends the group the same way — a leader that was reaped cannot
-hide a descendant, and a descendant cannot outlive the returned status.
+it. A handler that loses the ownership word **records** the transaction's signal (CAS its
+outcome word, close its interrupted channel) **before** it ends the child groups, and only
+then lets the transaction roll back and end; an adoption that loses waits for the guard's
+decision and writes nothing. A commit that won the word before the record still waits for
+the termination to finish before it exits, so no status is reported while a KILL is
+pending. The publication's work directory is registered with the guard at the field
+handover, so a signal before adoption removes it together with the owner scratch. Child
+groups are registered before they start (a counted start the handler waits for), a group
+is signalled as a group under one lock and only dropped once `kill -pgid 0` says it is
+empty, and a Go deadline ends the group the same way — a leader that was reaped cannot
+hide a descendant, and a descendant cannot outlive the returned status. The grace is
+eight seconds because the composed helper that runs a manager in its own group escalates
+over six; a shorter outer grace would kill the helper before it finished, leaving the
+nested manager alive.
 
 **The locator's own build is excluded from "never pay for a compile".** On a checkout,
 `script/build/avm-pin.sh` builds or incrementally rebuilds the writer before any argv is

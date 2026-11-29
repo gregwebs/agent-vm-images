@@ -597,6 +597,44 @@ def rule_rows(root):
     case.clean()
     print('dsh upgrade: a forwarded signal still ends retained child groups PASS')
 
+    # 7f. The nested manager: `recipe-contract dsh-prepare-lock` runs it in a group of
+    #     its own, so the outer lifecycle must give the helper time to finish its own
+    #     TERM-to-KILL escalation before killing the helper's group.
+    case = Case(root, 'nested-manager-escalation', fast_gate=True)
+    nested = case.root / 'nested-ready'
+    case.log.write_text('')
+    case.state.write_text(json.dumps({'commands': [], 'containers': [], 'volume': None, 'network': None}))
+    env = dict(case.env, DSH_TEST_MODE='', AVM_FAKE_CASE='nested-ignore-hard',
+               DSH_TEST_UPSTREAM='', AVM_PIN_FIXTURE_SEAMS='',
+               DSH_TEST_NESTED_READY=str(nested))
+    with tempfile.TemporaryFile() as output:
+        process = subprocess.Popen(['/bin/bash', str(case.prefix / 'upgrade-dsh.sh'), 'next'], env=env,
+                                   stdout=output, stderr=output)
+        deadline = time.time() + 120
+        while time.time() < deadline and not nested.exists() and process.poll() is None:
+            time.sleep(0.05)
+        assert nested.exists(), 'the nested manager never started: ' + output.read().decode()[-2000:]
+        pid = int(nested.read_text())
+        process.terminate()
+        case.status = process.wait(timeout=120)
+        output.seek(0)
+        case.output = output.read().decode()
+    assert case.status == 143, (case.status, case.output)
+    assert 'interrupted before publication; sources unchanged' in case.output, case.output
+    case.unchanged()
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError('the nested manager survived the outer grace: ' + case.output)
+    assert not any(path.name.startswith(('dsh-upgrade.', 'pin-publish.')) for path in case.root.iterdir()), case.output
+    case.clean()
+    print('dsh upgrade: the outer grace outlasts the nested helper escalation PASS')
+
     # 7d. A duplicated label is refused through the entry point, on the original
     #     Dockerfile, with every source unchanged.
     case = Case(root, 'duplicate-label', fast_gate=True)

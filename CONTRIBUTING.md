@@ -669,9 +669,12 @@ publication result is undecided or a rollback is incomplete — the scratch
 directory is retained and its path printed, and must be recovered from before
 further edits, builds or commits; a signal reports 128+N, or 3 when its window
 cannot restore the sources. The same statuses hold for `upgrade-dsh.sh`, whose
-signal window starts before the first child: a TERM while a child is running ends
-every child's process group, removes the invocation scratch and exits 143 with the
-sources untouched. Never hand-edit a pin to clear a failure.
+signal window starts before the first child: a TERM while a child is running records the
+signal in the publication so no commit can win, ends every child's process group, removes the invocation scratch (and the publication's work directory) and exits
+143 with the sources untouched. The group gets an eight-second grace before KILL, which
+outlasts the composed helper's own six-second escalation; a group the helper created for
+its manager is ended by that helper within that window rather than by the outer
+lifecycle, which never tracked it. Never hand-edit a pin to clear a failure.
 
 agent-vm launches `npx -y chrome-devtools-mcp@1.0.1` and the wrapper maps exactly
 that spelling. Publishing a different version makes the launcher's MCP entry
