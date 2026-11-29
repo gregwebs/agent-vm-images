@@ -434,13 +434,15 @@ export AGENT_VM_FIXTURE_PNPM=1
 # The fixture seams name a destination by that index; the retained layout the owner
 # prints is <work>/backup/N and the owner's own scratch.
 #
-# The rows are counted, and the floor is below: pi, the bridge and the antigravity
+# The rows are counted, and the floor is the count: pi, the bridge and the antigravity
 # provider each have a success, a restored failure, a status 3, a mid-copy signal and a
-# backup-phase signal, and pi and the bridge keep the absent-pre-image row. A suite that
-# quietly stopped publishing would otherwise pass on the rows it had left.
+# backup-phase signal (15), pi and the bridge keep the row that refuses a missing committed
+# input (17), and pi has the row that verifies the scratch removal (18). A floor below the
+# count is a floor a row can walk out of, and a suite that quietly stopped publishing would
+# otherwise pass on the rows it had left.
 PUBLICATION_ROWS=0
 publication_row() { PUBLICATION_ROWS=$((PUBLICATION_ROWS + 1)); }
-PUBLICATION_ROWS_FLOOR=17
+PUBLICATION_ROWS_FLOOR=18
 
 DESTINATION_NAMES=(package.json pnpm-lock.yaml pnpm-workspace.yaml pnpm-inputs.sha256 Dockerfile)
 

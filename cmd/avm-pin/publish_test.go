@@ -382,10 +382,14 @@ func TestPublishRefusesAnOwnerTokenWithoutAnOwner(t *testing.T) {
 	}
 }
 
-// TestPublishRemovesTheResolvedScratchAndVerifiesIt: the removal is performed on the
-// resolved directory and then checked. A symlinked spelling used to unlink the link and
-// leave the scratch — status 0, no line — which is a cleanup believed done.
-func TestPublishRemovesTheResolvedScratchAndVerifiesIt(t *testing.T) {
+// TestPublishRefusesAScratchSpellingItCannotProve: a spelling that is a symlink, has a
+// trailing separator, or is not canonical is reported and nothing is removed — not the
+// directory, and not the link either, so "unlinked the link and called it done" cannot
+// pass. The removal itself is witnessed elsewhere: a plain proved scratch is removed by
+// TestPublishRemovesAProvedScratchAfterASuccess, and the verification of that removal by
+// script/test/upgrade-scripts.sh's `pi-upgrade-removal-is-verified` row (the `keep-owner`
+// seam makes the removal report success while leaving the directory).
+func TestPublishRefusesAScratchSpellingItCannotProve(t *testing.T) {
 	shipped := buildAVMPin(t, "")
 	root, sources := publishFixture(t, "one")
 	for _, testCase := range []struct {
