@@ -23,6 +23,14 @@ package publication
 // waits for the termination to finish before it exits, so no status is reported while a
 // KILL is pending.
 //
+// # The exit path
+//
+// A commit is the one path that can race a signal at exit, and it does not snapshot a
+// "terminating" flag: FinishBeforeExit ends delivery with `signal.Stop`, joins the watch
+// goroutine, and drains one already-buffered signal synchronously. That signal ends the
+// groups; the decided status stands. After `signal.Stop` no send can occur, so there is
+// no window between a check and a delivery to leave a group alive.
+//
 // # Which owner decides is its own word
 //
 // The publication's outcome state adjudicates *what* the process reports; it cannot
@@ -55,6 +63,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -86,9 +95,11 @@ const (
 type Guard struct {
 	options GuardOptions
 
-	signals chan os.Signal
-	done    chan struct{}
-	phase   atomic.Int32
+	signals   chan os.Signal
+	done      chan struct{}
+	watchDone chan struct{}
+	watching  bool
+	phase     atomic.Int32
 
 	// The publication's own state, created here so the two owners share one word.
 	state       *atomic.Int32
@@ -149,6 +160,7 @@ func newGuard(options GuardOptions) *Guard {
 		options:     options,
 		signals:     make(chan os.Signal, 1),
 		done:        make(chan struct{}),
+		watchDone:   make(chan struct{}),
 		state:       new(atomic.Int32),
 		number:      new(atomic.Int32),
 		interrupted: make(chan struct{}),
@@ -165,6 +177,7 @@ func newGuard(options GuardOptions) *Guard {
 // install is the process's one `signal.Notify`. Nothing else in this program installs
 // one; the publication adopts this channel rather than asking for a second.
 func (g *Guard) install() {
+	g.watching = true
 	signal.Notify(g.signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	go g.watch()
 }
@@ -207,16 +220,23 @@ func (g *Guard) Starting() (func(), bool) {
 	}, true
 }
 
-// AddScratch registers a directory the guard removes on a signal. The publication's
-// work directory is created after the guard exists and may live outside the owner
-// scratch, so the guard has to be told about it before the handover.
-func (g *Guard) AddScratch(path string) {
-	if path == "" {
-		return
-	}
+// NewScratch creates a directory and registers it for removal in one operation. A
+// caller that created the directory first and registered it afterwards would leave an
+// interval a guard-owned signal can remove the owner in while the new directory is
+// still unknown; creation and registration happen under the same lock, so there is no
+// such interval to schedule into.
+func (g *Guard) NewScratch(parent, prefix string) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.scratchDirs = append(g.scratchDirs, path)
+	work, err := os.MkdirTemp(parent, prefix)
+	if err != nil {
+		return "", err
+	}
+	if absolute, err := filepath.Abs(work); err == nil {
+		work = absolute
+	}
+	g.scratchDirs = append(g.scratchDirs, work)
+	return work, nil
 }
 
 // beginTermination marks a kill in progress; waitTermination waits for it to finish.
@@ -280,24 +300,56 @@ func (g *Guard) Untrack(group int) {
 // the publication's own release and the writer's deferred stop both run on the paths
 // where the process is not exited by the transaction.
 func (g *Guard) Stop() {
+	if !g.stopNotifications() {
+		return
+	}
 	g.mu.Lock()
-	already := g.stopped
-	g.stopped = true
 	g.owner = nil
 	g.children = map[int]struct{}{}
 	g.cond.Broadcast()
 	g.mu.Unlock()
-	if already {
-		return
+	g.cancel()
+}
+
+// stopNotifications is the one place delivery ends: a stopped guard receives no more
+// signals and its watch goroutine is told to leave. It reports whether this call did
+// the work.
+func (g *Guard) stopNotifications() bool {
+	g.mu.Lock()
+	if g.stopped {
+		g.mu.Unlock()
+		return false
 	}
+	g.stopped = true
+	g.mu.Unlock()
 	signal.Stop(g.signals)
 	close(g.done)
-	g.cancel()
+	return true
+}
+
+// FinishBeforeExit ends delivery and drains one already-buffered signal before the
+// process exits. There is no check that can be followed by a delivery: after
+// signal.Stop no send occurs, the watch goroutine is joined, and a signal that was
+// already buffered is handled synchronously here — it ends the groups and keeps the
+// decided status. This is the one exit path for a committed publication, so a signal
+// cannot slip into a snapshot and leave a group alive.
+func (g *Guard) FinishBeforeExit() {
+	g.stopNotifications()
+	if g.watching {
+		<-g.watchDone
+	}
+	select {
+	case received := <-g.signals:
+		g.handle(received)
+	default:
+	}
+	g.waitTermination()
 }
 
 // watch reads the one notification channel. It is the only reader for the life of the
 // process, so a signal is never handled twice and never dropped between owners.
 func (g *Guard) watch() {
+	defer close(g.watchDone)
 	select {
 	case received := <-g.signals:
 		g.handle(received)

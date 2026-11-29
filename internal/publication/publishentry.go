@@ -198,7 +198,15 @@ func (request Request) publishWithGuard(guard *Guard, install func(*Transaction)
 	if pattern == "" {
 		pattern = "pin-publish."
 	}
-	work, err := os.MkdirTemp(request.TempRoot, pattern)
+	var work string
+	var err error
+	if guard != nil {
+		// Creation and registration are one operation: a guard-owned signal cannot
+		// remove the owner and leave a work directory it never learned about.
+		work, err = guard.NewScratch(request.TempRoot, pattern)
+	} else {
+		work, err = os.MkdirTemp(request.TempRoot, pattern)
+	}
 	if err != nil {
 		diagnoseRequest(request, "cannot create a work directory (%s); sources unchanged", err)
 		discardOwner(request)
@@ -260,10 +268,6 @@ func (t *Transaction) adopt(guard *Guard) {
 	if t.copyFile == nil {
 		t.copyFile = copyFile
 	}
-	// The work directory exists before this handover and the guard may own the signal
-	// before the transaction does; it has to know both directories, or a signal in that
-	// window leaves the publication's scratch behind.
-	guard.AddScratch(t.Work)
 }
 
 func diagnoseRequest(request Request, format string, args ...any) {

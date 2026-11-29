@@ -312,18 +312,18 @@ func TestRecordBeforeKillStopsACommit(t *testing.T) {
 	}
 	guard := newGuard(GuardOptions{Scratch: t.TempDir()})
 	// A tracked group that ignores TERM, so the grace is what the handler spends its
-	// time on; the transaction must not be able to commit during it.
-	stubborn := exec.Command("sh", "-c", `trap "" TERM; exec sleep 60`)
+	// time on. It writes a marker only after the trap is installed: the test waits for
+	// that, and asserts the group is still alive when the copy window is released.
+	ready := filepath.Join(t.TempDir(), "stubborn-ready")
+	stubborn := exec.Command("sh", "-c", `trap "" TERM; : > "$1"; exec sleep 60`, "_", ready)
 	stubborn.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := stubborn.Start(); err != nil {
 		t.Fatal(err)
 	}
 	group := stubborn.Process.Pid
 	guard.Track(group)
-	defer func() {
-		_ = syscall.Kill(-group, syscall.SIGKILL)
-		_ = stubborn.Wait()
-	}()
+	defer func() { _ = syscall.Kill(-group, syscall.SIGKILL) }()
+	waitFor(t, "the TERM-ignoring child to be ready", func() bool { return fileExists(ready) })
 
 	transaction := request.transaction(t.TempDir())
 	transaction.adopt(guard)
@@ -339,7 +339,12 @@ func TestRecordBeforeKillStopsACommit(t *testing.T) {
 	}
 	// The publication resumes exactly while the handler is inside the grace, after its
 	// TERM and before its KILL: the window the ordering exists for.
-	guard.terminationHook = func() { close(release) }
+	guard.terminationHook = func() {
+		if err := syscall.Kill(-group, 0); err != nil {
+			t.Errorf("the tracked group was gone before the kill: %v", err)
+		}
+		close(release)
+	}
 	done := make(chan struct{})
 	go func() {
 		transaction.Run("")
@@ -370,17 +375,29 @@ func TestRecordBeforeKillStopsACommit(t *testing.T) {
 	if string(raw) != "old\n" {
 		t.Fatalf("the destination committed during the grace: %q", raw)
 	}
+	// Reap before asking whether the group is gone: a zombie keeps `kill -0` on its
+	// group succeeding.
+	_ = stubborn.Wait()
+	if err := syscall.Kill(-group, 0); err == nil {
+		t.Fatal("the TERM-ignoring group survived the handler's KILL")
+	}
 }
 
-// TestGuardRemovesRegisteredScratch: the publication's work directory is created after
-// the guard exists and is registered by the field handover, so a signal before adoption
-// removes it together with the owner scratch.
+// TestGuardRemovesRegisteredScratch: the work directory is created and registered in
+// one operation, so a guard-owned signal removes it with the owner scratch. The work
+// directory is deliberately outside the owner; both exist before the signal.
 func TestGuardRemovesRegisteredScratch(t *testing.T) {
 	owner := t.TempDir()
-	work := t.TempDir()
 	guard := newGuard(GuardOptions{Scratch: owner})
-	transaction := &Transaction{Work: work}
-	transaction.adopt(guard)
+	work, err := guard.NewScratch(t.TempDir(), "pin-publish.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, directory := range []string{owner, work} {
+		if _, err := os.Lstat(directory); err != nil {
+			t.Fatalf("%s was not created", directory)
+		}
+	}
 	statuses := make(chan int, 1)
 	guard.exit = func(status int) { statuses <- status }
 	guard.handle(syscall.SIGTERM)
@@ -391,5 +408,48 @@ func TestGuardRemovesRegisteredScratch(t *testing.T) {
 		if _, err := os.Lstat(directory); err == nil {
 			t.Fatalf("%s survived the signal", directory)
 		}
+	}
+}
+
+// TestFinishBeforeExitDrainsAPendingSignal: the commit's exit path stops delivery,
+// joins the watch and handles a buffered signal synchronously. The group is ended and
+// the committed outcome is not overridden.
+func TestFinishBeforeExitDrainsAPendingSignal(t *testing.T) {
+	previous := terminationGrace
+	terminationGrace = 300 * time.Millisecond
+	defer func() { terminationGrace = previous }()
+	guard := newGuard(GuardOptions{Scratch: t.TempDir()})
+	// The publication already committed: the phase is the transaction's and the outcome
+	// word is committed, so the drained signal must not take it.
+	guard.phase.Store(phaseTransaction)
+	guard.state.Store(int32(stateCommitted))
+	guard.exit = func(int) { t.Error("the drained signal overrode a committed outcome") }
+	ready := filepath.Join(t.TempDir(), "ready")
+	child := exec.Command("sh", "-c", `trap "" TERM; : > "$1"; exec sleep 60`, "_", ready)
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	group := child.Process.Pid
+	guard.Track(group)
+	defer func() {
+		_ = syscall.Kill(-group, syscall.SIGKILL)
+		_ = child.Wait()
+	}()
+	waitFor(t, "the TERM-ignoring child to be ready", func() bool { return fileExists(ready) })
+	guard.signals <- syscall.SIGTERM
+	waited := make(chan struct{})
+	go func() {
+		_ = child.Wait()
+		close(waited)
+	}()
+	guard.FinishBeforeExit()
+	select {
+	case <-waited:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the buffered signal did not end the group")
+	}
+	if err := syscall.Kill(-group, 0); err == nil {
+		t.Fatal("the buffered signal left the group alive")
 	}
 }

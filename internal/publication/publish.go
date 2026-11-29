@@ -614,10 +614,12 @@ func (t *Transaction) end(status int, f fate) int {
 	// blocked behind it: the outcome is committed, and the handler's answer is the
 	// decided status rather than a retention claim it could not honour.
 	t.mu.Unlock()
-	// A kill may still be in progress: a commit that won the ownership word before the
-	// signal was recorded must not exit while a group KILL is pending.
-	if t.guard != nil {
-		t.guard.waitTermination()
+	// A commit is the one exit path that can race a signal: end delivery, join the
+	// watch, drain any buffered signal synchronously (it ends the groups and keeps the
+	// decided status), and only then remove and exit. The handler's own path
+	// (t.handling) is already the single owner and has no drain to race.
+	if t.guard != nil && !t.handling {
+		t.guard.FinishBeforeExit()
 	}
 	if f == discard {
 		t.removeScratch()

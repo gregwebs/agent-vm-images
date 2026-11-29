@@ -53,7 +53,8 @@
 //	the grace bounds the group, not one leader                dshwriter: TestDeadlineGraceBoundsTheGroup, TestDeadlineGraceBoundsALeaderThatIgnoresTerm
 //	the grace outlasts a nested helper's escalation           dsh-upgrade.py "the outer grace outlasts the nested helper escalation"
 //	record before kill: a commit cannot win in the grace      publication: TestRecordBeforeKillStopsACommit
-//	the work directory is removed with the owner              publication: TestGuardRemovesRegisteredScratch
+//	the work directory is created and registered in one step  publication: TestGuardRemovesRegisteredScratch
+//	the commit drains a buffered signal before it exits       publication: TestFinishBeforeExitDrainsAPendingSignal
 //	a child group includes its descendants                    publication: TestGuardEndsADescendantInTheChildGroup
 //	a deadline ends the group                                 dshwriter: TestDeadlineEndsTheGrandchild
 //	avm-pin does not link the staging package                 cmd/avm-pin: TestAVMPinDoesNotLinkTheDshStagePackage

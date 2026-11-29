@@ -506,8 +506,11 @@ outcome word, close its interrupted channel) **before** it ends the child groups
 then lets the transaction roll back and end; an adoption that loses waits for the guard's
 decision and writes nothing. A commit that won the word before the record still waits for
 the termination to finish before it exits, so no status is reported while a KILL is
-pending. The publication's work directory is registered with the guard at the field
-handover, so a signal before adoption removes it together with the owner scratch. Child
+pending. The publication's work directory is created and registered in one operation, so a
+signal before adoption removes it together with the owner scratch. A commit does not
+snapshot a "terminating" flag at exit: it stops signal delivery, joins the watch goroutine
+and drains one buffered signal synchronously — that signal ends the groups and the decided
+status stands. Child
 groups are registered before they start (a counted start the handler waits for), a group
 is signalled as a group under one lock and only dropped once `kill -pgid 0` says it is
 empty, and a Go deadline ends the group the same way — a leader that was reaped cannot
