@@ -28,10 +28,16 @@ package publication
 //
 // A child is registered before it can do any work, and a start in progress is counted
 // so a signal cannot snapshot the child set between `Start` and `Track`. The snapshot
-// and both group signals (TERM, then KILL) happen under one lock, and a group is
-// dropped only once it is provably empty (`kill -pgid 0` says ESRCH), so a reaped
-// leader with a live descendant is still ended by a later signal and a reused group id
-// is never signalled.
+// and the group signal (TERM) happen under one lock; the grace bounds the group, not
+// one leader — after the grace a KILL ends whatever is left, whether the leader or a
+// descendant ignored TERM. A group is dropped only once `kill -pgid 0` says it is empty
+// at that moment.
+//
+// That probe is existence, not identity: if a group's last member exits after the probe
+// and before a later signal, the numeric PGID can be reused and the signal would reach
+// an unrelated group. The window is bounded by the run, no child starts after the
+// ownership decision, and the alternative (assuming emptiness) would leave a live
+// descendant unkillable. This is stated as the residual risk rather than claimed away.
 
 import (
 	"context"
@@ -41,6 +47,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 )
 
 // GuardOptions is what a writer must name before it starts its first child.
@@ -95,7 +102,8 @@ type Guard struct {
 	// it to reach zero before it snapshots, so a just-started group is never missed.
 	starting int
 	// children are the process groups a signal must end. A group is dropped only when
-	// `kill -pgid 0` says it is empty.
+	// `kill -pgid 0` says it is empty at that moment; see the residual risk stated at
+	// Untrack.
 	children map[int]struct{}
 
 	removeAll func(string) error
@@ -182,9 +190,10 @@ func (g *Guard) Track(group int) {
 	g.children[group] = struct{}{}
 }
 
-// Untrack drops a child that has been reaped, but only when its group is empty: a
-// leader can be reaped while a descendant still runs in its group, and that descendant
-// must still be ended by a later signal.
+// Untrack drops a child that has been reaped, but only when its group is empty at the
+// probe: a leader can be reaped while a descendant still runs in its group, and that
+// descendant must still be ended by a later signal. The probe cannot prove the id will
+// not be reused after a later exit; that residual risk is stated at the package rule.
 func (g *Guard) Untrack(group int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -238,6 +247,10 @@ func (g *Guard) handle(received os.Signal) {
 		g.mu.Lock()
 		owner := g.owner
 		g.mu.Unlock()
+		// Earlier children may have exited leaving descendants in their groups (a
+		// manager that spawned one and returned). The publication owns the outcome, but
+		// ending those groups is still this lifecycle's job: forward only after them.
+		g.endChildren()
 		if owner != nil {
 			owner(received)
 		}
@@ -268,18 +281,52 @@ func (g *Guard) handle(received os.Signal) {
 	g.exit(128 + int(number))
 }
 
+// TerminationGrace is the room a group gets between TERM and KILL. It bounds the
+// group, not one leader: a descendant that ignores TERM is killed when the grace
+// expires, and a group that empties sooner is not waited on.
+const TerminationGrace = 5 * time.Second
+
+// TerminateGroups ends every process group: TERM, wait until every group is empty or
+// the grace expires, then KILL. Both the signal lifecycle and a writer's deadline use
+// it, so "the group gets five seconds" means one thing in this program.
+func TerminateGroups(groups []int, grace time.Duration) {
+	for _, group := range groups {
+		_ = syscall.Kill(-group, syscall.SIGTERM)
+	}
+	expiry := time.Now().Add(grace)
+	for time.Now().Before(expiry) {
+		if !anyGroupAlive(groups) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	for _, group := range groups {
+		_ = syscall.Kill(-group, syscall.SIGKILL)
+	}
+}
+
+// anyGroupAlive reports a group with a member at this moment. It is a probe, not an
+// identity check; see the package rule.
+func anyGroupAlive(groups []int) bool {
+	for _, group := range groups {
+		if syscall.Kill(-group, 0) == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // endChildren ends every child process group, snapshotting and signalling under one
-// lock: TERM first so a manager can stop writing, then KILL so nothing survives. A
-// group whose id cannot be signalled is gone.
+// lock so a group cannot be lost between the two. A group whose id cannot be signalled
+// is gone.
 func (g *Guard) endChildren() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	groups := make([]int, 0, len(g.children))
 	for group := range g.children {
-		_ = syscall.Kill(-group, syscall.SIGTERM)
+		groups = append(groups, group)
 	}
-	for group := range g.children {
-		_ = syscall.Kill(-group, syscall.SIGKILL)
-	}
+	TerminateGroups(groups, TerminationGrace)
 	g.children = map[int]struct{}{}
 }
 

@@ -203,8 +203,11 @@ func captureStaged(transaction *Transaction, directory string) {
 		fmt.Fprintf(os.Stderr, "avm-pin-fixture: cannot capture the staged bytes: %v\n", err)
 		return
 	}
-	if err := os.WriteFile(filepath.Join(directory, "copies.log"), nil, 0o600); err != nil {
-		fmt.Fprintf(os.Stderr, "avm-pin-fixture: cannot truncate the copy log: %v\n", err)
+	// The copy log is created by the first copy, not here: an adoption that loses to a
+	// signal writes nothing, and a suite must be able to tell that apart from a
+	// publication that ran. A stale log from an earlier run is removed.
+	if err := os.Remove(filepath.Join(directory, "copies.log")); err != nil && !os.IsNotExist(err) {
+		fmt.Fprintf(os.Stderr, "avm-pin-fixture: cannot clear the copy log: %v\n", err)
 	}
 	for index, raw := range transaction.Staged {
 		if err := os.WriteFile(filepath.Join(staged, strconv.Itoa(index)), raw, 0o600); err != nil {

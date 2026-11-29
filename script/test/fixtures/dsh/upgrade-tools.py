@@ -59,11 +59,26 @@ def manager(args):
         Path(os.environ['DSH_TEST_READY']).write_text(json.dumps({'pid': os.getpid()}))
         time.sleep(120)
         return 0
+    if os.environ.get('AVM_FAKE_CASE') == 'manager-orphan' and '--version' in args:
+        # A manager that exits normally leaving a descendant in its group. The writer
+        # keeps the group (its leader is reaped but the group is not empty), so a
+        # transaction-owned signal must still end it.
+        descendant = subprocess.Popen(['sleep', '300'], stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with open(os.environ['DSH_TEST_DESCENDANT'], 'a') as handle:
+            handle.write(str(descendant.pid) + '\n')
+        print('11.11.0')
+        return 0
     if mode == 'manager-term-error':
         # A manager that fails immediately when its group is signalled: the writer's
         # child returns an auth error while the owner is deciding, and that error must
         # not become the run's status.
         def fail(*_):
+            # The marker is the row's witness that this handler ran before the group
+            # was killed; the delay is the handler's own work, not the suite's timer.
+            time.sleep(0.1)
+            with open(os.environ['DSH_TEST_TERM_MARKER'], 'w') as handle:
+                handle.write(str(os.getpid()) + '\n')
             print('auth failure', file=sys.stderr)
             os._exit(1)
         signal.signal(signal.SIGTERM, fail)

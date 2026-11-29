@@ -835,23 +835,39 @@ helper_scripts=(
     'images/tools/opencode/plugins/upgrade-plugins.sh|script/build/npm-pin.sh script/build/dockerfile-label.sh script/build/publication-handover.sh'
 )
 expected_helpers=(script/build/npm-pin.sh script/build/dockerfile-label.sh script/build/publication-handover.sh)
+expected_scripts=(
+    images/tools/pi/upgrade-pi.sh
+    images/tools/pi/bridge/upgrade-bridge.sh
+    images/tools/pi/antigravity/upgrade-antigravity.sh
+    images/tools/opencode/plugins/upgrade-plugins.sh
+)
 expected_set=$(printf '%s\n' "${expected_helpers[@]}" | sort)
 [ "${#helper_scripts[@]}" -eq 4 ] || fail "the helper table has ${#helper_scripts[@]} rows, want 4"
+[ "${#expected_scripts[@]}" -eq 4 ] || fail "the reviewed script set has ${#expected_scripts[@]} entries, want 4"
 rows=0
+seen_scripts=()
 for row in "${helper_scripts[@]}"; do
     script=${row%%|*}
     helpers=${row#*|}
     [ -n "$script" ] && [ -n "$helpers" ] && [ "$script" != "$row" ] \
         || fail "malformed helper table row: $row"
+    case " ${seen_scripts[*]-} " in
+        *" $script "*) fail "the helper table names $script twice" ;;
+    esac
+    seen_scripts+=("$script")
     [ "$(printf '%s\n' $helpers | sort)" = "$expected_set" ] \
         || fail "$script's helper list is not the reviewed set: $helpers"
     for helper in "${expected_helpers[@]}"; do
-        grep -Fq "$helper" "$REPO_ROOT/$script" \
+        # The source operation, not the path appearing anywhere: a comment naming the
+        # helper is not a script that sources it.
+        grep -Fqx ". \"\$REPO_ROOT/$helper\"" "$REPO_ROOT/$script" \
             || fail "$script no longer sources the shared $helper"
     done
     rows=$((rows + 1))
 done
 [ "$rows" -eq 4 ] || fail "the helper table asserted $rows rows, want 4"
+[ "$(printf '%s\n' "${seen_scripts[@]}" | sort)" = "$(printf '%s\n' "${expected_scripts[@]}" | sort)" ] \
+    || fail "the helper table scripts are not the reviewed set: ${seen_scripts[*]}"
 
 # --- dockerfile-label.sh: exactly one match, or fail ------------------------
 # shellcheck source=/dev/null

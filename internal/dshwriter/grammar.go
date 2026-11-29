@@ -22,9 +22,12 @@
 //	runtime injection is refused before any child            dsh-upgrade.py "runtime injection is refused before any child"
 //	the CI refusal is scoped to the real manager             dsh-upgrade.py "the CI refusal is scoped to the real manager"
 //	the base pin is the reviewed 11.11.0                     dsh-upgrade.py "an unreviewed base manager is refused"
-//	--pnpm equals the base                                   dsh-upgrade.py "pnpm12" and the host-checkout row
-//	packageManager (owned by the dsh project reader)         dsh-upgrade.py "packageManager disagreement is refused"
-//	the refusals precede the native adapter and every child  dsh-upgrade.py host-checkout row (recipe-build event)
+//	--pnpm equals the base; an empty value means "unset"     dsh-upgrade.py "pnpm12", "an empty --pnpm is the base pin" and the host-checkout row
+//	packageManager (owned by the dsh project reader)         dsh-upgrade.py "packageManager disagreement is refused on both paths"
+//	                                                         (unchanged map: the reader first, prepare-lock behind it;
+//	                                                          changed map: the reader only)
+//	the refusals precede the native adapter and every child  dsh-upgrade.py host-checkout row (recipe-build event; the compile
+//	                                                         is not observable in the fixture, stated as the weaker claim)
 //	the guard, contract-dir and pnpm-lock check              dsh-upgrade.py "default"
 //	the scratch, HOME/XDG redirect, DOCKER_CONFIG kept        dsh-upgrade.py docker-config rows
 //	the PNPM_CONFIG_* policy                                  script/test/fixtures/dsh/upgrade-tools.py (manager asserts it)
@@ -43,6 +46,11 @@
 //	a cancelled child does not decide the status              dsh-upgrade.py "a child cancelled by the signal does not decide the status"
 //	the ownership word adjudicates who decides                dsh-upgrade.py "a pre-adoption signal leaves the publication no outcome";
 //	                                                         publication: TestGuardForwardsASignalTheTransactionOwns
+//	forwarding kills retained child groups first              dsh-upgrade.py "a forwarded signal still ends retained child groups";
+//	                                                         publication: TestGuardForwardsAfterEndingRetainedGroups
+//	adoption happens after preparation                        publication: TestTransactionSurvivesASignalBeforePreparation
+//	a live handler over a failed preparation                  publication: TestGuardAdoptedPreparationFailureIsReported
+//	the grace bounds the group, not one leader                dshwriter: TestDeadlineGraceBoundsTheGroup, TestDeadlineGraceBoundsALeaderThatIgnoresTerm
 //	a child group includes its descendants                    publication: TestGuardEndsADescendantInTheChildGroup
 //	a deadline ends the group                                 dshwriter: TestDeadlineEndsTheGrandchild
 //	avm-pin does not link the staging package                 cmd/avm-pin: TestAVMPinDoesNotLinkTheDshStagePackage
@@ -128,7 +136,9 @@ func Parse(args []string) (Invocation, error) {
 		case token == "--help" || token == "-h":
 			return Invocation{}, ErrHelp
 		case token == "--pnpm":
-			value, next, err := optionValue(args, index)
+			// The documented interface accepts empty-or-base, and the script this
+			// replaces treated an empty value as "not given". Parity, not a choice.
+			value, next, err := optionValueAllowingEmpty(args, index)
 			if err != nil {
 				return Invocation{}, err
 			}
@@ -168,11 +178,24 @@ func Parse(args []string) (Invocation, error) {
 // option. The last rule is the shell's `case "$2" in --*) usage`, which stopped a
 // mistyped `--pnpm --cordis-overrides` from consuming the next flag as a version.
 func optionValue(args []string, index int) (string, int, error) {
+	value, next, err := optionValueAllowingEmpty(args, index)
+	if err != nil {
+		return "", index, err
+	}
+	if value == "" {
+		return "", index, &UsageError{Message: Usage}
+	}
+	return value, next, nil
+}
+
+// optionValueAllowingEmpty is optionValue for `--pnpm`, whose empty value the previous
+// entry point accepted as "not given".
+func optionValueAllowingEmpty(args []string, index int) (string, int, error) {
 	if index+1 >= len(args) {
 		return "", index, &UsageError{Message: Usage}
 	}
 	value := args[index+1]
-	if value == "" || strings.HasPrefix(value, "--") {
+	if strings.HasPrefix(value, "--") {
 		return "", index, &UsageError{Message: Usage}
 	}
 	return value, index + 1, nil

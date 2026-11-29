@@ -152,6 +152,82 @@ func TestGuardForwardsASignalTheTransactionOwns(t *testing.T) {
 	}
 }
 
+// TestTransactionSurvivesASignalBeforePreparation: forwarding must not reach a
+// transaction whose callbacks preparation has not set. The field handover installs
+// them, so the decision runs rather than panicking on a nil pointer.
+func TestTransactionSurvivesASignalBeforePreparation(t *testing.T) {
+	guard := newGuard(GuardOptions{Scratch: t.TempDir()})
+	transaction := &Transaction{Work: t.TempDir()}
+	transaction.adopt(guard)
+	if transaction.removeAll == nil || transaction.exit == nil || transaction.copyFile == nil {
+		t.Fatal("adoption left a callback nil before preparation")
+	}
+	status := -1
+	transaction.exit = func(decided int) { status = decided }
+	transaction.onSignal(syscall.SIGTERM)
+	if status != 128+int(syscall.SIGTERM) {
+		t.Fatalf("the pre-preparation signal decided %d", status)
+	}
+	if _, err := os.Lstat(transaction.Work); err == nil {
+		t.Fatal("the decided transaction kept its work directory")
+	}
+}
+
+// TestGuardAdoptedPreparationFailureIsReported: a preparation failure while a guard is
+// live reports status 1 and leaves the guard able to end the process, without a panic
+// from an uninitialised transaction.
+func TestGuardAdoptedPreparationFailureIsReported(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	guard := newGuard(GuardOptions{Scratch: t.TempDir()})
+	statuses := make(chan int, 1)
+	guard.exit = func(status int) { statuses <- status }
+	transaction := &Transaction{Work: filepath.Join(file, "work"), exit: func(int) {}}
+	transaction.adopt(guard)
+	if status := transaction.Run(""); status != 1 {
+		t.Fatalf("a failed preparation returned %d", status)
+	}
+	guard.handle(syscall.SIGTERM)
+	if status := <-statuses; status != 128+int(syscall.SIGTERM) {
+		t.Fatalf("the live guard ended with %d", status)
+	}
+}
+
+// TestGuardForwardsAfterEndingRetainedGroups: a child that exited leaving a descendant
+// keeps its group; a transaction-owned signal must end that group before the handover.
+func TestGuardForwardsAfterEndingRetainedGroups(t *testing.T) {
+	pidfile := filepath.Join(t.TempDir(), "descendant")
+	child := exec.Command("sh", "-c", `sleep 60 & echo $! > "$1"`, "_", pidfile)
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	group := child.Process.Pid
+	if err := child.Wait(); err != nil {
+		t.Fatalf("the leader did not exit: %v", err)
+	}
+	waitFor(t, "the descendant pid file", func() bool { return fileExists(pidfile) })
+	raw, err := os.ReadFile(pidfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	descendant := atoi(string(raw))
+	guard := newGuard(GuardOptions{})
+	guard.Track(group)
+	guard.exit = func(int) { t.Error("the guard decided a transaction-owned signal") }
+	transaction := &Transaction{Work: t.TempDir(), removeAll: os.RemoveAll, exit: func(int) {}}
+	transaction.adopt(guard)
+	if _, adopted := guard.adopt(transaction); !adopted {
+		t.Fatal("the adoption lost to nothing")
+	}
+	guard.handle(syscall.SIGTERM)
+	waitFor(t, "the descendant to be gone after the forwarded signal", func() bool {
+		return syscall.Kill(descendant, 0) != nil
+	})
+}
+
 // TestGuardAdoptionLosesToAnAcceptedSignal: once the guard owns the word, an adoption
 // cannot write; it waits for the guard's decision instead.
 func TestGuardAdoptionLosesToAnAcceptedSignal(t *testing.T) {

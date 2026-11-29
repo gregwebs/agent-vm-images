@@ -209,14 +209,10 @@ func (request Request) publishWithGuard(guard *Guard, install func(*Transaction)
 	}
 	transaction := request.transaction(work)
 	if guard != nil {
+		// Adoption is the last step, not the first: the transaction's callbacks and
+		// scratch exist only after preparation, so the guard's slot is filled by
+		// Run's own watch.
 		transaction.adopt(guard)
-		release, adopted := guard.adopt(transaction)
-		if !adopted {
-			// A signal won the ownership word before this publication could. It owns
-			// the outcome: wait for its decision and write nothing.
-			return guard.Await()
-		}
-		transaction.stopGuard = release
 	}
 	if install != nil {
 		install(transaction)
@@ -244,15 +240,26 @@ func (request Request) transaction(work string) *Transaction {
 	return transaction
 }
 
-// adopt takes a pre-publication guard's signal state. The transaction's own
-// allocation in prepare is skipped, so both owners adjudicate one word and read one
-// channel.
+// adopt takes a pre-publication guard's signal state and the callbacks a signal needs
+// before preparation has run. The transaction's own allocation in prepare is skipped,
+// so both owners adjudicate one word and read one channel; the defaults make
+// `onSignal` safe in the interval before `prepare`, which is a unit test's subject
+// rather than a production window now that the slot is filled after preparation.
 func (t *Transaction) adopt(guard *Guard) {
 	t.guard = guard
 	t.state = guard.state
 	t.number = guard.number
 	t.interrupted = guard.interrupted
 	t.exited = guard.exited
+	if t.removeAll == nil {
+		t.removeAll = os.RemoveAll
+	}
+	if t.exit == nil {
+		t.exit = os.Exit
+	}
+	if t.copyFile == nil {
+		t.copyFile = copyFile
+	}
 }
 
 func diagnoseRequest(request Request, format string, args ...any) {

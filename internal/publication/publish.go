@@ -108,6 +108,9 @@ type Transaction struct {
 	// stopGuard releases the adopted guard after the commit. It is set only when the
 	// adoption won the ownership word.
 	stopGuard func()
+	// preempted records that a signal won the ownership word at adoption: the
+	// transaction must not stage, and waits for that owner's decision instead.
+	preempted bool
 }
 
 // outcomeState is what the publication's commit and a signal handler's accept
@@ -448,6 +451,12 @@ func (t *Transaction) Run(owner string) int {
 		return 1
 	}
 	stop := t.watchSignals()
+	if t.preempted {
+		// A signal owns the outcome and won the handover before this transaction could.
+		// Nothing has been staged or written; wait for that decision rather than
+		// choosing a status of our own.
+		return t.guard.Await()
+	}
 	// The watch is installed until the process ends, not until the publication has
 	// taken the outcome: a signal between the decision and the exit must reach the
 	// handler, which is why stopping it is the last thing that could run.
@@ -709,7 +718,13 @@ func togetherWith(owner string, retentions []Retention) string {
 // ordinary writes.
 func (t *Transaction) watchSignals() func() {
 	if t.guard != nil {
-		return t.stopGuard
+		release, adopted := t.guard.adopt(t)
+		if !adopted {
+			t.preempted = true
+			return func() {}
+		}
+		t.stopGuard = release
+		return release
 	}
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)

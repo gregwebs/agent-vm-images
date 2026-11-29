@@ -36,7 +36,10 @@ func TestGrammar(t *testing.T) {
 			err: &UsageError{}},
 		{name: "pnpm-option-value", args: []string{"--project", "/d", "--pnpm", "--cordis-overrides"},
 			err: &UsageError{}},
-		{name: "pnpm-empty-value", args: []string{"--project", "/d", "--pnpm", ""}, err: &UsageError{}},
+		// `--pnpm ''` was accepted as "not given" by the script this replaces, and the
+		// documented interface says empty-or-base. Parity keeps it, Pnpm empty.
+		{name: "pnpm-empty-value", args: []string{"--project", "/d", "--pnpm", ""},
+			want: Arguments{}},
 		{name: "pnpm-missing-value", args: []string{"--project", "/d", "--pnpm"}, err: &UsageError{}},
 		{name: "both-cordis-options", args: []string{"--project", "/d", "--cordis-overrides", "a",
 			"--propose-cordis-overrides", "b"}, err: &UsageError{}},

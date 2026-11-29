@@ -14,6 +14,8 @@ import (
 	"os/exec"
 	"syscall"
 	"time"
+
+	"github.com/gregwebs/agent-vm-images/internal/publication"
 )
 
 // timeoutStatus is what GNU `timeout` reports for an expired bound; the script it
@@ -23,10 +25,6 @@ const timeoutStatus = 124
 // statusCancelled is a child that a signal ended. It never becomes a process status:
 // the run consults the guard and waits for its decision instead.
 const statusCancelled = -1
-
-// terminationGrace is the `--kill-after=5` of the shell the child replaced: TERM, then
-// KILL five seconds later.
-const terminationGrace = 5 * time.Second
 
 // errCancelled reports a child ended by the run's own cancellation.
 var errCancelled = errors.New("the run was cancelled")
@@ -130,21 +128,12 @@ func (r runner) run(spec command) (result, error) {
 	return result{stdout: stdout.String(), status: 0}, nil
 }
 
-// terminateGroup ends a child's process group: TERM, up to the five-second grace for
-// the leader to be reaped, then KILL for everything left in the group. It returns the
-// leader's wait error.
+// terminateGroup ends a child's process group with the lifecycle's own rule: TERM, the
+// group grace (the shell's `--kill-after=5`), then KILL for whatever is left. It
+// returns the leader's wait error once the group is gone.
 func terminateGroup(group int, wait <-chan error) error {
-	_ = syscall.Kill(-group, syscall.SIGTERM)
-	timer := time.NewTimer(terminationGrace)
-	defer timer.Stop()
-	select {
-	case err := <-wait:
-		_ = syscall.Kill(-group, syscall.SIGKILL)
-		return err
-	case <-timer.C:
-		_ = syscall.Kill(-group, syscall.SIGKILL)
-		return <-wait
-	}
+	publication.TerminateGroups([]int{group}, publication.TerminationGrace)
+	return <-wait
 }
 
 // environment sets one variable for this process and every child after it. The shell

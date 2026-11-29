@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -41,9 +43,13 @@ func TestDeadlineEndsTheGrandchild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("run returned after %s with status %d", time.Since(start), outcome.status)
+	elapsed := time.Since(start)
+	t.Logf("run returned after %s with status %d", elapsed, outcome.status)
 	if outcome.status != timeoutStatus {
 		t.Fatalf("status = %d, want %d", outcome.status, timeoutStatus)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("a group that dies on TERM took %s, want well under the grace", elapsed)
 	}
 	raw, err := os.ReadFile(pidfile)
 	if err != nil {
@@ -67,6 +73,71 @@ func TestDeadlineEndsTheGrandchild(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("the grandchild %d survived the deadline", descendant)
+}
+
+// TestDeadlineGraceBoundsTheGroup: the leader exits on TERM but a descendant ignores
+// it. The grace is the group's, so the run waits it out and then KILLs — measured, not
+// left to be discovered.
+func TestDeadlineGraceBoundsTheGroup(t *testing.T) {
+	pidfile := filepath.Join(t.TempDir(), "stubborn")
+	life := &fakeLifecycle{ctx: context.Background(), groups: map[int]bool{}}
+	start := time.Now()
+	outcome, err := runner{guard: life}.run(command{
+		argv:    []string{"sh", "-c", `sh -c 'trap "" TERM; sleep 60' & echo $! > "$1"; exec sleep 60`, "_", pidfile},
+		stdout:  os.Stdout,
+		stderr:  os.Stderr,
+		timeout: 300 * time.Millisecond,
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.status != timeoutStatus {
+		t.Fatalf("status = %d, want %d", outcome.status, timeoutStatus)
+	}
+	if elapsed < 4*time.Second {
+		t.Fatalf("a TERM-ignoring descendant was killed after %s; the grace must bound the group", elapsed)
+	}
+	t.Logf("a TERM-ignoring descendant was ended after %s", elapsed)
+	raw, err := os.ReadFile(pidfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stubborn, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && syscall.Kill(stubborn, 0) == nil {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if syscall.Kill(stubborn, 0) == nil {
+		t.Fatal("the TERM-ignoring descendant survived the KILL")
+	}
+}
+
+// TestDeadlineGraceBoundsALeaderThatIgnoresTerm: the same five seconds bound a leader
+// that ignores TERM, so the two cases have one number rather than two.
+func TestDeadlineGraceBoundsALeaderThatIgnoresTerm(t *testing.T) {
+	life := &fakeLifecycle{ctx: context.Background(), groups: map[int]bool{}}
+	start := time.Now()
+	outcome, err := runner{guard: life}.run(command{
+		argv:    []string{"sh", "-c", `trap "" TERM; exec sleep 60`},
+		stdout:  os.Stdout,
+		stderr:  os.Stderr,
+		timeout: 300 * time.Millisecond,
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.status != timeoutStatus {
+		t.Fatalf("status = %d, want %d", outcome.status, timeoutStatus)
+	}
+	if elapsed < 4*time.Second {
+		t.Fatalf("a TERM-ignoring leader was killed after %s; the grace must bound it", elapsed)
+	}
+	t.Logf("a TERM-ignoring leader was ended after %s", elapsed)
 }
 
 // TestRunnerStartsNothingAfterTheSignal: a child created after the ownership decision

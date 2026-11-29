@@ -209,7 +209,7 @@ class Case:
         self.status = result.returncode
         return self.status
 
-    def run_paused(self, seams):
+    def run_paused(self, seams, mode='', args=('next',), gate='positive'):
         """Start the upgrade and deliver SIGTERM at the window named by `seams`.
 
         The fixture seam blocks at the named phase and is released by the delivered
@@ -218,10 +218,10 @@ class Case:
         """
         self.log.write_text('')
         self.state.write_text(json.dumps({'commands': [], 'containers': [], 'volume': None, 'network': None}))
-        env = dict(self.env, DSH_TEST_MODE='', AVM_FAKE_CASE='positive', DSH_TEST_UPSTREAM='',
+        env = dict(self.env, DSH_TEST_MODE=mode, AVM_FAKE_CASE=gate, DSH_TEST_UPSTREAM='',
                    AVM_PIN_FIXTURE_SEAMS=seams)
         with tempfile.TemporaryFile() as output:
-            process = subprocess.Popen(['/bin/bash', str(self.prefix / 'upgrade-dsh.sh'), 'next'], env=env,
+            process = subprocess.Popen(['/bin/bash', str(self.prefix / 'upgrade-dsh.sh'), *args], env=env,
                                        stdout=output, stderr=output)
             deadline = time.time() + 120
             marker = False
@@ -396,6 +396,15 @@ def rule_rows(root):
     case.clean()
     print('dsh upgrade: an unreviewed base manager is refused PASS')
 
+    # The documented interface accepts empty-or-base, and the entry point this replaces
+    # treated `--pnpm ''` as "not given". Parity, witnessed rather than tightened.
+    case = Case(root, 'pnpm-empty', fast_gate=True)
+    assert case.run(['--pnpm', '']) == 0, case.output
+    assert json.loads(case.targets[0].read_text())['dependencies']['@deepseek-ai/dsh'] == '0.1.5-rc.2'
+    assert '==> pinned @deepseek-ai/dsh@0.1.5-rc.2' in case.output, case.output
+    case.clean()
+    print('dsh upgrade: an empty --pnpm is the base pin, as before PASS')
+
     # 4. packageManager is an assertion, not another selection.
     case = Case(root, 'package-manager-mismatch', fast_gate=True)
     manifest = json.loads((case.prefix / 'package.json').read_text())
@@ -404,14 +413,26 @@ def rule_rows(root):
     pins(case.prefix)
     before = (case.prefix / 'package.json').read_bytes()
     # The canonical owner is the dsh project reader the composed helper runs; the
-    # writer no longer restates the rule, so the refusal arrives from `pnpm-lock check`
-    # (after the contract build and the guard) and no publication starts.
+    # writer no longer restates the rule.
+    #
+    # Unchanged map (refresh path): `pnpm-lock check` (pnpmlock.ReadDshProject) refuses
+    # first, and `dsh-prepare-lock` is a second authority behind it. Deleting the
+    # reader's assertion therefore changes the message, not the status.
     assert case.run() == 1, case.output
     assert 'manifest.packageManager: expected "pnpm@11.11.0"' in case.output, case.output
     assert (case.prefix / 'package.json').read_bytes() == before
     assert not (case.capture / 'copies.log').exists(), case.output
+    # Changed map (reviewed overrides): prepare-lock is not on this path, so the reader
+    # is the only authority and deleting its assertion is accepted.
+    proposal = case.root / 'reviewed.json'
+    proposal.write_text(json.dumps(dict(OVERRIDES, **{
+        '@deepseek-ai/dsh>@deepseek-ai/cordis-plugin-timer': '1.1.5'})))
+    assert case.run(['--cordis-overrides', str(proposal)], 'changed-map') == 1, case.output
+    assert 'manifest.packageManager: expected "pnpm@11.11.0"' in case.output, case.output
+    assert (case.prefix / 'package.json').read_bytes() == before
+    assert not (case.capture / 'copies.log').exists(), case.output
     case.clean()
-    print('dsh upgrade: packageManager disagreement is refused PASS')
+    print('dsh upgrade: packageManager disagreement is refused on both paths PASS')
 
     # 5. A lock-generation tree must not reach the gate. The reviewed-map branch is
     #    the one where prepare-lock.sh's own check does not shadow this rule.
@@ -503,8 +524,10 @@ def rule_rows(root):
     ready = case.root / 'manager-ready.json'
     case.log.write_text('')
     case.state.write_text(json.dumps({'commands': [], 'containers': [], 'volume': None, 'network': None}))
+    marker = case.root / 'manager-term-marker'
     env = dict(case.env, DSH_TEST_MODE='manager-term-error', AVM_FAKE_CASE='positive',
-               DSH_TEST_UPSTREAM='', AVM_PIN_FIXTURE_SEAMS='', DSH_TEST_READY=str(ready))
+               DSH_TEST_UPSTREAM='', AVM_PIN_FIXTURE_SEAMS='', DSH_TEST_READY=str(ready),
+               DSH_TEST_TERM_MARKER=str(marker))
     with tempfile.TemporaryFile() as output:
         process = subprocess.Popen(['/bin/bash', str(case.prefix / 'upgrade-dsh.sh'), 'next'], env=env,
                                    stdout=output, stderr=output)
@@ -519,6 +542,9 @@ def rule_rows(root):
     assert case.status == 143, (case.status, case.output)
     assert 'interrupted before publication; sources unchanged' in case.output, case.output
     assert 'manager is not authenticated' not in case.output, case.output
+    # The manager's own TERM handler must have run; the guard gives the group the
+    # grace rather than killing it out from under the handler.
+    assert marker.is_file(), case.output
     case.unchanged()
     assert not any(path.name.startswith(('dsh-upgrade.', 'pin-publish.')) for path in case.root.iterdir()), case.output
     case.clean()
@@ -536,6 +562,40 @@ def rule_rows(root):
     assert not any(path.name.startswith(('dsh-upgrade.', 'pin-publish.')) for path in case.root.iterdir()), case.output
     case.clean()
     print('dsh upgrade: a pre-adoption signal leaves the publication no outcome PASS')
+
+    # 7e. The signal is the transaction's, but a group whose leader exited leaving a
+    #     descendant is still the guard's to end: it kills retained groups before it
+    #     forwards. Without that, the descendant outlives the restored publication.
+    # The reviewed-map route has no prepare-lock manager (whose composed helper gives
+    # its own child a new process group, outside this lifecycle's groups); every manager
+    # here is in a group the writer tracked.
+    case = Case(root, 'signal-leaves-descendant', fast_gate=True)
+    descendants = case.root / 'descendants'
+    case.env['DSH_TEST_DESCENDANT'] = str(descendants)
+    proposal = case.root / 'reviewed.json'
+    proposal.write_text(json.dumps(dict(OVERRIDES, **{
+        '@deepseek-ai/dsh>@deepseek-ai/cordis-plugin-timer': '1.1.5'})))
+    assert case.run_paused('pause-at=publish:0', mode='changed-map', gate='manager-orphan',
+                           args=('--cordis-overrides', str(proposal))) == 143, (case.status, case.output)
+    pids = [int(line) for line in descendants.read_text().split()] if descendants.exists() else []
+    assert pids, case.output
+    for pid in pids:
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError('a descendant of a reaped child survived the signal: ' + case.output)
+    case.unchanged()
+    # A mid-copy signal retains the recovery material, as the publication rows hold;
+    # the subject here is the descendants, not the retention.
+    retained, owner = case.retained()
+    assert retained is not None and owner is not None, case.output
+    case.clean()
+    print('dsh upgrade: a forwarded signal still ends retained child groups PASS')
 
     # 7d. A duplicated label is refused through the entry point, on the original
     #     Dockerfile, with every source unchanged.
@@ -656,8 +716,14 @@ def main():
         assert case.run([]) == 0, case.output
         assert 'no executable recipe-contract' not in case.output, case.output
         children += [event for event in case.events if event['kind'] != 'avm-pin']
+        # The floor is the adapter invocation, not a compile: this fixture's `go`
+        # refuses to build, so the compile phase is not observable here. The weaker
+        # claim is stated rather than implied, and the fake's `go` events are checked to
+        # be `version` calls only.
         for kind in ['go', 'pnpm', 'npm', 'docker', 'git', 'python3', 'recipe-build']:
             assert any(event['kind'] == kind for event in children), (kind, children)
+        assert all(event['value'][:1] == ['version'] for event in children
+                   if event['kind'] == 'go'), [event for event in children if event['kind'] == 'go']
         assert json.loads(case.targets[0].read_text())['dependencies']['@deepseek-ai/dsh'] == '0.1.5-rc.2'
         assert '${AGENT_VERSION_DSH:-0.1.5-rc.2}' in case.targets[-1].read_text(), case.output
         case.clean()
