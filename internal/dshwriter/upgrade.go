@@ -2,6 +2,7 @@ package dshwriter
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -103,14 +104,26 @@ func (u *upgrade) run() int {
 	})
 	defer u.guard.Stop()
 	u.runner = runner{guard: u.guard}
-	return u.stageAndPublish()
+	status := u.stageAndPublish()
+	if status == statusCancelled || u.guard.SignalAccepted() {
+		// A signal owns the outcome; this run must not decide a status. In production
+		// the guard has already exited; a test's guard returns its decision here.
+		return u.guard.Await()
+	}
+	u.guard.Stop()
+	return status
 }
 
 // refuseBeforeAnyChild is the ordering contract: runtime injection, the CI refusal,
-// the base pin, --pnpm and packageManager all decide before the native recipe-contract
-// build and before any npm, pnpm, node, docker, git or python3 child. It reads the
-// committed files in-process rather than through jq, so the refusals run no child at
-// all.
+// the base pin and --pnpm all decide before the native recipe-contract build and
+// before any npm, pnpm, node, docker, git or python3 child. It reads the committed
+// files in-process rather than through jq, so the refusals run no child at all.
+//
+// packageManager is not restated here: its canonical owner is the dsh project reader
+// the composed helper runs (`pnpmlock.ReadDshProject`, and `dsh-prepare-lock` for the
+// image path), and a second copy in this writer could only change the message. The
+// developer upgrade therefore reports that refusal from `pnpm-lock check`, after the
+// contract build and the guard, which #263's ordering requirement does not cover.
 func (u *upgrade) refuseBeforeAnyChild() (int, bool) {
 	for _, key := range []string{"NODE_OPTIONS", "NODE_PATH", "BUN_OPTIONS"} {
 		if os.Getenv(key) != "" {
@@ -133,13 +146,6 @@ func (u *upgrade) refuseBeforeAnyChild() (int, bool) {
 	}
 	if pnpm := u.request.Arguments.Pnpm; pnpm != "" && pnpm != base {
 		return u.fail(1, "--pnpm must equal the reviewed base pin"), true
-	}
-	manifest, err := u.manifest()
-	if err != nil {
-		return u.fail(1, err.Error()), true
-	}
-	if manifest.PackageManager != "pnpm@"+base {
-		return u.fail(1, "packageManager disagrees with base"), true
 	}
 	return 0, false
 }
@@ -295,8 +301,13 @@ func (u *upgrade) discard() {
 	removeVerified(u.work)
 }
 
-// fail writes one contract line and returns the status.
+// fail writes one contract line and returns the status. Once the guard owns the
+// outcome, a failure line of ours would be a second answer: the call reports the
+// cancellation instead, and the run waits for the owner's decision.
 func (u *upgrade) fail(status int, message string) int {
+	if u.guard != nil && u.guard.SignalAccepted() {
+		return statusCancelled
+	}
 	_, _ = fmt.Fprintf(u.stderr, Prefix+"%s\n", strings.TrimSuffix(message, "\n"))
 	return status
 }
@@ -305,6 +316,15 @@ func (u *upgrade) fail(status int, message string) int {
 // `set -e` would have exited with.
 func (u *upgrade) runChild(spec command) (result, int) {
 	outcome, err := u.runner.run(spec)
+	if u.guard.SignalAccepted() {
+		// The owner has the outcome. A child that failed because of the cancellation
+		// must not print a status line of its own, let alone choose one.
+		return result{}, statusCancelled
+	}
+	if errors.Is(err, errCancelled) {
+		// The run is over; a status chosen here would race the owner's.
+		return result{}, statusCancelled
+	}
 	if err != nil {
 		return result{}, u.fail(1, err.Error())
 	}

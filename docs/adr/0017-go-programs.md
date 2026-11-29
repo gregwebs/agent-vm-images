@@ -470,12 +470,14 @@ A sixth upgrade back on the engine is red.
 
 **dsh's upgrade policy is `avm-pin dsh-upgrade` (#263).** `images/tools/dsh/upgrade-dsh.sh`
 keeps its path, its documented usage and its name, and becomes a locator: it resolves the
-directory it stands in and `exec`s `avm-pin dsh-upgrade --project DIR …`. The grammar, the
-refusals, the invocation scratch, both resolutions, the focused gate, the report and the
-publication are `internal/dshwriter`; the publication is in-process through
-`internal/publication`, so the five destinations are written by the same transaction as
-before without a second process and without a handover marker — this program created the
-scratch, so it owns it outright.
+directory it stands in and `exec`s `avm-pin dsh-upgrade --project DIR …`. The grammar, the refusals that must
+precede the native build (runtime injection, CI, the base pin, `--pnpm`), the invocation
+scratch, both resolutions, the focused gate, the report and the publication are
+`internal/dshwriter`; the publication is in-process through `internal/publication`, so the
+five destinations are written by the same transaction as before without a second process
+and without a handover marker — this program created the scratch, so it owns it outright.
+`packageManager` is not restated there: the dsh project reader the composed helper runs is
+its canonical owner, and the developer upgrade reports that refusal from `pnpm-lock check`.
 
 `--project` is the locator's word and not part of the user grammar: the verb must know
 which checkout it is upgrading because a suite runs the wrapper from a disposable copy,
@@ -496,7 +498,15 @@ contract directory and for nothing else.
 process group and removes the invocation scratch on a signal (128+N, sources untouched),
 and hands the same state word, channel and handler slot to the transaction when the
 publication begins. There is no second notification in the program, and the transaction's
-windows (P1–P6, R1) are unchanged by the handover.
+windows (P1–P6, R1) are unchanged by the handover. Two words decide, and neither is read
+and acted on later: the outcome word says *what* is reported, and an ownership word
+(`phaseChild → phaseSignalAccepted` or `phaseChild → phaseTransaction`) says *who* reports
+it. A handler that loses the ownership word forwards the signal into the transaction and
+removes nothing; an adoption that loses waits for the guard's decision and writes nothing.
+Child groups are registered before they start (a counted start the handler waits for), a
+group is signalled as a group under one lock and only dropped once `kill -pgid 0` says it
+is empty, and a Go deadline ends the group the same way — a leader that was reaped cannot
+hide a descendant, and a descendant cannot outlive the returned status.
 
 **The locator's own build is excluded from "never pay for a compile".** On a checkout,
 `script/build/avm-pin.sh` builds or incrementally rebuilds the writer before any argv is

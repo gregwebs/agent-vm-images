@@ -164,6 +164,22 @@ class Case:
         """Substitute the trivial harness for the real focused one."""
         (self.root / 'script/test/standard-node-consumers.sh').write_text(FAST_GATE)
 
+    def record_adapter(self):
+        """Make the native adapter invocation an event, then run the real adapter.
+
+        The focused harness's `go version` is not a build, so a floor over `go` alone
+        cannot witness that the recipe-contract build is observable. This wrapper logs
+        the adapter call a moved refusal would reach and then execs the same script.
+        """
+        script = self.root / 'script/build/recipe-contract.sh'
+        real = self.root / 'script/build/recipe-contract-real.sh'
+        script.rename(real)
+        script.write_text('#!/usr/bin/env bash\n'
+                          'set -euo pipefail\n'
+                          'printf \'{"kind": "recipe-build", "value": ["%s"]}\\n\' "$*" >>"$DSH_TEST_LOG"\n'
+                          'exec bash "$(dirname "$0")/recipe-contract-real.sh" "$@"\n')
+        script.chmod(0o755)
+
     def clean_checkout(self):
         """Model a source checkout: no AGENT_VM_CONTRACT_DIR, only a composed build.
 
@@ -364,9 +380,9 @@ def rule_rows(root):
 
     # 3. The unsupported base: the pin must be the one reviewed manager.
     case = Case(root, 'unsupported-base', fast_gate=True)
-    # Both the base pin and the manifest agree on 12.0.0, so the base rule is the only
-    # one that can refuse: a mutation that deletes it is accepted rather than shadowed
-    # by the packageManager assertion.
+    # The base pin and the manifest both say 12.0.0, so no other *refusal* shadows the
+    # base rule. Deleting it is still not accepted: the run then fails in pnpm-lock on
+    # the committed bytes, so the row reddens on the message rather than on a status.
     (case.root / 'images/pnpm/pin.json').write_text(json.dumps({'version': '12.0.0'}, indent=2) + '\n')
     manifest = json.loads((case.prefix / 'package.json').read_text())
     manifest['packageManager'] = 'pnpm@12.0.0'
@@ -387,21 +403,27 @@ def rule_rows(root):
     (case.prefix / 'package.json').write_text(json.dumps(manifest, indent=2) + '\n')
     pins(case.prefix)
     before = (case.prefix / 'package.json').read_bytes()
+    # The canonical owner is the dsh project reader the composed helper runs; the
+    # writer no longer restates the rule, so the refusal arrives from `pnpm-lock check`
+    # (after the contract build and the guard) and no publication starts.
     assert case.run() == 1, case.output
-    assert 'packageManager disagrees with base' in case.output, case.output
-    assert [event for event in case.events if event['kind'] != 'avm-pin'] == [], case.events
+    assert 'manifest.packageManager: expected "pnpm@11.11.0"' in case.output, case.output
     assert (case.prefix / 'package.json').read_bytes() == before
+    assert not (case.capture / 'copies.log').exists(), case.output
     case.clean()
     print('dsh upgrade: packageManager disagreement is refused PASS')
 
     # 5. A lock-generation tree must not reach the gate. The reviewed-map branch is
     #    the one where prepare-lock.sh's own check does not shadow this rule.
-    case = Case(root, 'lock-installed-tree', fast_gate=True)
+    case = Case(root, 'lock-installed-tree')
     proposal = case.root / 'reviewed.json'
     proposal.write_text(json.dumps(dict(OVERRIDES, **{
         '@deepseek-ai/dsh>@deepseek-ai/cordis-plugin-timer': '1.1.5'})))
     assert case.run(['--cordis-overrides', str(proposal)], 'node-modules') == 1, case.output
     assert 'lock generation installed a tree' in case.output, case.output
+    # The real focused harness is the gate this refusal must precede: neither its
+    # output nor a docker event exists, so the negative is over a gate that can emit.
+    assert 'standard-node-consumers' not in case.output, case.output
     assert not any(event['kind'] == 'docker' for event in case.events), case.events
     case.unchanged(); case.clean()
     print('dsh upgrade: node_modules after lock generation is refused PASS')
@@ -474,6 +496,63 @@ def rule_rows(root):
     case.clean()
     print('dsh upgrade: a pre-publication signal ends the child and removes the scratch PASS')
 
+    # 7b. The same signal, but the manager reacts to TERM by failing fast with an auth
+    #     error. The writer's child returns 1; that cancellation must not decide the
+    #     run's status, so the row asserts 143 and the owner's line, not the child's.
+    case = Case(root, 'pre-publication-signal-term-error', fast_gate=True)
+    ready = case.root / 'manager-ready.json'
+    case.log.write_text('')
+    case.state.write_text(json.dumps({'commands': [], 'containers': [], 'volume': None, 'network': None}))
+    env = dict(case.env, DSH_TEST_MODE='manager-term-error', AVM_FAKE_CASE='positive',
+               DSH_TEST_UPSTREAM='', AVM_PIN_FIXTURE_SEAMS='', DSH_TEST_READY=str(ready))
+    with tempfile.TemporaryFile() as output:
+        process = subprocess.Popen(['/bin/bash', str(case.prefix / 'upgrade-dsh.sh'), 'next'], env=env,
+                                   stdout=output, stderr=output)
+        deadline = time.time() + 120
+        while time.time() < deadline and not ready.exists() and process.poll() is None:
+            time.sleep(0.05)
+        assert ready.exists(), 'the manager never started'
+        process.terminate()
+        case.status = process.wait(timeout=120)
+        output.seek(0)
+        case.output = output.read().decode()
+    assert case.status == 143, (case.status, case.output)
+    assert 'interrupted before publication; sources unchanged' in case.output, case.output
+    assert 'manager is not authenticated' not in case.output, case.output
+    case.unchanged()
+    assert not any(path.name.startswith(('dsh-upgrade.', 'pin-publish.')) for path in case.root.iterdir()), case.output
+    case.clean()
+    print('dsh upgrade: a child cancelled by the signal does not decide the status PASS')
+
+    # 7c. The ownership adjudication: the signal arrives while the publication is about
+    #     to adopt the process. Exactly one owner wins; the adoption loses, writes
+    #     nothing and exits with the guard's status.
+    case = Case(root, 'adoption-race', fast_gate=True)
+    assert case.run_paused('pause-at=adopt') == 143, (case.status, case.output)
+    assert 'interrupted before publication; sources unchanged' in case.output, case.output
+    assert '==> pinned ' not in case.output, case.output
+    case.unchanged()
+    assert not (case.capture / 'copies.log').exists(), case.output
+    assert not any(path.name.startswith(('dsh-upgrade.', 'pin-publish.')) for path in case.root.iterdir()), case.output
+    case.clean()
+    print('dsh upgrade: a pre-adoption signal leaves the publication no outcome PASS')
+
+    # 7d. A duplicated label is refused through the entry point, on the original
+    #     Dockerfile, with every source unchanged.
+    case = Case(root, 'duplicate-label', fast_gate=True)
+    dockerfile = case.root / 'images/standard/Dockerfile'
+    lines = dockerfile.read_text().splitlines()
+    index = next(index for index, line in enumerate(lines) if 'org.agent-vm.version.dsh=' in line)
+    lines.insert(index, lines[index])
+    dockerfile.write_text('\n'.join(lines) + '\n')
+    before = [target.read_bytes() for target in case.targets]
+    assert case.run() == 1, case.output
+    assert 'expected exactly one dsh label' in case.output, case.output
+    assert [target.read_bytes() for target in case.targets] == before
+    assert not (case.capture / 'copies.log').exists(), case.output
+    case.clean()
+    print('dsh upgrade: a duplicated Dockerfile label is refused PASS')
+
 
 def main():
     global AVM_PIN
@@ -495,7 +574,15 @@ def main():
             events = case.events
             managers = [event['value'] for event in events if event['kind'] == 'pnpm']
             assert len(managers) == 4, managers  # two version checks, tentative, final ordinary prepare
-            assert all(event['value'][0] == 'view' for event in events if event['kind'] == 'npm')
+            queries = [event['value'] for event in events if event['kind'] == 'npm']
+            # The shared resolver is asked for this package by name, and the metadata
+            # query names the exact selection: a mutant that asks for another package is
+            # invisible to an "all view" check but not to these two.
+            resolver = next(q for q in queries if 'dist-tags' in q)
+            assert resolver == ['view', '@deepseek-ai/dsh', 'dist-tags', 'versions', '--json'], resolver
+            metadata = next(q for q in queries if 'dist-tags' not in q)
+            assert metadata == ['view', '@deepseek-ai/dsh@' + selected, 'version', 'dist',
+                                'peerDependencies', '--json'], metadata
             if name == 'default':
                 # The real focused harness consumed the staged inputs first: its own
                 # success line is on the same unbuffered stream and must precede the
@@ -550,18 +637,16 @@ def main():
         assert case.run(['--propose-cordis-overrides', str(case.root / 'proposal.json')],
                         'changed-map') == 0, case.output
         children += [event for event in case.events if event['kind'] != 'avm-pin']
-        for kind in ['go', 'pnpm', 'npm', 'docker', 'git', 'python3']:
-            assert any(event['kind'] == kind for event in children), (kind, children)
         case.clean_checkout()
-        # The reuse context stands in for a compile; removing it makes the adapter's
-        # build the observable. A refusal that moved below the build would make the
-        # fixture's `go` log an event and fail, so the row reddens on the mutation that
-        # merely reorders two lines.
+        case.record_adapter()
+        # The reuse context stands in for a compile; removing it makes the adapter call
+        # itself the observable. A refusal that moved below the adapter would log
+        # `recipe-build` and then fail, so the row reddens on the reorder.
         case.env.pop('RECIPE_CONTRACT_CONTEXT', None)
         assert case.run(['--pnpm', '12.0.0']) == 1, case.output
         assert '--pnpm must equal the reviewed base pin' in case.output, case.output
-        children = [event for event in case.events if event['kind'] != 'avm-pin']
-        assert children == [], children
+        refused = [event for event in case.events if event['kind'] != 'avm-pin']
+        assert refused == [], refused
         assert not any(path.name.startswith(('dsh-upgrade.', 'pin-publish.')) for path in case.root.iterdir()), case.output
         # The same checkout, allowed to run, reaches the native adapter and publishes.
         # The adapter's reuse stands in for the compile a host would run, so the gate is
@@ -570,6 +655,9 @@ def main():
         case.fast_gate()
         assert case.run([]) == 0, case.output
         assert 'no executable recipe-contract' not in case.output, case.output
+        children += [event for event in case.events if event['kind'] != 'avm-pin']
+        for kind in ['go', 'pnpm', 'npm', 'docker', 'git', 'python3', 'recipe-build']:
+            assert any(event['kind'] == kind for event in children), (kind, children)
         assert json.loads(case.targets[0].read_text())['dependencies']['@deepseek-ai/dsh'] == '0.1.5-rc.2'
         assert '${AGENT_VERSION_DSH:-0.1.5-rc.2}' in case.targets[-1].read_text(), case.output
         case.clean()

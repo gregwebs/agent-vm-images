@@ -689,7 +689,9 @@ same identity, so it requires `gh` too.
 dsh uses four reviewed pnpm inputs (`package.json`, `pnpm-lock.yaml`,
 `pnpm-workspace.yaml`, `pnpm-inputs.sha256`) and the inherited base manager.
 `--pnpm` and `AGENT_VERSION_PNPM` accept only empty or the base pin;
-`packageManager` is an assertion, not another selection. `upgrade-dsh.sh` keeps its
+`packageManager` is an assertion, not another selection, and its owner is the dsh
+project reader the composed helper runs (`pnpm-lock check`, and `dsh-prepare-lock` for the
+image path); the developer upgrade does not restate it. `upgrade-dsh.sh` keeps its
 path and usage and is a locator: it resolves the directory it stands in and `exec`s
 `avm-pin dsh-upgrade --project DIR …`, where the policy lives
 (`internal/dshwriter`, #263). The script's refusals, the cordis step, the focused gate

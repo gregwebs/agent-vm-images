@@ -12,9 +12,9 @@
 // # Rule table
 //
 // `images/tools/dsh/upgrade-dsh.sh` at fa0f008 is the oracle: same statuses and
-// meanings. Each row names the row that fails when the rule is deleted; the deletion
-// mutations were run in the #263 PR, and whether each produced acceptance or only a
-// different message is recorded there.
+// meanings. Each row names the witness that fails when the rule is deleted; the
+// deletion mutations were run in the #263 PR, and whether each produced acceptance or
+// only a different message is recorded there.
 //
 //	rule                                                    witness
 //	argv grammar: VERSION, --pnpm once, one Cordis option    TestGrammar; dsh-upgrade.py duplicate/missing/unknown
@@ -23,23 +23,29 @@
 //	the CI refusal is scoped to the real manager             dsh-upgrade.py "the CI refusal is scoped to the real manager"
 //	the base pin is the reviewed 11.11.0                     dsh-upgrade.py "an unreviewed base manager is refused"
 //	--pnpm equals the base                                   dsh-upgrade.py "pnpm12" and the host-checkout row
-//	packageManager is an assertion                           dsh-upgrade.py "packageManager disagreement is refused"
-//	the refusals precede the native build and every child    dsh-upgrade.py host-checkout row
+//	packageManager (owned by the dsh project reader)         dsh-upgrade.py "packageManager disagreement is refused"
+//	the refusals precede the native adapter and every child  dsh-upgrade.py host-checkout row (recipe-build event)
 //	the guard, contract-dir and pnpm-lock check              dsh-upgrade.py "default"
 //	the scratch, HOME/XDG redirect, DOCKER_CONFIG kept        dsh-upgrade.py docker-config rows
 //	the PNPM_CONFIG_* policy                                  script/test/fixtures/dsh/upgrade-tools.py (manager asserts it)
 //	the npm metadata query is private and bounded            dsh-upgrade.py "query-failure"
+//	the resolver and metadata argv name the package           dsh-upgrade.py resolver assertions in "default"
 //	the tentative stage, host manager, version check         dsh-upgrade.py "default" and "manager12"
 //	the Cordis derivation and the propose route              dsh-upgrade.py "proposal"
 //	a relative caller path is resolved once                  dsh-upgrade.py "a relative Cordis path is resolved against the caller"
 //	the reviewed map decides the graph                        dsh-upgrade.py "reviewed map decides an ambiguous family"
 //	both resolutions                                         dsh-upgrade.py "changed-selection-reviewed-map"
-//	check-final, the node_modules check, the focused gate    dsh-upgrade.py "lock-installed-tree" and "oracle-failure"
-//	the label rewrite stays the shell helper                 script/test/upgrade-scripts.sh label probe
+//	check-final, the node_modules check, the focused gate    dsh-upgrade.py "node_modules after lock generation is refused" (real gate)
+//	the label stays one owner, driven through the entry point dsh-upgrade.py "a duplicated Dockerfile label is refused"
 //	the report is printed only after a decided 0             dsh-upgrade.py publication signal rows
 //	the pre-publication signal owns the run                  dsh-upgrade.py "a pre-publication signal ends the child and removes the scratch";
 //	                                                         publication: TestGuardSignalEndsTheChildGroupAndRemovesTheScratch
-//	avm-pin does not link the staging package                cmd/avm-pin: TestAVMPinDoesNotLinkTheDshStagePackage
+//	a cancelled child does not decide the status              dsh-upgrade.py "a child cancelled by the signal does not decide the status"
+//	the ownership word adjudicates who decides                dsh-upgrade.py "a pre-adoption signal leaves the publication no outcome";
+//	                                                         publication: TestGuardForwardsASignalTheTransactionOwns
+//	a child group includes its descendants                    publication: TestGuardEndsADescendantInTheChildGroup
+//	a deadline ends the group                                 dshwriter: TestDeadlineEndsTheGrandchild
+//	avm-pin does not link the staging package                 cmd/avm-pin: TestAVMPinDoesNotLinkTheDshStagePackage
 //
 // # What stays a child, and why
 //

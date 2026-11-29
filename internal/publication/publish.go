@@ -105,6 +105,9 @@ type Transaction struct {
 	// the process's only signal notification; the transaction adopts its channel and
 	// state rather than installing a second one.
 	guard *Guard
+	// stopGuard releases the adopted guard after the commit. It is set only when the
+	// adoption won the ownership word.
+	stopGuard func()
 }
 
 // outcomeState is what the publication's commit and a signal handler's accept
@@ -706,7 +709,7 @@ func togetherWith(owner string, retentions []Retention) string {
 // ordinary writes.
 func (t *Transaction) watchSignals() func() {
 	if t.guard != nil {
-		return t.guard.adopt(t)
+		return t.stopGuard
 	}
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)

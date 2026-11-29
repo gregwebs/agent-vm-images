@@ -825,20 +825,33 @@ assert_contains "$RUN_OUTPUT" "single-pkg@9.9.9 is not a published version"
 # The subject is each script that still stages in shell, and the shared helpers it
 # sources. dsh left this table in #263: its policy is `avm-pin dsh-upgrade` and it
 # sources neither helper. A row floor keeps a table that silently lost a script red.
+# Each row is `script|helper list`, and every row must name the reviewed set: a row
+# with an empty list, a missing helper or an extra one is a table that stopped
+# asserting, not a script that stopped sourcing.
 helper_scripts=(
-    'images/tools/pi/upgrade-pi.sh|script/build/npm-pin.sh script/build/dockerfile-label.sh'
-    'images/tools/pi/bridge/upgrade-bridge.sh|script/build/npm-pin.sh script/build/dockerfile-label.sh'
-    'images/tools/pi/antigravity/upgrade-antigravity.sh|script/build/npm-pin.sh script/build/dockerfile-label.sh'
-    'images/tools/opencode/plugins/upgrade-plugins.sh|script/build/npm-pin.sh script/build/dockerfile-label.sh'
+    'images/tools/pi/upgrade-pi.sh|script/build/npm-pin.sh script/build/dockerfile-label.sh script/build/publication-handover.sh'
+    'images/tools/pi/bridge/upgrade-bridge.sh|script/build/npm-pin.sh script/build/dockerfile-label.sh script/build/publication-handover.sh'
+    'images/tools/pi/antigravity/upgrade-antigravity.sh|script/build/npm-pin.sh script/build/dockerfile-label.sh script/build/publication-handover.sh'
+    'images/tools/opencode/plugins/upgrade-plugins.sh|script/build/npm-pin.sh script/build/dockerfile-label.sh script/build/publication-handover.sh'
 )
+expected_helpers=(script/build/npm-pin.sh script/build/dockerfile-label.sh script/build/publication-handover.sh)
+expected_set=$(printf '%s\n' "${expected_helpers[@]}" | sort)
 [ "${#helper_scripts[@]}" -eq 4 ] || fail "the helper table has ${#helper_scripts[@]} rows, want 4"
+rows=0
 for row in "${helper_scripts[@]}"; do
     script=${row%%|*}
-    for helper in ${row#*|}; do
+    helpers=${row#*|}
+    [ -n "$script" ] && [ -n "$helpers" ] && [ "$script" != "$row" ] \
+        || fail "malformed helper table row: $row"
+    [ "$(printf '%s\n' $helpers | sort)" = "$expected_set" ] \
+        || fail "$script's helper list is not the reviewed set: $helpers"
+    for helper in "${expected_helpers[@]}"; do
         grep -Fq "$helper" "$REPO_ROOT/$script" \
             || fail "$script no longer sources the shared $helper"
     done
+    rows=$((rows + 1))
 done
+[ "$rows" -eq 4 ] || fail "the helper table asserted $rows rows, want 4"
 
 # --- dockerfile-label.sh: exactly one match, or fail ------------------------
 # shellcheck source=/dev/null

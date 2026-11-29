@@ -8,15 +8,30 @@ package publication
 // its first stage write, so a signal that arrives while a child is running has no
 // owner — and a second `signal.Notify` in the writer would be two owners for one
 // process. Guard is that earlier owner: it installs the process's one notification,
-// kills every child process group and removes the invocation scratch on a signal
+// ends every child process group and removes the invocation scratch on a signal
 // (128+N, sources untouched), and hands the same state word, channel and handler
 // slot to the Transaction when the publication begins.
 //
-// The handover is a slot, not a second notification: there is exactly one
-// `signal.Notify` call in the program and exactly one goroutine reading it. The slot
-// names who decides; a signal that arrives before the publication is decided by the
-// Guard, and one that arrives after it by the Transaction, whose windows are
-// documented in publishentry.go.
+// # Which owner decides is its own word
+//
+// The publication's outcome state adjudicates *what* the process reports; it cannot
+// also adjudicate *who* reports it, because the loser must not act at all. A second
+// word does that: a signal handler CompareAndSwaps `phaseChild → phaseSignalAccepted`
+// and a publication's adoption CompareAndSwaps `phaseChild → phaseTransaction`, so
+// exactly one wins. A handler that loses forwards the signal to the transaction's own
+// handler and returns; it removes nothing, kills nothing and never exits. An adoption
+// that loses waits for the handler's decision. Neither path reads the owner and then
+// acts on it later: the atomic word is the decision, and the mutex only guards the
+// owner slot and the child set.
+//
+// # Children
+//
+// A child is registered before it can do any work, and a start in progress is counted
+// so a signal cannot snapshot the child set between `Start` and `Track`. The snapshot
+// and both group signals (TERM, then KILL) happen under one lock, and a group is
+// dropped only once it is provably empty (`kill -pgid 0` says ESRCH), so a reaped
+// leader with a live descendant is still ended by a later signal and a reused group id
+// is never signalled.
 
 import (
 	"context"
@@ -40,6 +55,14 @@ type GuardOptions struct {
 	Scratch string
 }
 
+// The ownership word: exactly one of the guard's accept and the publication's adoption
+// moves it out of phaseChild.
+const (
+	phaseChild int32 = iota
+	phaseSignalAccepted
+	phaseTransaction
+)
+
 // Guard owns the process's one signal notification and, until a publication adopts
 // it, the pre-publication outcome.
 type Guard struct {
@@ -47,21 +70,32 @@ type Guard struct {
 
 	signals chan os.Signal
 	done    chan struct{}
+	phase   atomic.Int32
 
 	// The publication's own state, created here so the two owners share one word.
 	state       *atomic.Int32
 	number      *atomic.Int32
 	interrupted chan struct{}
 	exited      chan struct{}
+	decided     int
+
+	// hook is the fixture build's seam before the adoption adjudication. It is nil in
+	// every shipped run: only the `example_fixture` file sets it (seam_example_fixture.go).
+	hook func()
 
 	context context.Context
 	cancel  context.CancelFunc
 
 	mu      sync.Mutex
+	cond    *sync.Cond
 	owner   func(os.Signal)
 	stopped bool
-	// children are the process groups a signal must end. A child registers its own
-	// group id before it can do any work and drops it once it is reaped.
+	ending  bool
+	// starting counts children between `Starting` and `Track`; the handler waits for
+	// it to reach zero before it snapshots, so a just-started group is never missed.
+	starting int
+	// children are the process groups a signal must end. A group is dropped only when
+	// `kill -pgid 0` says it is empty.
 	children map[int]struct{}
 
 	removeAll func(string) error
@@ -79,10 +113,9 @@ func StartGuard(options GuardOptions) *Guard {
 // test can drive the pre-publication decision at a named moment instead of racing a
 // delivered signal.
 func newGuard(options GuardOptions) *Guard {
-	signals := make(chan os.Signal, 1)
 	guard := &Guard{
 		options:     options,
-		signals:     signals,
+		signals:     make(chan os.Signal, 1),
 		done:        make(chan struct{}),
 		state:       new(atomic.Int32),
 		number:      new(atomic.Int32),
@@ -92,6 +125,7 @@ func newGuard(options GuardOptions) *Guard {
 		removeAll:   os.RemoveAll,
 		exit:        os.Exit,
 	}
+	guard.cond = sync.NewCond(&guard.mu)
 	guard.context, guard.cancel = context.WithCancel(context.Background())
 	return guard
 }
@@ -107,6 +141,40 @@ func (g *Guard) install() {
 // started with it, so ending the run does not depend on the writer noticing.
 func (g *Guard) Context() context.Context { return g.context }
 
+// SignalAccepted reports that the guard owns the outcome. A writer that sees it must
+// not decide a status; it waits for Await.
+func (g *Guard) SignalAccepted() bool { return g.phase.Load() == phaseSignalAccepted }
+
+// Await waits for the owner's decision and returns its status. A guard that owns the
+// outcome sets it before it closes `exited`; a transaction that owns it never reaches
+// this call because its adoption succeeded.
+func (g *Guard) Await() int {
+	<-g.exited
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.decided
+}
+
+// Starting marks a child that is about to start. The returned function must be called
+// once it is tracked (or once the start failed). A guard that has already accepted a
+// signal refuses the start, so no child is created after the decision.
+func (g *Guard) Starting() (func(), bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.phase.Load() != phaseChild || g.ending || g.owner != nil {
+		return nil, false
+	}
+	g.starting++
+	return func() {
+		g.mu.Lock()
+		g.starting--
+		if g.starting == 0 {
+			g.cond.Broadcast()
+		}
+		g.mu.Unlock()
+	}, true
+}
+
 // Track registers a child's process group so a signal ends it.
 func (g *Guard) Track(group int) {
 	g.mu.Lock()
@@ -114,11 +182,18 @@ func (g *Guard) Track(group int) {
 	g.children[group] = struct{}{}
 }
 
-// Untrack drops a child that has been reaped.
+// Untrack drops a child that has been reaped, but only when its group is empty: a
+// leader can be reaped while a descendant still runs in its group, and that descendant
+// must still be ended by a later signal.
 func (g *Guard) Untrack(group int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	delete(g.children, group)
+	if _, ok := g.children[group]; !ok {
+		return
+	}
+	if err := syscall.Kill(-group, 0); err != nil {
+		delete(g.children, group)
+	}
 }
 
 // Stop releases the notification. The publication calls it after its commit; a
@@ -130,6 +205,8 @@ func (g *Guard) Stop() {
 	already := g.stopped
 	g.stopped = true
 	g.owner = nil
+	g.children = map[int]struct{}{}
+	g.cond.Broadcast()
 	g.mu.Unlock()
 	if already {
 		return
@@ -149,55 +226,61 @@ func (g *Guard) watch() {
 	}
 }
 
-// handle gives the signal to the current owner, or decides it when nobody has adopted
-// the process yet.
+// handle adjudicates ownership and then either forwards the signal or decides it.
 func (g *Guard) handle(received os.Signal) {
-	g.mu.Lock()
-	owner, stopped := g.owner, g.stopped
-	g.mu.Unlock()
-	if owner != nil {
-		owner(received)
-		return
-	}
-	if stopped {
-		// The outcome is committed and the process is ending; there is no window left
-		// for this signal to claim.
-		return
-	}
 	number, ok := received.(syscall.Signal)
 	if !ok {
 		number = syscall.SIGINT
 	}
-	g.number.CompareAndSwap(0, int32(number))
-	// The accept is this comparison, so it is the same adjudication the publication
-	// performs: one owner decides, and a later commit cannot overwrite it.
-	if !g.state.CompareAndSwap(int32(stateRunning), int32(stateSignalAccepted)) {
+	// The ownership word decides first. A handler that loses is the reader of the
+	// publication's decision, not a second owner: it forwards and returns.
+	if !g.phase.CompareAndSwap(phaseChild, phaseSignalAccepted) {
+		g.mu.Lock()
+		owner := g.owner
+		g.mu.Unlock()
+		if owner != nil {
+			owner(received)
+		}
 		return
 	}
+	g.mu.Lock()
+	if g.stopped {
+		// The run committed and released the notification while this signal was in
+		// flight. The decided outcome is the answer; there is nothing left to claim.
+		g.mu.Unlock()
+		return
+	}
+	g.ending = true
+	for g.starting > 0 {
+		g.cond.Wait()
+	}
+	g.mu.Unlock()
+	g.number.CompareAndSwap(0, int32(number))
 	close(g.interrupted)
 	g.cancel()
 	g.endChildren()
 	g.diagnose("interrupted before publication; sources unchanged")
 	g.removeScratch()
+	g.mu.Lock()
+	g.decided = 128 + int(number)
+	g.mu.Unlock()
+	close(g.exited)
 	g.exit(128 + int(number))
 }
 
-// endChildren ends every child process group. TERM first, so a manager can stop
-// writing, then KILL, so nothing survives the run. Both are sent to the group: a
-// manager's own children are in it, and a signal to the pid alone would leave them.
+// endChildren ends every child process group, snapshotting and signalling under one
+// lock: TERM first so a manager can stop writing, then KILL so nothing survives. A
+// group whose id cannot be signalled is gone.
 func (g *Guard) endChildren() {
 	g.mu.Lock()
-	groups := make([]int, 0, len(g.children))
+	defer g.mu.Unlock()
 	for group := range g.children {
-		groups = append(groups, group)
-	}
-	g.mu.Unlock()
-	for _, group := range groups {
 		_ = syscall.Kill(-group, syscall.SIGTERM)
 	}
-	for _, group := range groups {
+	for group := range g.children {
 		_ = syscall.Kill(-group, syscall.SIGKILL)
 	}
+	g.children = map[int]struct{}{}
 }
 
 // removeScratch removes the invocation directory and names a removal that failed or
@@ -222,17 +305,21 @@ func (g *Guard) diagnose(format string, args ...any) {
 // before the first child is the one the transaction's windows use.
 func (g *Guard) Publish(request Request) int { return request.publishWithGuard(g, nil) }
 
-// adopt is the handover: the transaction takes the guard's state word, channel and
-// handler slot, and the guard's pre-publication path is no longer reachable.
-func (g *Guard) adopt(transaction *Transaction) func() {
+// adopt is the handover: the publication wins the ownership word and takes the handler
+// slot. It reports false when a signal already owns the outcome; the caller then waits
+// for that decision and writes nothing.
+//
+// The mutex is held across the comparison and the slot write, so a handler that loses
+// the comparison waits here and then finds the slot filled rather than empty.
+func (g *Guard) adopt(transaction *Transaction) (func(), bool) {
+	if g.hook != nil {
+		g.hook()
+	}
 	g.mu.Lock()
-	if g.owner != nil || g.stopped || g.state.Load() != int32(stateRunning) {
-		// A signal already decided the outcome (or this publication is over). The
-		// publication still runs its commit, which loses the comparison and waits.
-		g.mu.Unlock()
-		return func() {}
+	defer g.mu.Unlock()
+	if !g.phase.CompareAndSwap(phaseChild, phaseTransaction) {
+		return func() {}, false
 	}
 	g.owner = transaction.onSignal
-	g.mu.Unlock()
-	return g.Stop
+	return g.Stop, true
 }

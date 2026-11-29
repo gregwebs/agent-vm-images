@@ -109,6 +109,10 @@ func parsePause(value string) (window, int, error) {
 		return windowCopied, -1, nil
 	case "decided":
 		return windowDecided, 0, nil
+	case "adopt":
+		// The ownership adjudication itself: the guard hook pauses before the
+		// publication's adoption, so a suite can deliver a signal to the losing owner.
+		return window("adopt"), -1, nil
 	}
 	phase, index, found := strings.Cut(value, ":")
 	if !found {
@@ -262,5 +266,14 @@ func destinationAt(transaction *Transaction, index int) string {
 // the seams installed. A writer that started a Guard still gets the same transaction;
 // the guard is what makes the run's one signal notification cover its children too.
 func PublishWithSeamsGuard(request Request, guard *Guard, seams FixtureSeams) int {
+	if seams.Pause == "adopt" {
+		// The pause is before the adoption's comparison and is released by the
+		// delivered signal, never by a timer. A signal that arrives here wins the
+		// ownership word; the adoption then loses and writes nothing.
+		guard.hook = func() {
+			fmt.Fprintf(os.Stderr, "avm-pin-fixture: paused at adopt\n")
+			<-guard.interrupted
+		}
+	}
 	return request.publishWithGuard(guard, seams.install)
 }

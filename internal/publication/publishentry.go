@@ -210,6 +210,13 @@ func (request Request) publishWithGuard(guard *Guard, install func(*Transaction)
 	transaction := request.transaction(work)
 	if guard != nil {
 		transaction.adopt(guard)
+		release, adopted := guard.adopt(transaction)
+		if !adopted {
+			// A signal won the ownership word before this publication could. It owns
+			// the outcome: wait for its decision and write nothing.
+			return guard.Await()
+		}
+		transaction.stopGuard = release
 	}
 	if install != nil {
 		install(transaction)

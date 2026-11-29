@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import time
@@ -55,6 +56,17 @@ def manager(args):
         # A pre-publication signal is delivered while this child runs (#263): the row
         # waits for this marker, then TERMs the upgrade. The marker is written before
         # the sleep so the suite never races the manager's start.
+        Path(os.environ['DSH_TEST_READY']).write_text(json.dumps({'pid': os.getpid()}))
+        time.sleep(120)
+        return 0
+    if mode == 'manager-term-error':
+        # A manager that fails immediately when its group is signalled: the writer's
+        # child returns an auth error while the owner is deciding, and that error must
+        # not become the run's status.
+        def fail(*_):
+            print('auth failure', file=sys.stderr)
+            os._exit(1)
+        signal.signal(signal.SIGTERM, fail)
         Path(os.environ['DSH_TEST_READY']).write_text(json.dumps({'pid': os.getpid()}))
         time.sleep(120)
         return 0
