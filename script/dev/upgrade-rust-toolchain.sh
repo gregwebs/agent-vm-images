@@ -186,21 +186,13 @@ resolve_tool() {
     esac
     printf '%s\n' "$path"
 }
-# The writer binary. A checkout builds its own from cmd/avm-pin, so
-# `bash script/dev/upgrade-rust-toolchain.sh CHANNEL` keeps working with nothing
-# installed; a repository tree without cmd/ -- the maintenance suite's temporary
-# copy -- takes the binary its PATH names. Either way the program is the real
-# writer: the layer's toolchain package is what does the work.
+# The writer binary. `script/build/avm-pin.sh` owns the build line and the rule for a
+# tree without cmd/ (the maintenance suite's temporary copy takes the binary its PATH
+# names), so this writer and the five tool-layer upgrades cannot disagree about which
+# program they run.
 resolve_writer() {
-    if [ -d "$ROOT/cmd/avm-pin" ]; then
-        local build=$ROOT/target/avm-pin-bin
-        mkdir -p "$build"
-        ( cd "$ROOT" && GOFLAGS=-mod=vendor go build -o "$build/avm-pin" ./cmd/avm-pin ) ||
-            { echo 'cannot build avm-pin (the rust-toolchain writer)' >&2; exit 1; }
-        printf '%s\n' "$build/avm-pin"
-        return 0
-    fi
-    resolve_tool avm-pin
+    bash "$ROOT/script/build/avm-pin.sh" ||
+        { echo 'cannot locate avm-pin (the rust-toolchain writer)' >&2; exit 1; }
 }
 GPG=$(resolve_tool gpg)
 AVM_PIN=$(resolve_writer)

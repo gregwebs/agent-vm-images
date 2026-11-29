@@ -92,10 +92,12 @@ assert_warns() {
 
 # --- the tool-free base ships no pi and no wrapper --------------------------
 
+# Each forbidden path is checked and refused by name: `sh -e` exempts a `!` compound, so
+# the negated form this replaced passed whenever a later command succeeded.
 docker run --rm "$base" sh -ec '
-    ! command -v pi
-    ! test -e /opt/agent-vm/pi
-    ! test -e /usr/local/bin/pi
+    if command -v pi; then echo "the tool-free base ships pi" >&2; exit 1; fi
+    if [ -e /opt/agent-vm/pi ]; then echo "the tool-free base ships /opt/agent-vm/pi" >&2; exit 1; fi
+    if [ -e /usr/local/bin/pi ]; then echo "the tool-free base ships /usr/local/bin/pi" >&2; exit 1; fi
 '
 
 # --- the locked version, and arbitrary-uid access -----------------------

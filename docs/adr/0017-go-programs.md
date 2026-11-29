@@ -427,11 +427,60 @@ record, and now the first classified line names the code. `download.sh` truncate
 receipt and writes exactly one line, so no build can reach the difference; where the
 predecessor joined `$3`, this takes the first matching line.
 
-`images/tools/dsh/upgrade-dsh.sh` is **not** ported. Its load-bearing surface is
-the five-file publication transaction with signal-inclusive rollback, which lives
-in `script/build/transactional-publish.sh` and is shared with the Pi and bridge
-upgrades; porting one of the three consumers would leave two owners for one
-rollback contract. The transaction moves once, when all three upgrades do.
+**The tool-layer upgrades publish through `avm-pin publish` (#262).** The five
+upgrades — dsh, Pi, the bridge, the Antigravity provider and the OpenCode plugin —
+stage in shell as before and end in `exec "$AVM_PIN" publish …`, an argv adapter over
+`internal/publication`. The earlier decision here was that dsh's load-bearing surface
+was the five-file transaction in `script/build/transactional-publish.sh` and that it
+moved once, when every consumer did; #262 is that move.
+
+`exec`, not a child call, is the rule and not a preference: with the shell replaced, no
+trap survives and one process owns every window from the first backup to the exit. A Go
+child under a trapping shell would leave P3–P5 — the windows between the child's return
+and the decision — in the shell, and bash defers a TERM until its foreground child
+exits, so those windows would be races between two processes. The shell keeps its EXIT
+trap only up to the `exec`, for the staging failures that end the run before the
+publisher exists, and the publisher disposes of the caller's scratch itself (a decided
+outcome removes it; anything else retains and prints it).
+
+`--owner` is a recursive delete driven by an argument, so the publisher removes a
+caller's scratch only when the handover is proved: the script writes a fresh random token
+into the directory (`script/build/publication-handover.sh`, mode 0600) and passes the same
+token as `--owner-token`, and a directory whose marker does not hold it is reported once and
+left alone, on success and on failure. **The threat is the typo, not a capability
+boundary**: the marker is a bearer value and the caller runs the process, so a caller who
+writes the marker itself is asking for the deletion. What the marker buys is that a mistyped
+`--owner` keeps its contents and is named. The proof is content, never the shape of the
+path, and the removal is then verified rather than believed (a symlinked spelling used to
+unlink the link, leave the directory and report success).
+Because the `exec` takes the caller's EXIT trap with it, every pre-publication refusal the
+adapter returns also disposes of a proved scratch; a leak would be a directory nothing
+names.
+
+`script/build/avm-pin.sh` is the one owner of the writer's build line: `go -C` so a
+caller's relative argv keeps its meaning, the `example_fixture` variant at its own
+path, and PATH's `avm-pin` for a tree without `cmd/avm-pin` — the rule
+`script/dev/upgrade-rust-toolchain.sh` applied inline, now shared by it, the four
+`pin-*.sh` wrappers and the five upgrades.
+
+The shell engine still has five consumers, and `internal/publication`'s
+`consumers_test.go` derives that set from `git ls-files` and requires it exactly, with
+an empty derivation red and `script/test/` (the engine's own harness) excluded by name.
+A sixth upgrade back on the engine is red.
+
+**Fixture seams reach an `exec`-ing entry point through the environment.** A flag is
+how `avm-pin gopls` takes its suite-only inputs, and it works there because a suite
+drives the program directly. These five are started by a shell entry point the suite
+also drives unchanged, so a flag could only arrive if that entry point learned to pass
+one — a production seam the tag exists to remove. `avm-pin publish` therefore reads
+its seam list from `AVM_PIN_FIXTURE_SEAMS`, and the grammar and the code that reads it,
+like `internal/publication`'s `example_fixture` file that installs the window and fault
+seams, are compiled only into a `-tags example_fixture` build. The shipped build
+carries no such variable and no such flag, which
+`cmd/avm-pin/publish_seams_test.go` holds in both directions: the names are absent from
+the shipped bytes and present in the fixture build's, and the shipped binary ignores the
+variable a fixture run honours. A pause blocks until the delivered signal is recorded
+and never on a timer (#248: the reader owns the atomicity).
 
 ## Considered options
 

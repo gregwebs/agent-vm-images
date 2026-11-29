@@ -37,8 +37,11 @@ REPO_ROOT="$(cd "$DIR/../../.." && pwd -P)"
 # shellcheck source=/dev/null
 . "$REPO_ROOT/script/build/dockerfile-label.sh"
 # shellcheck source=/dev/null
-. "$REPO_ROOT/script/build/transactional-publish.sh"
+. "$REPO_ROOT/script/build/publication-handover.sh"
 require_tools jq npm node python3 timeout docker curl git
+# The publisher, located before any staging: a run that cannot build it must fail
+# before it spends the graph work below.
+AVM_PIN=$(bash "$REPO_ROOT/script/build/avm-pin.sh") || fail 'cannot locate avm-pin (the publisher)'
 base=$(jq -er .version "$REPO_ROOT/images/pnpm/pin.json")
 [ "$base" = 11.11.0 ] || fail 'unsupported base manager'
 [ -z "$pnpm_version" ] || [ "$pnpm_version" = "$base" ] || fail '--pnpm must equal the reviewed base pin'
@@ -60,10 +63,10 @@ current=$(jq -r '.dependencies["@deepseek-ai/dsh"]' "$DIR/package.json")
 work=$(mktemp -d "${TMPDIR:-/tmp}/dsh-upgrade.XXXXXX")
 work=$(cd "$work" && pwd -P)
 keep_recovery=false
-# The trap reports the status this script decided: a removal that fails - a Go
-# cache written read-only under the redirected HOME is the observed case (#138) -
-# must not turn a completed adoption into a failure. The leftover is named so an
-# operator can remove it, and retained recovery material is never touched.
+# The trap covers the run that ends before the publisher takes $work over: prepare-lock
+# can retain the scratch at its own status 3, and every earlier failure discards it. A
+# removal that fails keeps the status this script decided and names the leftover (#138);
+# once the publication is `exec`ed, no trap of this shell exists to run.
 cleanup() {
     local status=$?
     if [ "$keep_recovery" = false ] && ! rm -rf "$work"; then
@@ -72,67 +75,6 @@ cleanup() {
     exit "$status"
 }
 trap cleanup EXIT
-# The five publication destinations, in publication order. Every backup below is
-# taken before the first copy, so a signal mid-publication can restore them all.
-publish_backup=$work/publish-backup
-destinations=("$DIR/package.json" "$DIR/pnpm-lock.yaml" "$DIR/pnpm-workspace.yaml" \
-    "$DIR/pnpm-inputs.sha256" "$REPO_ROOT/images/standard/Dockerfile")
-publishing=0
-published=0
-decided=0
-restore_published() {
-    local index status=0
-    for ((index = ${#destinations[@]} - 1; index >= 0; index--)); do
-        # Only a completed backup carries its numeric name (an interrupted copy is
-        # still under .tmpN), so a partial file can never be restored.
-        [ -f "$publish_backup/$index" ] || continue
-        cp -p "$publish_backup/$index" "${destinations[index]}" || status=3
-    done
-    return "$status"
-}
-on_signal() {
-    local signum=$1
-    trap '' INT TERM HUP
-    if [ "$publishing" -eq 1 ] && [ "$published" -eq 0 ] && [ ! -f "$publish_backup/.complete" ]; then
-        # The signal landed in the backup phase, so no source has been written and
-        # no complete backup set exists: restoring is unnecessary and a partial
-        # backup must never be copied over an untouched source. The staged graph
-        # and every completed backup stay in $work, and status 3 reports that the
-        # recovery material is incomplete.
-        keep_recovery=true
-        signum=3
-        echo "error: publication interrupted while taking backups; sources unchanged; recovery material retained at $work" >&2
-    elif [ "$publishing" -eq 1 ]; then
-        # A signal must never delete the backups or leave half-published sources.
-        keep_recovery=true
-        # Before the transaction returns the copies are live, so they are
-        # always restored; afterwards `status` is the publication result and only
-        # a non-zero one means the sources were not (completely) restored.
-        if [ "$published" -eq 0 ] || [ "$status" -ne 0 ]; then
-            restore_published || signum=3
-        fi
-        if [ "$published" -eq 1 ]; then
-            # The copies finished but the recovery decision had not run: the
-            # sources and the retained backups describe the same publication, and
-            # only status 3 plus $work can carry that undecided outcome to a caller.
-            signum=3
-            echo "error: publication result undecided when the signal arrived; recovery material retained at $work" >&2
-        else
-            echo "error: publication interrupted; sources restored from the retained backups at $work" >&2
-        fi
-    elif [ "$decided" -eq 1 ]; then
-        # The outcome is decided but this script has not exited yet. Neither the
-        # success message nor the decided failure status is safe to report, so the
-        # signal keeps the whole recovery material and reports status 3.
-        keep_recovery=true
-        signum=3
-        echo "error: publication result undecided when the signal arrived; recovery material retained at $work" >&2
-    fi
-    exit "$signum"
-}
-trap 'on_signal 130' INT
-trap 'on_signal 143' TERM
-trap 'on_signal 129' HUP
 
 # A fake is available only in an explicitly authorized disposable source repo.
 # A developer upgrade of a checkout is not a fixture: it names only the scratch
@@ -254,29 +196,20 @@ bash "$REPO_ROOT/script/test/standard-node-consumers.sh" "${AGENT_VM_DSH_BASE_IM
     --consumer dsh --version "$version" --inputs "$work/final"
 cp "$REPO_ROOT/images/standard/Dockerfile" "$work/Dockerfile"
 set_version_label "$work/Dockerfile" dsh AGENT_VERSION_DSH "$version"
-status=0
-# From here to the end of the publication a signal is rolled back inclusively.
-publishing=1
-publish_transactional "$publish_backup" \
+cat >"$work/report.txt" <<EOF
+==> pinned @deepseek-ai/dsh@$version (base pnpm $base); four inputs and Dockerfile updated
+Next: bash script/test/contracts.sh; review graph/override delta and run both native architecture gates.
+EOF
+# exec, not a child call: the publisher then owns every window from the first backup to
+# its exit, including the ones between a child's return and the decision. $work is
+# handed over as this invocation's own scratch (removed on a decided outcome, retained
+# and printed otherwise), and the success lines travel in --report so they cannot be
+# printed after a signal decided something else.
+owner_token=$(hand_over_scratch "$work") || fail 'cannot record the scratch handover'
+exec "$AVM_PIN" publish --root "$REPO_ROOT" --owner "$work" \
+    --owner-token "$owner_token" --report "$work/report.txt" \
     "$work/final/package.json" "$DIR/package.json" \
     "$work/final/pnpm-lock.yaml" "$DIR/pnpm-lock.yaml" \
     "$work/final/pnpm-workspace.yaml" "$DIR/pnpm-workspace.yaml" \
     "$work/final/pnpm-inputs.sha256" "$DIR/pnpm-inputs.sha256" \
-    "$work/Dockerfile" "$REPO_ROOT/images/standard/Dockerfile" || status=$?
-# The transaction has returned. Until the recovery decision below runs, a signal
-# must not be handled as a mid-copy one nor be allowed to delete $work.
-published=1
-case "$status" in
-    0 | 1) keep_recovery=false ;;
-    3) keep_recovery=true; echo "error: recovery material retained at $work" >&2 ;;
-    *) keep_recovery=true ;;
-esac
-# The outcome is fixed from here on: a signal before the exit still may not claim
-# it, so the handler treats this window as undecided (status 3, $work retained).
-decided=1
-# Only a decided outcome may drop the recovery material or expose the sources to
-# a later signal's rollback.
-publishing=0
-[ "$status" -eq 0 ] || exit "$status"
-echo "==> pinned @deepseek-ai/dsh@$version (base pnpm $base); four inputs and Dockerfile updated"
-echo 'Next: bash script/test/contracts.sh; review graph/override delta and run both native architecture gates.'
+    "$work/Dockerfile" "$REPO_ROOT/images/standard/Dockerfile"

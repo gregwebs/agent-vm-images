@@ -257,8 +257,8 @@ Other mapping decisions:
 | `images/min-agent-vm-version` | not migrated; obsolete launcher publication gate |
 | `script/build/sync-recipe-contracts.sh`, `script/test/sync-recipe-contracts.sh` | retired; no copies to sync |
 | `script/build/macos.sh` | excluded; launcher packaging |
-| `script/build/{agent-versions,dockerfile-label,npm-pin,transactional-publish}.sh` | same paths; shared-file rewrite and inclusive rollback repair |
-| `images/tools/{dsh,pi}/upgrade-*.sh`, `images/tools/pi/bridge/upgrade-bridge.sh` | same paths; staged central-Dockerfile edits and recovery retention |
+| `script/build/{agent-versions,avm-pin,dockerfile-label,npm-pin,publication-handover,transactional-publish}.sh` | same paths; `avm-pin.sh` is the one owner of the writer's build line and of the PATH rule for a tree without `cmd/avm-pin`, and `publication-handover.sh` is the marker/token proof that lets `avm-pin publish --owner` remove only the scratch an invocation created; the shell engine keeps five consumers (base inputs, parent-pin refresh, chrome-devtools-mcp, gopls, rust-toolchain) and its own inclusive rollback repair |
+| `images/tools/{dsh,pi}/upgrade-*.sh`, `images/tools/pi/bridge/upgrade-bridge.sh`, `images/tools/pi/antigravity/upgrade-antigravity.sh`, `images/tools/opencode/plugins/upgrade-plugins.sh` | same paths; stage in shell, then `exec avm-pin publish` so the shared Go owner (#262) owns every publication window, its report and its statuses |
 | `script/test/{agent-versions,claude-installer,codex-installer,copilot-installer,copilot-verify,opencode-installer,dsh-prepare-lock,dsh-verify,pi-install,pi-prepare-lock,pi-verify,pi-wrapper,shipped-installer-contracts,tool-access,vendored-installers,upgrade-scripts,install-zellij}.sh` | same paths; canonical-helper and central-Dockerfile adaptations |
 | `script/test/shipped-tool-recipes.sh` | `script/test/standard-image.sh`, finished-image numeric-UID/report oracle, not recipe builds |
 | `script/test/pi-layer-runtime.sh` | `script/test/pi-runtime.sh`, accepts BASE_IMAGE STANDARD_IMAGE |
@@ -747,8 +747,8 @@ dsh is now an image-owned pnpm project. Its owning sources are:
   and the installed-distribution audit are `recipe-contract pnpm-extract` and
   `pnpm-verify`, called through the composed helper the invocation already
   authorizes. None of these ship in the image.
-- Maintenance: `images/tools/dsh/upgrade-dsh.sh` (transactional four-input and
-  central-Dockerfile publication, Cordis proposal/approval).
+- Maintenance: `images/tools/dsh/upgrade-dsh.sh` (`exec avm-pin publish`: four
+  inputs and the central Dockerfile in one publication, Cordis proposal/approval).
 - Tests: `script/test/{dsh-prepare-lock.sh,dsh-verify.sh,dsh-project.py,pnpm-project.py,dsh-upgrade.py,upgrade-scripts.sh,standard-node-layout.py,standard-node-policy.sh,standard-node-policy.py,standard-node-policy-self-test.py,standard-node-consumers.sh,standard-node-consumers.py,standard-node-dsh.py}`,
   fixtures `script/test/fixtures/{dsh/*,standard-node-dsh.py,standard-node-policy.py}`
   and derivation/update lock fixtures under `script/test/fixtures/pnpm-lock/`.

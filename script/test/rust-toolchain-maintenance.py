@@ -86,6 +86,10 @@ def check(name: str, condition: bool, detail: str = '') -> None:
 def tree(root: Path, fixture_root: driver.Fixture) -> Path:
     """A minimal repository tree the writer can run against."""
     for relative in ('script/build/transactional-publish.sh',
+                     # The writer locator (#262): the tree has no cmd/avm-pin, so it
+                     # takes the binary this suite's PATH names -- and it can only do
+                     # that if the locator itself is in the tree.
+                     'script/build/avm-pin.sh',
                      'script/dev/upgrade-rust-toolchain.sh',
                      'examples/layers/rust-dev/Dockerfile'):
         source = driver.REPOSITORY_ROOT / relative
