@@ -598,17 +598,28 @@ func (t *Transaction) end(status int, f fate) int {
 	return status
 }
 
-// removeScratch removes the transaction's work directory and the caller's own
-// scratch, naming each failure once.
+// removeScratch removes the transaction's work directory and the caller's own scratch,
+// naming each failure once and checking that each removal happened.
+//
+// The check is not ceremony: a removal that reports success while the directory survives
+// is a cleanup believed done, which is worse than a reported failure. A caller that hands
+// over a symlinked spelling used to be answered with status 0 and no line at all.
 func (t *Transaction) removeScratch() {
-	if err := t.removeAll(t.Work); err != nil {
-		t.diagnose("work directory cleanup failed (%s); %s left behind", err, t.Work)
-	}
+	t.removeAndVerify(t.Work, "work directory")
 	if t.owner == "" {
 		return
 	}
-	if err := t.removeAll(t.owner); err != nil {
-		t.diagnose("owner scratch cleanup failed (%s); %s left behind", err, t.owner)
+	t.removeAndVerify(t.owner, "owner scratch")
+}
+
+// removeAndVerify removes one directory and reports a failure or a surviving directory.
+func (t *Transaction) removeAndVerify(path, label string) {
+	if err := t.removeAll(path); err != nil {
+		t.diagnose("%s cleanup failed (%s); %s left behind", label, err, path)
+		return
+	}
+	if _, err := os.Lstat(path); err == nil {
+		t.diagnose("%s cleanup reported success, but %s still exists", label, path)
 	}
 }
 

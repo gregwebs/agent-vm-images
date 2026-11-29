@@ -35,6 +35,10 @@ type FixtureSeams struct {
 	FailWrite int
 	// FailRestore is the destination index whose restore fails, or -1.
 	FailRestore int
+	// KeepOwner makes the transaction's own removal of the caller's scratch report success
+	// without removing it, so the shipped verification of that removal — the line that says
+	// a "successful" removal left the directory behind — has a witness.
+	KeepOwner bool
 	// Capture names a directory a suite watches: the staged bytes this request carries
 	// are written there, and every copy the transaction attempts is appended to
 	// `copies.log` as `backup N`, `publish N` or `restore N`. The shell suites used to
@@ -59,16 +63,19 @@ func ParseFixtureSeams(spec string) (FixtureSeams, error) {
 		if token == "" {
 			continue
 		}
-		name, value, found := strings.Cut(token, "=")
-		if !found {
-			return FixtureSeams{}, fmt.Errorf("fixture seam %q names no value", token)
-		}
+		// A switch names no value; every other seam does, and its own parser says so.
+		name, value, _ := strings.Cut(token, "=")
 		switch name {
 		case "pause-at":
 			if _, _, err := parsePause(value); err != nil {
 				return FixtureSeams{}, err
 			}
 			seams.Pause = value
+		case "keep-owner":
+			if value != "" && value != "1" {
+				return FixtureSeams{}, fmt.Errorf("fixture seam %q accepts no value", token)
+			}
+			seams.KeepOwner = true
 		case "fail-write", "fail-restore":
 			index, err := strconv.Atoi(value)
 			if err != nil || index < 0 {
@@ -123,6 +130,18 @@ func parsePause(value string) (window, int, error) {
 }
 
 func (seams FixtureSeams) install(transaction *Transaction) {
+	if seams.KeepOwner {
+		real := transaction.removeAll
+		if real == nil {
+			real = os.RemoveAll
+		}
+		transaction.removeAll = func(path string) error {
+			if path == transaction.owner {
+				return nil
+			}
+			return real(path)
+		}
+	}
 	if seams.Capture != "" {
 		captureStaged(transaction, seams.Capture)
 	}

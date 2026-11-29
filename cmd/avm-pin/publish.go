@@ -12,23 +12,32 @@ package main
 // read (the transaction writes from its own work directory), and a relative DEST would
 // be joined to a root the caller did not name.
 //
-// # `--owner` is removed only when the handover is proved
+// # `--owner` is a handed-over scratch, not a capability
 //
 // After `exec` the caller's shell is gone and its EXIT trap with it, so the scratch it
 // made must be disposed of by this process. That makes `--owner` a recursive delete
-// driven by an argument, which is exactly the defect slice 1 fixed: a mistyped path
-// would be removed with its contents. The proof is therefore content, never the shape of
-// the path (no TMPDIR prefix, no `mktemp` spelling, no "looks like a scratch"):
-// `script/build/publication-handover.sh` writes a fresh random token into
-// `<owner>/.avm-pin-owner` immediately before the `exec`, and passes the same token as
-// `--owner-token`. A directory whose marker does not hold that token is reported once
-// and left alone, on success and on failure alike.
+// driven by an argument, so a mistyped path must be told apart from a handover:
+// `script/build/publication-handover.sh` writes a fresh random token into the scratch
+// immediately before the `exec` and passes the same token as `--owner-token`, and this
+// verb removes the directory only when the marker proves the handover.
+//
+// The threat model is the typo, not a capability boundary. The marker is a bearer value
+// and the caller runs the process, so a caller who writes the marker itself is asking for
+// the deletion; what the marker buys is that `--owner /somewhere/else` with no marker
+// leaves that directory and its contents alone and is reported. For that reason the proof
+// is content and never the shape of the path (no TMPDIR prefix, no `mktemp` spelling).
+//
+// The removal is then verified rather than believed: the owner is resolved once, the
+// resolved directory is what is removed, and a directory that still exists afterwards is
+// reported. A removal nobody checks is a removal nobody performed — a symlinked spelling
+// used to unlink the link and leave the scratch behind while reporting success.
 
 import (
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/gregwebs/agent-vm-images/internal/publication"
 )
@@ -40,9 +49,13 @@ const publishPrefix = "avm-pin publish: "
 
 // handoverMarker is the file a caller writes into the scratch it created immediately
 // before exec'ing this program, holding the token it also passes as --owner-token. Its
-// name and grammar are the mirror of script/build/publication-handover.sh; the shell
+// name, mode and grammar are the mirror of script/build/publication-handover.sh; the shell
 // suites prove the two agree, because a drift stops the scratch being removed.
 const handoverMarker = ".avm-pin-owner"
+
+// handoverMarkerMode is the only mode a marker may have: a token readable by another user
+// is a token another user can present.
+const handoverMarkerMode os.FileMode = 0o600
 
 // publishSeamList is what a fixture build prints for --fixture-seams. It is defined in
 // every build so the shipped one can answer "no seam" without naming one.
@@ -95,46 +108,128 @@ func handover(command *publishCommand) (string, int) {
 		}
 		return "", -1
 	}
-	if provesHandover(command.Owner, command.OwnerToken) {
-		return command.Owner, -1
+	scratch, reason := provedOwner(command.Owner, command.OwnerToken)
+	if reason != "" {
+		reportUnproved(command.Owner, reason)
+		return "", -1
 	}
-	_, _ = fmt.Fprintf(os.Stderr, "%s--owner %s carries no handover marker from this "+
-		"invocation; leaving it in place\n", publishPrefix, command.Owner)
-	return "", -1
+	return scratch, -1
 }
 
-// provesHandover reports whether the marker proves this invocation created the directory
-// for this publication: a real directory, a regular marker file (never a symlink), and
-// the token the caller passed.
-func provesHandover(owner, token string) bool {
+// disposeHandover disposes of a scratch the raw argv handed over, for a refusal that
+// happens before the parser accepted the flags: the caller exec'd, so its EXIT trap is
+// gone even when the answer is "usage" or "help". The argv is scanned rather than parsed
+// because the parser refused it.
+func disposeHandover(args []string) {
+	owner, token := ownerFromArgv(args)
+	if owner == "" {
+		return
+	}
+	scratch, reason := provedOwner(owner, token)
+	if reason != "" {
+		reportUnproved(owner, reason+" while the argv was refused")
+		return
+	}
+	discardScratch(scratch)
+}
+
+// ownerFromArgv reads --owner and --owner-token out of an argv that may not parse.
+func ownerFromArgv(args []string) (string, string) {
+	var owner, token string
+	for index := 0; index < len(args); index++ {
+		name, value, inline := strings.Cut(args[index], "=")
+		if name != "--owner" && name != "--owner-token" {
+			continue
+		}
+		if !inline {
+			if index+1 >= len(args) {
+				continue
+			}
+			index++
+			value = args[index]
+		}
+		if name == "--owner" {
+			owner = value
+		} else {
+			token = value
+		}
+	}
+	return owner, token
+}
+
+// reportUnproved names a directory this invocation will not remove, once, with the reason.
+func reportUnproved(owner, reason string) {
+	_, _ = fmt.Fprintf(os.Stderr, "%s--owner %s carries no handover marker from this "+
+		"invocation (%s); leaving it in place\n", publishPrefix, owner, reason)
+}
+
+// provedOwner returns the resolved scratch whose handover the marker proves, or the reason
+// it is not one.
+//
+// The resolved path is what the caller gets back and what is removed: a spelling that is a
+// symlink, or that carries a trailing separator, used to unlink the link and leave the
+// directory it named — a success nobody could see was a no-op. The marker itself must be a
+// regular single-link file of this invocation's uid with mode 0600: a hard link to
+// somebody else's token, or a token another user can read, is not this invocation's proof.
+func provedOwner(owner, token string) (string, string) {
 	if token == "" {
-		return false
+		return "", "no --owner-token was given"
+	}
+	if filepath.Clean(owner) != owner {
+		return "", "the spelling is not canonical"
 	}
 	info, err := os.Lstat(owner)
-	if err != nil || !info.IsDir() {
-		return false
+	if err != nil {
+		return "", "the directory does not exist"
+	}
+	if !info.IsDir() {
+		return "", "it is not a directory, or it is reached through a symlink"
 	}
 	marker := filepath.Join(owner, handoverMarker)
 	markerInfo, err := os.Lstat(marker)
 	if err != nil || !markerInfo.Mode().IsRegular() {
-		return false
+		return "", "the marker is missing or is not a regular file"
+	}
+	if markerInfo.Mode().Perm() != handoverMarkerMode {
+		return "", fmt.Sprintf("the marker's mode is %04o, not %04o", markerInfo.Mode().Perm(),
+			handoverMarkerMode)
+	}
+	if stat, ok := markerInfo.Sys().(*syscall.Stat_t); ok {
+		if uint64(stat.Nlink) != 1 {
+			return "", "the marker has more than one link"
+		}
+		if int(stat.Uid) != os.Getuid() {
+			return "", "the marker is owned by another user"
+		}
 	}
 	raw, err := os.ReadFile(marker)
 	if err != nil {
-		return false
+		return "", "the marker cannot be read"
 	}
-	return strings.TrimSpace(string(raw)) == token
+	if strings.TrimSpace(string(raw)) != token {
+		return "", "the marker holds another token"
+	}
+	resolved, err := filepath.EvalSymlinks(owner)
+	if err != nil {
+		return "", "the directory cannot be resolved"
+	}
+	return resolved, ""
 }
 
-// discardScratch removes a scratch whose handover was proved, naming a failure rather
-// than swallowing it: a leftover this process created is still this process's to report.
-func discardScratch(owner string) {
-	if owner == "" {
+// discardScratch removes a resolved scratch and checks that it is gone: a failure is
+// named, and so is a removal that reported success while the directory survived.
+func discardScratch(scratch string) {
+	if scratch == "" {
 		return
 	}
-	if err := os.RemoveAll(owner); err != nil {
+	if err := os.RemoveAll(scratch); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "%s--owner cleanup failed (%s); %s left behind\n",
-			publishPrefix, err, owner)
+			publishPrefix, err, scratch)
+		return
+	}
+	if _, err := os.Lstat(scratch); err == nil {
+		_, _ = fmt.Fprintf(os.Stderr, "%s--owner cleanup reported success, but %s still "+
+			"exists\n", publishPrefix, scratch)
 	}
 }
 

@@ -35,7 +35,7 @@ const (
 // publishFixtureSeamNames are the suite-only inputs this build honours.
 var publishFixtureSeamNames = []string{
 	"fixture-seams", fixtureSeamsVariable, fixtureCaptureVariable, "pause-at",
-	"fail-write", "fail-restore",
+	"fail-write", "fail-restore", "keep-owner",
 }
 
 // publishFixtureArguments is the suite-only grammar.

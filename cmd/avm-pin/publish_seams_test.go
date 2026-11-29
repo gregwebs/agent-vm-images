@@ -21,7 +21,7 @@ import (
 // rather than imported, because a shipped build cannot compile the tagged file: this
 // list is the contract the test holds.
 var publishSeamNames = []string{"fixture-seams", "AVM_PIN_FIXTURE_SEAMS",
-	"AVM_PIN_FIXTURE_CAPTURE", "pause-at", "fail-write", "fail-restore"}
+	"AVM_PIN_FIXTURE_CAPTURE", "pause-at", "fail-write", "fail-restore", "keep-owner"}
 
 func TestShippedPublishCarriesNoFixtureSeam(t *testing.T) {
 	shippedPath := buildAVMPin(t, "")
@@ -81,9 +81,11 @@ func TestTheShippedPublishIgnoresTheFixtureSeamVariable(t *testing.T) {
 	if err := os.Mkdir(owner, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	capture := filepath.Join(t.TempDir(), "capture")
 	output, status := runAVMPinEnv(t, shippedPath,
-		[]string{"AVM_PIN_FIXTURE_SEAMS=fail-write=0"}, "publish", "--root", root,
-		"--owner", owner, source, destination)
+		[]string{"AVM_PIN_FIXTURE_SEAMS=fail-write=0", "AVM_PIN_FIXTURE_CAPTURE=" + capture},
+		"publish", "--root", root, "--owner", owner, "--owner-token", tokenFor(t, owner),
+		source, destination)
 	if status != 0 {
 		t.Fatalf("the shipped binary refused a publication with the fixture variable set: "+
 			"status %d:\n%s", status, output)
@@ -95,4 +97,19 @@ func TestTheShippedPublishIgnoresTheFixtureSeamVariable(t *testing.T) {
 	if string(published) != "staged\n" {
 		t.Fatalf("the destination is %q, want the staged bytes", published)
 	}
+	// Neither seam may exist in the shipped build: the capture directory is not created,
+	// and no copy was recorded.
+	if _, err := os.Lstat(capture); err == nil {
+		t.Fatalf("the shipped binary created the fixture capture directory %s", capture)
+	}
+}
+
+// tokenFor writes a handover marker the way the shell helper does and returns its token.
+func tokenFor(t *testing.T, owner string) string {
+	t.Helper()
+	token := "fedcba9876543210fedcba9876543210"
+	if err := os.WriteFile(filepath.Join(owner, handoverMarker), []byte(token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return token
 }

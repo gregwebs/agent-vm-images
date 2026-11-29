@@ -473,10 +473,16 @@ capture_count() {
 }
 
 capture_floor() { # $1 which
-    local count
+    local count index
     count=$(capture_count)
     [ "$count" -eq 5 ] ||
         fail "$1: the publisher was handed $count destinations, want 5 (capture $CAPTURE)"
+    # A floor over file names is not a floor over content: five empty files would satisfy
+    # the count and make every comparison below vacuous.
+    for index in 0 1 2 3 4; do
+        [ -s "$CAPTURE/staged/$index" ] ||
+            fail "$1: the captured destination $index is empty"
+    done
 }
 
 # assert_staged_published WHICH PROJECT: every live file is byte-identical to the file
@@ -700,6 +706,27 @@ for spec in "pi:images/tools/pi/upgrade-pi.sh:@earendil-works/pi-coding-agent:1.
         fail "$which: a refused run left scratch behind"
     publication_row
 done
+
+# The removal of the caller's scratch is verified, not believed: the fixture seam makes the
+# transaction's own removal report success while leaving the directory, and the shipped
+# code must say so instead of a silent status 0.
+new_case pi-upgrade-removal-is-verified
+fixture_prepare "$CASE"
+registry_add_version @earendil-works/pi-coding-agent 1.4.1
+AVM_PIN_FIXTURE_SEAMS=keep-owner
+run_upgrade "$CASE/images/tools/pi/upgrade-pi.sh" 1.4.1
+assert_status_ok
+assert_contains "$RUN_OUTPUT" "==> pinned @earendil-works/pi-coding-agent@1.4.1"
+assert_contains "$RUN_OUTPUT" "owner scratch cleanup reported success, but "
+assert_contains "$RUN_OUTPUT" " still exists"
+# The line names a directory that really is still there, and the removal was not retried.
+leftover=$(retained_path "$RUN_OUTPUT" "owner scratch cleanup reported success, but")
+leftover=${leftover% still exists}
+leftover=${leftover% }
+[ -n "$leftover" ] && [ -d "$leftover" ] ||
+    fail "pi: the verification named no surviving directory: $RUN_OUTPUT"
+rm -rf "$leftover"
+publication_row
 
 [ "$PUBLICATION_ROWS" -ge "$PUBLICATION_ROWS_FLOOR" ] ||
     fail "the publication rows fell to $PUBLICATION_ROWS, below the reviewed floor of $PUBLICATION_ROWS_FLOOR"

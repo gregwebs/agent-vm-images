@@ -9,9 +9,13 @@
 # passes the same token as `--owner-token`. The publisher removes the directory only when
 # the marker holds that token, and reports (never removes) one that does not.
 #
-# The marker name is the mirror of `handoverMarker` in cmd/avm-pin/publish.go; the shell
-# suites exercise both sides of the exchange, so a drift stops the scratch being removed
-# and turns their rows red.
+# The marker name, mode and grammar are the mirror of `handoverMarker` in
+# cmd/avm-pin/publish.go; the shell suites exercise both sides of the exchange, so a drift
+# stops the scratch being removed and turns their rows red.
+#
+# The threat is a mistyped `--owner`, not a capability boundary: the marker is a bearer
+# value and the caller runs the process. It buys one thing — a directory nobody marked is
+# never removed, and is reported instead.
 #
 # Usage:  token=$(hand_over_scratch "$work") || fail 'cannot record the handover'
 HANDOVER_MARKER=.avm-pin-owner
@@ -23,6 +27,8 @@ hand_over_scratch() {
     # authorise this one, even if a scratch path were reused.
     token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n') || return 1
     [ -n "$token" ] || return 1
-    printf '%s\n' "$token" >"$scratch/$HANDOVER_MARKER" || return 1
+    # 0600, so a token another user can read cannot be presented later; the publisher
+    # refuses any other mode, more than one link, or another owner.
+    (umask 077 && printf '%s\n' "$token" >"$scratch/$HANDOVER_MARKER") || return 1
     printf '%s\n' "$token"
 }

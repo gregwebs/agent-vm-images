@@ -39,7 +39,8 @@ func handOver(t *testing.T) (string, string) {
 		t.Fatal(err)
 	}
 	token := "0123456789abcdef0123456789abcdef"
-	if err := os.WriteFile(filepath.Join(owner, handoverMarker), []byte(token+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(owner, handoverMarker), []byte(token+"\n"),
+		handoverMarkerMode); err != nil {
 		t.Fatal(err)
 	}
 	return owner, token
@@ -187,6 +188,14 @@ func TestPublishRemovesAProvedScratchAfterASuccess(t *testing.T) {
 
 // TestPublishRefusesADestinationOutsideTheRoot is the adapter's containment boundary:
 // usage 2, with the adapter's own message, and nothing written.
+//
+// The owner's boundary is its own row, driven directly at the transaction:
+// internal/publication's TestADestinationOutsideTheRepositoryIsRefused asserts status 1,
+// `outside the repository` and that nothing outside was written. Deleting this adapter's
+// checks does not reach an acceptance — this row then sees status 1 and the owner's
+// message, which is exactly what fails here. That is the declared divergence, and it is
+// what the two rows together hold: usage for an argv nobody should have typed, a refusal
+// for a destination nobody may write.
 func TestPublishRefusesADestinationOutsideTheRoot(t *testing.T) {
 	shipped := buildAVMPin(t, "")
 	root, sources := publishFixture(t, "one")
@@ -370,5 +379,178 @@ func TestPublishRefusesAnOwnerTokenWithoutAnOwner(t *testing.T) {
 		"--owner-token", "token", sources[0], filepath.Join(root, "published"))
 	if status != 2 || !strings.Contains(output, "--owner-token needs --owner") {
 		t.Fatalf("an owner token without an owner: status %d:\n%s", status, output)
+	}
+}
+
+// TestPublishRemovesTheResolvedScratchAndVerifiesIt: the removal is performed on the
+// resolved directory and then checked. A symlinked spelling used to unlink the link and
+// leave the scratch — status 0, no line — which is a cleanup believed done.
+func TestPublishRemovesTheResolvedScratchAndVerifiesIt(t *testing.T) {
+	shipped := buildAVMPin(t, "")
+	root, sources := publishFixture(t, "one")
+	for _, testCase := range []struct {
+		name     string
+		spelling func(owner, link string) string
+	}{
+		{"a symlinked owner", func(owner, link string) string { return link }},
+		{"a trailing separator", func(owner, link string) string { return link + string(os.PathSeparator) }},
+		{"a non-canonical spelling", func(owner, link string) string { return link + "/." }},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			owner, token := handOver(t)
+			inside := filepath.Join(owner, "staged-leftover")
+			if err := os.WriteFile(inside, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(owner, link); err != nil {
+				t.Fatal(err)
+			}
+			output, status := runAVMPin(t, shipped, "publish", "--root", root, "--owner",
+				testCase.spelling(owner, link), "--owner-token", token,
+				sources[0], filepath.Join(root, "published"))
+			if status != 0 {
+				t.Fatalf("%s: status %d:\n%s", testCase.name, status, output)
+			}
+			// Nothing was removed — and both the directory and the link are still there,
+			// so "removed the link and called it done" cannot pass.
+			if _, err := os.Lstat(inside); err != nil {
+				t.Fatalf("%s: the scratch was removed through a spelling it cannot prove: %v\n%s",
+					testCase.name, err, output)
+			}
+			if _, err := os.Lstat(link); err != nil {
+				t.Fatalf("%s: the link was unlinked while the scratch survived: %v\n%s",
+					testCase.name, err, output)
+			}
+			if !strings.Contains(output, "carries no handover marker from this invocation") {
+				t.Fatalf("%s: the decision was not reported:\n%s", testCase.name, output)
+			}
+		})
+	}
+}
+
+// TestPublishRefusesAForgedMarker: the marker is this invocation's proof of a handover, so
+// a token another user can read, a marker with a second link, or one owned elsewhere is not
+// accepted. The threat is a typo, not a capability boundary (this verb and its caller are
+// one user); what the checks buy is that a copy of somebody else's marker does not authorise
+// a deletion.
+func TestPublishRefusesAForgedMarker(t *testing.T) {
+	shipped := buildAVMPin(t, "")
+	root, sources := publishFixture(t, "one")
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, owner, token string)
+	}{
+		{"a world-readable token", func(t *testing.T, owner, token string) {
+			if err := os.Chmod(filepath.Join(owner, handoverMarker), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a marker with a second link", func(t *testing.T, owner, token string) {
+			if err := os.Link(filepath.Join(owner, handoverMarker),
+				filepath.Join(t.TempDir(), "second")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a marker that is a symlink", func(t *testing.T, owner, token string) {
+			elsewhere := filepath.Join(t.TempDir(), "marker")
+			if err := os.WriteFile(elsewhere, []byte(token+"\n"), handoverMarkerMode); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(owner, handoverMarker)
+			if err := os.Remove(marker); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(elsewhere, marker); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			owner, token := handOver(t)
+			precious := filepath.Join(owner, "precious")
+			if err := os.WriteFile(precious, []byte("keep me\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			testCase.setup(t, owner, token)
+			output, status := runAVMPin(t, shipped, "publish", "--root", root, "--owner",
+				owner, "--owner-token", token, sources[0], filepath.Join(root, "published"))
+			if status != 0 {
+				t.Fatalf("%s: status %d:\n%s", testCase.name, status, output)
+			}
+			if _, err := os.Stat(precious); err != nil {
+				t.Fatalf("%s: a forged marker authorised the removal: %v\n%s",
+					testCase.name, err, output)
+			}
+			if !strings.Contains(output, "carries no handover marker from this invocation") {
+				t.Fatalf("%s: the decision was not reported:\n%s", testCase.name, output)
+			}
+		})
+	}
+}
+
+// TestPublishDisposesOfTheScratchOnAParserRefusal: the parser answers before the flags are
+// accepted, but the caller already exec'd, so the same disposal applies to usage and help.
+func TestPublishDisposesOfTheScratchOnAParserRefusal(t *testing.T) {
+	shipped := buildAVMPin(t, "")
+	root, sources := publishFixture(t, "one")
+	for _, testCase := range []struct {
+		name   string
+		args   func(owner, token string, source, destination string) []string
+		status int
+		line   string
+	}{
+		{"an unknown option", func(owner, token, source, destination string) []string {
+			return []string{"publish", "--bad", "--owner", owner, "--owner-token", token,
+				source, destination}
+		}, 2, "unknown argument --bad"},
+		{"help", func(owner, token, source, destination string) []string {
+			return []string{"publish", "--help", "--owner", owner, "--owner-token", token}
+		}, 0, "Usage: avm-pin publish"},
+		{"no subcommand", func(owner, token, source, destination string) []string {
+			return []string{"--owner", owner, "--owner-token", token}
+		}, 2, "Maintainer pin writers"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			owner, token := handOver(t)
+			output, status := runAVMPin(t, shipped,
+				testCase.args(owner, token, sources[0], filepath.Join(root, "published"))...)
+			if status != testCase.status {
+				t.Fatalf("%s: status %d, want %d:\n%s", testCase.name, status,
+					testCase.status, output)
+			}
+			if !strings.Contains(output, testCase.line) {
+				t.Fatalf("%s: the answer is not the one expected:\n%s", testCase.name, output)
+			}
+			if _, err := os.Lstat(owner); err == nil {
+				t.Fatalf("%s: the refused argv left its scratch behind:\n%s", testCase.name, output)
+			}
+		})
+	}
+}
+
+// TestPublishReportsAnUnprovableOwnerOnAParserRefusal is the other direction: a scratch the
+// argv names but does not prove is reported, not removed, and the answer is still the
+// parser's.
+func TestPublishReportsAnUnprovableOwnerOnAParserRefusal(t *testing.T) {
+	shipped := buildAVMPin(t, "")
+	owner := filepath.Join(t.TempDir(), "caller")
+	if err := os.Mkdir(owner, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	precious := filepath.Join(owner, "precious")
+	if err := os.WriteFile(precious, []byte("keep me\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output, status := runAVMPin(t, shipped, "publish", "--bad", "--owner", owner)
+	if status != 2 {
+		t.Fatalf("an unknown option: status %d:\n%s", status, output)
+	}
+	if _, err := os.Stat(precious); err != nil {
+		t.Fatalf("an unproved owner was removed on a parser refusal: %v\n%s", err, output)
+	}
+	if !strings.Contains(output, "carries no handover marker from this invocation") {
+		t.Fatalf("the unproved owner was not reported:\n%s", output)
 	}
 }

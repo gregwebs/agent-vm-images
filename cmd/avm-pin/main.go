@@ -98,6 +98,10 @@ func run(args []string) int {
 		return diagnose(err.Error())
 	}
 	if err := parser.Parse(args); err != nil {
+		// The caller exec'd, so its EXIT trap is gone: a refusal that happens before the
+		// flags are accepted must still dispose of the scratch the raw argv named, or
+		// report that it will not.
+		disposeHandover(args)
 		if errors.Is(err, arg.ErrHelp) {
 			parser.WriteHelp(os.Stdout)
 			return 0
@@ -109,6 +113,8 @@ func run(args []string) int {
 	if parsed.Artifact == nil && parsed.Agy == nil && parsed.Claude == nil &&
 		parsed.Codex == nil && parsed.Rust == nil && parsed.Gopls == nil &&
 		parsed.Publish == nil {
+		// No subcommand: the same disposal, because the same handover may be in the argv.
+		disposeHandover(args)
 		parser.WriteHelp(os.Stderr)
 		return 2
 	}

@@ -78,7 +78,11 @@ kill -TERM "$runner"
 signal_status=0
 wait "$runner" || signal_status=$?
 [ "$signal_status" -ne 0 ]
-! kill -0 "$(cat "$READY")" 2>/dev/null
+# A bare `! kill -0` would be exempt from `errexit`, so a survivor would pass. Say it.
+if kill -0 "$(cat "$READY")" 2>/dev/null; then
+    echo 'the managed command survived the TERM the runner forwarded' >&2
+    exit 1
+fi
 [ "$(cat "$work/receipt")" = stale ]
 # Keep timeout tests hermetic while asserting both production bound arguments.
 mkdir "$work/bin"

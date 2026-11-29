@@ -445,9 +445,14 @@ outcome removes it; anything else retains and prints it).
 
 `--owner` is a recursive delete driven by an argument, so the publisher removes a
 caller's scratch only when the handover is proved: the script writes a fresh random token
-into the directory (`script/build/publication-handover.sh`) and passes the same token as
-`--owner-token`, and a directory whose marker does not hold it is reported once and left
-alone, on success and on failure. The proof is content, never the shape of the path.
+into the directory (`script/build/publication-handover.sh`, mode 0600) and passes the same
+token as `--owner-token`, and a directory whose marker does not hold it is reported once and
+left alone, on success and on failure. **The threat is the typo, not a capability
+boundary**: the marker is a bearer value and the caller runs the process, so a caller who
+writes the marker itself is asking for the deletion. What the marker buys is that a mistyped
+`--owner` keeps its contents and is named. The proof is content, never the shape of the
+path, and the removal is then verified rather than believed (a symlinked spelling used to
+unlink the link, leave the directory and report success).
 Because the `exec` takes the caller's EXIT trap with it, every pre-publication refusal the
 adapter returns also disposes of a proved scratch; a leak would be a directory nothing
 names.
