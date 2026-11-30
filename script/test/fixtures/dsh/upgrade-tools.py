@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import time
@@ -48,8 +49,64 @@ def honour_overrides(graph, overrides):
                     edges[family] = pinned
 
 
+def nested_manager():
+    """True when this manager was started by the composed helper, not by the writer.
+
+    `recipe-contract dsh-prepare-lock` runs its manager in a group of its own, so a
+    signal has to reach it through that helper's escalation rather than the writer's
+    direct-child group.
+    """
+    try:
+        comm = subprocess.check_output(
+            ['ps', '-p', str(os.getppid()), '-o', 'comm='], text=True).strip()
+    except Exception:
+        return False
+    return 'recipe-contract' in comm
+
+
 def manager(args):
     log('pnpm', {'args': args, 'cwd': os.getcwd(), 'env': {key: value for key, value in os.environ.items() if key.startswith(('PNPM_CONFIG_', 'XDG_')) or key in ('HOME', 'TMPDIR')}})
+    mode = os.environ.get('DSH_TEST_MODE')
+    if mode == 'pause-manager':
+        # A pre-publication signal is delivered while this child runs (#263): the row
+        # waits for this marker, then TERMs the upgrade. The marker is written before
+        # the sleep so the suite never races the manager's start.
+        Path(os.environ['DSH_TEST_READY']).write_text(json.dumps({'pid': os.getpid()}))
+        time.sleep(120)
+        return 0
+    if os.environ.get('AVM_FAKE_CASE') == 'manager-orphan' and '--version' in args:
+        # A manager that exits normally leaving a descendant in its group. The writer
+        # keeps the group (its leader is reaped but the group is not empty), so a
+        # transaction-owned signal must still end it.
+        descendant = subprocess.Popen(['sleep', '300'], stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with open(os.environ['DSH_TEST_DESCENDANT'], 'a') as handle:
+            handle.write(str(descendant.pid) + '\n')
+        print('11.11.0')
+        return 0
+    if os.environ.get('AVM_FAKE_CASE') == 'nested-ignore-hard' and '--version' in args and nested_manager():
+        # The nested manager ignores TERM and blocks: the composed helper must finish
+        # its own TERM-to-KILL escalation before the outer lifecycle gives up.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        Path(os.environ['DSH_TEST_NESTED_READY']).write_text(str(os.getpid()))
+        time.sleep(120)
+        return 0
+    if mode == 'manager-term-error':
+        # A manager that fails immediately when its group is signalled: the writer's
+        # child returns an auth error while the owner is deciding, and that error must
+        # not become the run's status.
+        def fail(*_):
+            # The marker is the row's witness that this handler ran before the group
+            # was killed; the delay is the handler's own work, not the suite's timer.
+            time.sleep(0.1)
+            with open(os.environ['DSH_TEST_TERM_MARKER'], 'w') as handle:
+                handle.write(str(os.getpid()) + '\n')
+            print('auth failure', file=sys.stderr)
+            os._exit(1)
+        signal.signal(signal.SIGTERM, fail)
+        Path(os.environ['DSH_TEST_READY']).write_text(json.dumps({'pid': os.getpid()}))
+        time.sleep(120)
+        return 0
     if '--version' in args:
         print('12.0.0' if os.environ.get('DSH_TEST_MODE') == 'manager12' else '11.11.0')
         return 0
@@ -81,7 +138,7 @@ def manager(args):
         honour_overrides(graph, workspace.get('overrides') or {})
     mode = os.environ.get('DSH_TEST_MODE')
     family = '@deepseek-ai/cordis-plugin-timer'
-    if mode in ['changed-map', 'final-drift'] and tentative:
+    if mode in ['changed-map', 'final-drift', 'node-modules'] and tentative:
         # The tentative resolution selects the newer timer; the reviewed map decides
         # it, and the staged resolution below is the one that honours that map.
         for field in ['packages', 'snapshots']:
@@ -143,6 +200,9 @@ def manager(args):
         if mode == 'orphan':
             graph['packages']['orphan@1.0.0'] = {'resolution': {'integrity': 'sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=='}}
     Path('pnpm-lock.yaml').write_text(json.dumps(graph, indent=2) + '\n')
+    if mode == 'node-modules':
+        # A resolution that installs a tree must be refused before the gate sees it.
+        Path('node_modules').mkdir()
     return 0
 
 
@@ -186,6 +246,20 @@ def main():
         print(args[-1] + ': go1.27.3')
         return 0
     if name == 'git':
+        log('git', args)
+        if 'ls-files' in args:
+            # The suite's only tracked path is the dsh project prefix. A relative
+            # spelling resolved from another directory is outside it, which is exactly
+            # the difference the rule under test has to see.
+            root = args[args.index('-C') + 1] if '-C' in args else os.getcwd()
+            tracked = os.path.join(root, 'images', 'tools', 'dsh')
+            # git resolves a relative pathspec against -C, not against the caller's
+            # working directory. That difference is the rule under test.
+            path = args[-1]
+            if not os.path.isabs(path):
+                path = os.path.join(root, path)
+            path = os.path.abspath(path)
+            return 0 if path == tracked or path.startswith(tracked + os.sep) else 1
         if 'status' in args: return 0
         if 'rev-parse' in args:
             print('f' * 40)
@@ -200,8 +274,10 @@ def main():
         log('docker', {'args': args, 'config': os.environ.get('DOCKER_CONFIG')})
         return module.fake_docker(args)
     if name == 'python3':
-        if args and args[0].endswith('/standard-node-layout.py'):
-            log('layout', args)
+        # Every python3 child is an event: the ordering row counts them, so a refusal
+        # that moved below the guard would be visible even when the child is only a
+        # contract query.
+        log('python3', args)
         return module.fake_python(args)
     raise ValueError('unexpected fake tool ' + name)
 

@@ -7,7 +7,10 @@
 // # The signal windows
 //
 // One process owns every window, from the first backup to the exit, so a signal can
-// never be answered by a second owner that read the transaction halfway. What a
+// never be answered by a second owner that read the transaction halfway. A writer that
+// stages through children installs a Guard first (guard.go): it owns the process's one
+// notification before the publication exists and hands this transaction the same state
+// word and channel, so the windows below are unchanged by the handover. What a
 // caller may rely on after each window:
 //
 //	P1  mid-copy                      every destination publication wrote is
@@ -184,11 +187,26 @@ func Publish(request Request) int { return request.publish(nil) }
 // the installer is unexported, so a shipped build has no caller for it, and the
 // transaction it may reach is the one seam that already ships unreachable.
 func (request Request) publish(install func(*Transaction)) int {
+	return request.publishWithGuard(nil, install)
+}
+
+// publishWithGuard is the same publication adopting a pre-publication Guard: the
+// transaction takes the guard's channel, state word and handler slot instead of
+// installing a second signal notification.
+func (request Request) publishWithGuard(guard *Guard, install func(*Transaction)) int {
 	pattern := request.TempPrefix
 	if pattern == "" {
 		pattern = "pin-publish."
 	}
-	work, err := os.MkdirTemp(request.TempRoot, pattern)
+	var work string
+	var err error
+	if guard != nil {
+		// Creation and registration are one operation: a guard-owned signal cannot
+		// remove the owner and leave a work directory it never learned about.
+		work, err = guard.NewScratch(request.TempRoot, pattern)
+	} else {
+		work, err = os.MkdirTemp(request.TempRoot, pattern)
+	}
 	if err != nil {
 		diagnoseRequest(request, "cannot create a work directory (%s); sources unchanged", err)
 		discardOwner(request)
@@ -198,6 +216,12 @@ func (request Request) publish(install func(*Transaction)) int {
 		work = absolute
 	}
 	transaction := request.transaction(work)
+	if guard != nil {
+		// Adoption is the last step, not the first: the transaction's callbacks and
+		// scratch exist only after preparation, so the guard's slot is filled by
+		// Run's own watch.
+		transaction.adopt(guard)
+	}
 	if install != nil {
 		install(transaction)
 	}
@@ -222,6 +246,28 @@ func (request Request) transaction(work string) *Transaction {
 		transaction.Staged = append(transaction.Staged, entry.Raw)
 	}
 	return transaction
+}
+
+// adopt takes a pre-publication guard's signal state and the callbacks a signal needs
+// before preparation has run. The transaction's own allocation in prepare is skipped,
+// so both owners adjudicate one word and read one channel; the defaults make
+// `onSignal` safe in the interval before `prepare`, which is a unit test's subject
+// rather than a production window now that the slot is filled after preparation.
+func (t *Transaction) adopt(guard *Guard) {
+	t.guard = guard
+	t.state = guard.state
+	t.number = guard.number
+	t.interrupted = guard.interrupted
+	t.exited = guard.exited
+	if t.removeAll == nil {
+		t.removeAll = os.RemoveAll
+	}
+	if t.exit == nil {
+		t.exit = os.Exit
+	}
+	if t.copyFile == nil {
+		t.copyFile = copyFile
+	}
 }
 
 func diagnoseRequest(request Request, format string, args ...any) {

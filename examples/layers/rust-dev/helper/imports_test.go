@@ -116,7 +116,14 @@ var reviewedImporters = map[string][]string{
 	mainModulePath + "/internal/artifactwriter/exec.go":     {"os/exec"},
 	mainModulePath + "/internal/claudepin/gpg.go":           {"os/exec"},
 	mainModulePath + "/internal/codewriter/cosign.go":       {"os/exec"},
-	mainModulePath + "/internal/fetch/fetch.go":             {"net/http", "net/url"},
+	// `avm-pin dsh-upgrade` starts the upgrade's children (#263): the composed
+	// recipe-contract verbs, the manager under run-pnpm.sh, the focused harness, npm,
+	// git and the two shell helpers that keep one owner until their last caller ports.
+	// Every argv is absolute and the manager comes from the authorized project module,
+	// never from PATH; the register is a static surface, and what a child does once it
+	// runs stays the guards' and the suites' subject.
+	mainModulePath + "/internal/dshwriter/child.go": {"os/exec"},
+	mainModulePath + "/internal/fetch/fetch.go":     {"net/http", "net/url"},
 }
 
 // TestImportsAreReviewed holds the writer's and both helpers' whole compile

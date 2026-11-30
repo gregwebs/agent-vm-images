@@ -85,7 +85,10 @@ type Transaction struct {
 	// state is the one word that decides who owns the outcome: the publication's
 	// commit or a signal handler's accept. Each side CompareAndSwaps it, so exactly
 	// one wins and neither reads it and writes it back later (see outcomeState).
-	state atomic.Int32
+	// It is a pointer because a Guard may have created it before the transaction
+	// existed: the pre-publication owner and the publication must adjudicate one
+	// word, not two (guard.go).
+	state *atomic.Int32
 	// handling records that the signal handler itself owns the outcome, so the check
 	// that hands an accepted signal the decision does not hand it to itself.
 	handling bool
@@ -96,8 +99,18 @@ type Transaction struct {
 	// which one. Recording happens before the handler takes the lock: that is how a
 	// publication already inside the critical section learns a signal is pending.
 	interrupted chan struct{}
-	number      atomic.Int32
+	number      *atomic.Int32
 	exited      chan struct{}
+	// guard is the pre-publication lifecycle when the writer started one. It owns
+	// the process's only signal notification; the transaction adopts its channel and
+	// state rather than installing a second one.
+	guard *Guard
+	// stopGuard releases the adopted guard after the commit. It is set only when the
+	// adoption won the ownership word.
+	stopGuard func()
+	// preempted records that a signal won the ownership word at adoption: the
+	// transaction must not stage, and waits for that owner's decision instead.
+	preempted bool
 }
 
 // outcomeState is what the publication's commit and a signal handler's accept
@@ -184,11 +197,19 @@ func (t *Transaction) prepare(owner string) error {
 	if t.exit == nil {
 		t.exit = os.Exit
 	}
-	if t.interrupted == nil {
-		t.interrupted = make(chan struct{})
-	}
-	if t.exited == nil {
-		t.exited = make(chan struct{})
+	if t.guard == nil {
+		if t.state == nil {
+			t.state = new(atomic.Int32)
+		}
+		if t.number == nil {
+			t.number = new(atomic.Int32)
+		}
+		if t.interrupted == nil {
+			t.interrupted = make(chan struct{})
+		}
+		if t.exited == nil {
+			t.exited = make(chan struct{})
+		}
 	}
 	for _, directory := range []string{t.backupDir(), t.stagedDir()} {
 		if err := os.MkdirAll(directory, 0o700); err != nil {
@@ -430,6 +451,12 @@ func (t *Transaction) Run(owner string) int {
 		return 1
 	}
 	stop := t.watchSignals()
+	if t.preempted {
+		// A signal owns the outcome and won the handover before this transaction could.
+		// Nothing has been staged or written; wait for that decision rather than
+		// choosing a status of our own.
+		return t.guard.Await()
+	}
 	// The watch is installed until the process ends, not until the publication has
 	// taken the outcome: a signal between the decision and the exit must reach the
 	// handler, which is why stopping it is the last thing that could run.
@@ -587,8 +614,15 @@ func (t *Transaction) end(status int, f fate) int {
 	// blocked behind it: the outcome is committed, and the handler's answer is the
 	// decided status rather than a retention claim it could not honour.
 	t.mu.Unlock()
+	// Notifications stay live through every side effect that has to be cleaned up: a
+	// signal during removal is answered by the losing handler (it kills the groups and
+	// changes no status), and the removal it did not stop completes. Only then does the
+	// exit end delivery, join the watch and drain a buffered signal.
 	if f == discard {
 		t.removeScratch()
+	}
+	if t.guard != nil && !t.handling {
+		t.guard.FinishBeforeExit()
 	}
 	// `exited` is closed only after the removal: the path waiting on it returns the
 	// decided status, and a process that reported "discarded" must have discarded.
@@ -614,12 +648,20 @@ func (t *Transaction) removeScratch() {
 
 // removeAndVerify removes one directory and reports a failure or a surviving directory.
 func (t *Transaction) removeAndVerify(path, label string) {
-	if err := t.removeAll(path); err != nil {
-		t.diagnose("%s cleanup failed (%s); %s left behind", label, err, path)
+	removeVerified(t.removeAll, path, label, t.Prefix, t.Stderr)
+}
+
+// removeVerified is the one removal check: a failed removal is named, and so is a
+// removal that reported success while the directory survived. The pre-publication
+// guard and the transaction both dispose of directories, and a cleanup believed done
+// is worse than one reported missing.
+func removeVerified(removeAll func(string) error, path, label, prefix string, stderr *os.File) {
+	if err := removeAll(path); err != nil {
+		diagnoseFile(stderr, prefix, "%s cleanup failed (%s); %s left behind", label, err, path)
 		return
 	}
 	if _, err := os.Lstat(path); err == nil {
-		t.diagnose("%s cleanup reported success, but %s still exists", label, path)
+		diagnoseFile(stderr, prefix, "%s cleanup reported success, but %s still exists", label, path)
 	}
 }
 
@@ -682,6 +724,15 @@ func togetherWith(owner string, retentions []Retention) string {
 // a goroutine rather than in a signal handler so the contract lines it prints are
 // ordinary writes.
 func (t *Transaction) watchSignals() func() {
+	if t.guard != nil {
+		release, adopted := t.guard.adopt(t)
+		if !adopted {
+			t.preempted = true
+			return func() {}
+		}
+		t.stopGuard = release
+		return release
+	}
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	done := make(chan struct{})
@@ -700,28 +751,46 @@ func (t *Transaction) watchSignals() func() {
 
 // onSignal records the signal and then takes the outcome, unless the
 // publication is inside the critical section and takes it first (in which case that
-// path hands the outcome back and waits for this one to end the process).
+// path hands the outcome back and waits for this one to end the process). A writer
+// with a guard never reaches this method: the guard splits it into recordSignal and
+// decideRecorded around its own child termination.
 func (t *Transaction) onSignal(received os.Signal) {
 	number, ok := received.(syscall.Signal)
 	if !ok {
 		number = syscall.SIGINT
 	}
-	t.number.CompareAndSwap(0, int32(number))
-	// The accept is this comparison, not the channel close below: exactly one of this
-	// handler and the publication's commit wins, and the loser does what the winner
-	// decided rather than overwriting it.
-	if !t.state.CompareAndSwap(int32(stateRunning), int32(stateSignalAccepted)) {
-		// The publication committed first. The outcome is decided, the report is
-		// written and the directories are being removed, so this signal is answered
-		// with that status: the accept did not happen before the commit.
-		return
+	if t.recordSignal(int(number)) {
+		t.decideRecorded(int(number))
 	}
-	// Only now, with the outcome in hand, stop the copy phases: closing this first
-	// would be a signal accepted before anyone had decided who owns it.
-	close(t.interrupted)
+}
+
+// recordSignal takes the outcome word without deciding anything: it is the accept that
+// makes the publication's commit lose and the interrupted channel readable. The guard
+// calls it before it ends the children, so work stops before the grace runs and no
+// commit can exit while a KILL is pending.
+func (t *Transaction) recordSignal(number int) bool {
+	if t.number != nil {
+		t.number.CompareAndSwap(0, int32(number))
+	}
+	if t.state == nil {
+		return false
+	}
+	// The accept is this comparison: exactly one of a handler and the publication's
+	// commit wins, and the loser does what the winner decided.
+	if !t.state.CompareAndSwap(int32(stateRunning), int32(stateSignalAccepted)) {
+		return false
+	}
+	if t.interrupted != nil {
+		close(t.interrupted)
+	}
+	return true
+}
+
+// decideRecorded decides and ends a signal that recordSignal accepted.
+func (t *Transaction) decideRecorded(number int) {
 	t.mu.Lock()
 	t.handling = true
-	status, f := t.signalOutcome(int(t.number.Load()))
+	status, f := t.signalOutcome(number)
 	t.end(status, f)
 }
 
@@ -787,10 +856,15 @@ func copyFile(source, destination string, mode os.FileMode) error {
 }
 
 func (t *Transaction) diagnose(format string, args ...any) {
-	if t.Stderr == nil {
+	diagnoseFile(t.Stderr, t.Prefix, format, args...)
+}
+
+// diagnoseFile writes one contract line, when there is a file to write it to.
+func diagnoseFile(stderr *os.File, prefix, format string, args ...any) {
+	if stderr == nil {
 		return
 	}
-	_, _ = fmt.Fprintf(t.Stderr, t.Prefix+format+"\n", args...)
+	_, _ = fmt.Fprintf(stderr, prefix+format+"\n", args...)
 }
 
 // relativeTo is the repository-relative name of one destination, refused when it is

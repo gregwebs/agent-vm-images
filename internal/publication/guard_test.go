@@ -1,0 +1,607 @@
+package publication
+
+// The pre-publication lifecycle (#263): one ownership word, one signal owner before the
+// transaction exists. These cases drive the decision directly (newGuard installs no
+// process handler) so the window is named rather than raced.
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// waitFor polls until the predicate holds, then fails the test after a bounded wait.
+func waitFor(t *testing.T, what string, predicate func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if predicate() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("%s did not happen", what)
+}
+
+// TestGuardSignalEndsTheChildGroupAndRemovesTheScratch: a signal while a child runs
+// kills the child's process group, removes the invocation scratch and reports 128+N.
+func TestGuardSignalEndsTheChildGroupAndRemovesTheScratch(t *testing.T) {
+	scratch := t.TempDir()
+	guard := newGuard(GuardOptions{Scratch: scratch})
+	statuses := make(chan int, 1)
+	guard.exit = func(status int) { statuses <- status }
+	child := exec.Command("sleep", "30")
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	group := child.Process.Pid
+	guard.Track(group)
+	guard.handle(syscall.SIGTERM)
+	select {
+	case status := <-statuses:
+		if status != 128+int(syscall.SIGTERM) {
+			t.Fatalf("the signal reported status %d, want %d", status, 128+int(syscall.SIGTERM))
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the guard did not end the process")
+	}
+	if _, err := os.Lstat(scratch); err == nil {
+		t.Fatalf("the scratch %s survived the signal", scratch)
+	}
+	// Reap before asking whether the group is gone: an unreaped child is a zombie, and
+	// `kill -0` on a zombie's group still succeeds.
+	_ = child.Wait()
+	if state, ok := child.ProcessState.Sys().(syscall.WaitStatus); !ok || !state.Signaled() {
+		t.Fatalf("the child was not ended by a signal: %v", child.ProcessState)
+	}
+	if err := syscall.Kill(-group, 0); err == nil {
+		t.Fatalf("the child's process group %d survived the signal", group)
+	}
+}
+
+// TestGuardEndsADescendantInTheChildGroup: a leader that was reaped must not take its
+// group's descendants with it out of the guard's set. The group is signalled as a
+// group, and the descendant is the subject — never the runner's own group.
+func TestGuardEndsADescendantInTheChildGroup(t *testing.T) {
+	pidfile := filepath.Join(t.TempDir(), "descendant")
+	guard := newGuard(GuardOptions{})
+	statuses := make(chan int, 1)
+	guard.exit = func(status int) { statuses <- status }
+	child := exec.Command("sh", "-c", `sleep 30 & echo $! > "$1"; wait`, "_", pidfile)
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	group := child.Process.Pid
+	guard.Track(group)
+	waitFor(t, "the descendant pid file", func() bool { return fileExists(pidfile) })
+	guard.handle(syscall.SIGTERM)
+	if status := <-statuses; status != 128+int(syscall.SIGTERM) {
+		t.Fatalf("the signal reported status %d", status)
+	}
+	_ = child.Wait()
+	raw, err := os.ReadFile(pidfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	descendant := atoi(string(raw))
+	waitFor(t, "the descendant to be gone", func() bool {
+		return syscall.Kill(descendant, 0) != nil
+	})
+	if err := syscall.Kill(-group, 0); err == nil {
+		t.Fatalf("the child's process group %d survived the signal", group)
+	}
+}
+
+// TestGuardHandsTheTransactionTheOwnershipWord: the publication adopts the guard's
+// channel, state and exit, and the guard's handler slot points at the transaction.
+func TestGuardHandsTheTransactionTheOwnershipWord(t *testing.T) {
+	guard := newGuard(GuardOptions{})
+	transaction := &Transaction{}
+	transaction.adopt(guard)
+	release, adopted := guard.adopt(transaction)
+	if !adopted {
+		t.Fatal("the adoption lost to nothing")
+	}
+	if transaction.state != guard.state || transaction.number != guard.number ||
+		transaction.interrupted != guard.interrupted || transaction.exited != guard.exited {
+		t.Fatal("the transaction did not adopt the guard's signal state")
+	}
+	if release == nil {
+		t.Fatal("the adoption returned no release")
+	}
+	guard.mu.Lock()
+	owner := guard.owner
+	guard.mu.Unlock()
+	if owner == nil {
+		t.Fatal("the guard kept the pre-publication outcome after the handover")
+	}
+}
+
+// TestGuardForwardsASignalTheTransactionOwns: a signal that loses the ownership word to
+// an adoption is forwarded into the transaction, which decides. The guard removes
+// nothing and never exits.
+func TestGuardForwardsASignalTheTransactionOwns(t *testing.T) {
+	scratch := t.TempDir()
+	guard := newGuard(GuardOptions{Scratch: scratch})
+	guardExited := false
+	guard.exit = func(int) { guardExited = true }
+	transaction := &Transaction{Work: t.TempDir(), removeAll: os.RemoveAll, exit: func(int) {}}
+	transaction.adopt(guard)
+	if _, adopted := guard.adopt(transaction); !adopted {
+		t.Fatal("the adoption lost to nothing")
+	}
+	guard.handle(syscall.SIGTERM)
+	if guardExited {
+		t.Fatal("the guard decided an outcome the transaction owns")
+	}
+	if _, err := os.Lstat(scratch); err != nil {
+		t.Fatalf("the guard removed the scratch: %v", err)
+	}
+	if _, err := os.Lstat(transaction.Work); err == nil {
+		t.Fatal("the transaction did not decide the forwarded signal")
+	}
+	select {
+	case <-transaction.exited:
+	default:
+		t.Fatal("the transaction did not end after the forwarded signal")
+	}
+}
+
+// TestTransactionSurvivesASignalBeforePreparation: forwarding must not reach a
+// transaction whose callbacks preparation has not set. The field handover installs
+// them, so the decision runs rather than panicking on a nil pointer.
+func TestTransactionSurvivesASignalBeforePreparation(t *testing.T) {
+	guard := newGuard(GuardOptions{Scratch: t.TempDir()})
+	transaction := &Transaction{Work: t.TempDir()}
+	transaction.adopt(guard)
+	if transaction.removeAll == nil || transaction.exit == nil || transaction.copyFile == nil {
+		t.Fatal("adoption left a callback nil before preparation")
+	}
+	status := -1
+	transaction.exit = func(decided int) { status = decided }
+	transaction.onSignal(syscall.SIGTERM)
+	if status != 128+int(syscall.SIGTERM) {
+		t.Fatalf("the pre-preparation signal decided %d", status)
+	}
+	if _, err := os.Lstat(transaction.Work); err == nil {
+		t.Fatal("the decided transaction kept its work directory")
+	}
+}
+
+// TestGuardAdoptedPreparationFailureIsReported: a preparation failure while a guard is
+// live reports status 1 and leaves the guard able to end the process, without a panic
+// from an uninitialised transaction.
+func TestGuardAdoptedPreparationFailureIsReported(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	guard := newGuard(GuardOptions{Scratch: t.TempDir()})
+	statuses := make(chan int, 1)
+	guard.exit = func(status int) { statuses <- status }
+	transaction := &Transaction{Work: filepath.Join(file, "work"), exit: func(int) {}}
+	transaction.adopt(guard)
+	if status := transaction.Run(""); status != 1 {
+		t.Fatalf("a failed preparation returned %d", status)
+	}
+	guard.handle(syscall.SIGTERM)
+	if status := <-statuses; status != 128+int(syscall.SIGTERM) {
+		t.Fatalf("the live guard ended with %d", status)
+	}
+}
+
+// TestGuardForwardsAfterEndingRetainedGroups: a child that exited leaving a descendant
+// keeps its group; a transaction-owned signal must end that group before the handover.
+func TestGuardForwardsAfterEndingRetainedGroups(t *testing.T) {
+	pidfile := filepath.Join(t.TempDir(), "descendant")
+	child := exec.Command("sh", "-c", `sleep 60 & echo $! > "$1"`, "_", pidfile)
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	group := child.Process.Pid
+	if err := child.Wait(); err != nil {
+		t.Fatalf("the leader did not exit: %v", err)
+	}
+	waitFor(t, "the descendant pid file", func() bool { return fileExists(pidfile) })
+	raw, err := os.ReadFile(pidfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	descendant := atoi(string(raw))
+	guard := newGuard(GuardOptions{})
+	guard.Track(group)
+	guard.exit = func(int) { t.Error("the guard decided a transaction-owned signal") }
+	transaction := &Transaction{Work: t.TempDir(), removeAll: os.RemoveAll, exit: func(int) {}}
+	transaction.adopt(guard)
+	if _, adopted := guard.adopt(transaction); !adopted {
+		t.Fatal("the adoption lost to nothing")
+	}
+	guard.handle(syscall.SIGTERM)
+	waitFor(t, "the descendant to be gone after the forwarded signal", func() bool {
+		return syscall.Kill(descendant, 0) != nil
+	})
+}
+
+// TestGuardAdoptionLosesToAnAcceptedSignal: once the guard owns the word, an adoption
+// cannot write; it waits for the guard's decision instead.
+func TestGuardAdoptionLosesToAnAcceptedSignal(t *testing.T) {
+	guard := newGuard(GuardOptions{Scratch: t.TempDir()})
+	guard.phase.Store(phaseSignalAccepted)
+	transaction := &Transaction{}
+	transaction.adopt(guard)
+	if _, adopted := guard.adopt(transaction); adopted {
+		t.Fatal("the adoption won after a signal owned the word")
+	}
+	guard.mu.Lock()
+	guard.decided = 128 + int(syscall.SIGTERM)
+	guard.mu.Unlock()
+	close(guard.exited)
+	if status := guard.Await(); status != 128+int(syscall.SIGTERM) {
+		t.Fatalf("Await = %d, want the guard's decision", status)
+	}
+}
+
+// TestGuardRefusesToStartAChildAfterTheSignal: a writer cannot create a child after the
+// ownership decision, so nothing starts behind the kill.
+func TestGuardRefusesToStartAChildAfterTheSignal(t *testing.T) {
+	guard := newGuard(GuardOptions{})
+	guard.phase.Store(phaseSignalAccepted)
+	if _, ok := guard.Starting(); ok {
+		t.Fatal("a child was allowed to start after the signal")
+	}
+}
+
+// TestGuardStopsReadingTheOutcomeOnceThePublicationCommitted: a signal after the
+// handover is the transaction's, and one after the stop is answered by the decided
+// outcome rather than a second exit.
+func TestGuardStopsReadingTheOutcomeOnceThePublicationCommitted(t *testing.T) {
+	guard := newGuard(GuardOptions{Scratch: t.TempDir()})
+	exits := 0
+	guard.exit = func(int) { exits++ }
+	guard.Stop()
+	guard.handle(syscall.SIGTERM)
+	if exits != 0 {
+		t.Fatalf("a stopped guard ended the process %d times", exits)
+	}
+	if _, err := os.Lstat(guard.options.Scratch); err != nil {
+		t.Fatalf("a stopped guard removed the scratch: %v", err)
+	}
+}
+
+func fileExists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+func atoi(text string) int {
+	value := 0
+	for _, character := range text {
+		if character < '0' || character > '9' {
+			continue
+		}
+		value = value*10 + int(character-'0')
+	}
+	return value
+}
+
+// TestRecordBeforeKillStopsACommit is the ordering witness: a handler records the
+// transaction's signal before it ends the children, so a publication that resumes
+// during the grace cannot commit. It holds a real copy window open, delivers the
+// signal through Guard.handle, and asserts 143 with the source restored.
+func TestRecordBeforeKillStopsACommit(t *testing.T) {
+	previous := terminationGrace
+	terminationGrace = 500 * time.Millisecond
+	defer func() { terminationGrace = previous }()
+
+	root := t.TempDir()
+	destination := filepath.Join(root, "file")
+	if err := os.WriteFile(destination, []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	request := Request{
+		Prefix:   "test: ",
+		Root:     root,
+		TempRoot: t.TempDir(),
+		Files:    []Staged{{Path: "file", Raw: []byte("new\n")}},
+	}
+	guard := newGuard(GuardOptions{Scratch: t.TempDir()})
+	// A tracked group that ignores TERM, so the grace is what the handler spends its
+	// time on. It writes a marker only after the trap is installed: the test waits for
+	// that, and asserts the group is still alive when the copy window is released.
+	ready := filepath.Join(t.TempDir(), "stubborn-ready")
+	stubborn := exec.Command("sh", "-c", `trap "" TERM; : > "$1"; exec sleep 60`, "_", ready)
+	stubborn.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := stubborn.Start(); err != nil {
+		t.Fatal(err)
+	}
+	group := stubborn.Process.Pid
+	guard.Track(group)
+	defer func() { _ = syscall.Kill(-group, syscall.SIGKILL) }()
+	waitFor(t, "the TERM-ignoring child to be ready", func() bool { return fileExists(ready) })
+
+	transaction := request.transaction(t.TempDir())
+	transaction.adopt(guard)
+	statuses := make(chan int, 2)
+	transaction.exit = func(status int) { statuses <- status }
+	copied := make(chan struct{})
+	release := make(chan struct{})
+	transaction.hook = func(at window, index int) {
+		if at == windowCopy && index == 0 {
+			close(copied)
+			<-release
+		}
+	}
+	// The publication resumes exactly while the handler is inside the grace, after its
+	// TERM and before its KILL: the window the ordering exists for.
+	guard.terminationHook = func() {
+		// TERM has been sent. A child with the default disposition dies within a
+		// millisecond; the subject is one that is still alive after a settle interval and
+		// through the release of the copy window, which is inside the grace.
+		settle := time.Now().Add(300 * time.Millisecond)
+		for time.Now().Before(settle) {
+			if err := syscall.Kill(-group, 0); err != nil {
+				t.Errorf("the tracked group was gone before the kill: %v", err)
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err := syscall.Kill(-group, 0); err != nil {
+			t.Errorf("the tracked group was gone at the copy release: %v", err)
+		}
+		close(release)
+	}
+	done := make(chan struct{})
+	go func() {
+		transaction.Run("")
+		close(done)
+	}()
+	<-copied
+	handler := make(chan struct{})
+	go func() {
+		guard.handle(syscall.SIGTERM)
+		close(handler)
+	}()
+	// The hook releases the copy window; the handler continues through its grace. With
+	// the record before the kill the publication must lose the commit and wait.
+	<-handler
+	<-done
+	close(statuses)
+	seen := []int{}
+	for status := range statuses {
+		seen = append(seen, status)
+	}
+	if len(seen) != 1 || seen[0] != 128+int(syscall.SIGTERM) {
+		t.Fatalf("statuses = %v, want only %d", seen, 128+int(syscall.SIGTERM))
+	}
+	raw, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "old\n" {
+		t.Fatalf("the destination committed during the grace: %q", raw)
+	}
+	// Reap before asking whether the group is gone: a zombie keeps `kill -0` on its
+	// group succeeding.
+	_ = stubborn.Wait()
+	if err := syscall.Kill(-group, 0); err == nil {
+		t.Fatal("the TERM-ignoring group survived the handler's KILL")
+	}
+}
+
+// TestGuardRemovesRegisteredScratch: the work directory is created and registered in
+// one operation, so a guard-owned signal removes it with the owner scratch. The work
+// directory is deliberately outside the owner; both exist before the signal.
+func TestGuardRemovesRegisteredScratch(t *testing.T) {
+	owner := t.TempDir()
+	guard := newGuard(GuardOptions{Scratch: owner})
+	work, err := guard.NewScratch(t.TempDir(), "pin-publish.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, directory := range []string{owner, work} {
+		if _, err := os.Lstat(directory); err != nil {
+			t.Fatalf("%s was not created", directory)
+		}
+	}
+	statuses := make(chan int, 1)
+	guard.exit = func(status int) { statuses <- status }
+	guard.handle(syscall.SIGTERM)
+	if status := <-statuses; status != 128+int(syscall.SIGTERM) {
+		t.Fatalf("the signal reported %d", status)
+	}
+	for _, directory := range []string{owner, work} {
+		if _, err := os.Lstat(directory); err == nil {
+			t.Fatalf("%s survived the signal", directory)
+		}
+	}
+}
+
+// TestNewScratchRefusesAfterTheSignal: a signal that owns the run has already
+// snapshotted the scratch set, so a directory created after that would be orphaned;
+// creation is refused instead, and no second removal pass exists.
+func TestNewScratchRefusesAfterTheSignal(t *testing.T) {
+	guard := newGuard(GuardOptions{})
+	parent := t.TempDir()
+	guard.state.Store(int32(stateSignalAccepted))
+	if _, err := guard.NewScratch(parent, "pin-publish."); err == nil {
+		t.Fatal("a scratch was created after the signal owned the run")
+	}
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("the refused creation left %d entries", len(entries))
+	}
+}
+
+// TestFinishBeforeExitDrainsAPendingSignal: the commit's exit path stops delivery,
+// joins the watch and handles a buffered signal synchronously. The group is ended and
+// the committed outcome is not overridden.
+func TestFinishBeforeExitDrainsAPendingSignal(t *testing.T) {
+	previous := terminationGrace
+	terminationGrace = 300 * time.Millisecond
+	defer func() { terminationGrace = previous }()
+	guard := newGuard(GuardOptions{Scratch: t.TempDir()})
+	// The publication already committed: the phase is the transaction's and the outcome
+	// word is committed, so the drained signal must not take it.
+	guard.phase.Store(phaseTransaction)
+	guard.state.Store(int32(stateCommitted))
+	guard.exit = func(int) { t.Error("the drained signal overrode a committed outcome") }
+	ready := filepath.Join(t.TempDir(), "ready")
+	child := exec.Command("sh", "-c", `trap "" TERM; : > "$1"; exec sleep 60`, "_", ready)
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	group := child.Process.Pid
+	guard.Track(group)
+	defer func() {
+		_ = syscall.Kill(-group, syscall.SIGKILL)
+		_ = child.Wait()
+	}()
+	waitFor(t, "the TERM-ignoring child to be ready", func() bool { return fileExists(ready) })
+	guard.signals <- syscall.SIGTERM
+	waited := make(chan struct{})
+	go func() {
+		_ = child.Wait()
+		close(waited)
+	}()
+	guard.FinishBeforeExit()
+	select {
+	case <-waited:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the buffered signal did not end the group")
+	}
+	if err := syscall.Kill(-group, 0); err == nil {
+		t.Fatal("the buffered signal left the group alive")
+	}
+}
+
+// TestCommitRemovalSurvivesASignal re-executes this test binary: the child commits a
+// publication, slows its removal, signals itself during it, and must exit with the
+// decided 0, both scratch directories removed, and the tracked group ended. A commit
+// that stops notifications before its removal dies by the default action here.
+func TestCommitRemovalSurvivesASignal(t *testing.T) {
+	if os.Getenv("GUARD_REMOVAL_CHILD") == "1" {
+		commitRemovalChild(t)
+		return
+	}
+	directory := t.TempDir()
+	command := exec.Command(os.Args[0], "-test.run=TestCommitRemovalSurvivesASignal")
+	command.Env = append(os.Environ(), "GUARD_REMOVAL_CHILD=1", "GUARD_REMOVAL_DIR="+directory)
+	var output bytes.Buffer
+	command.Stdout = &output
+	command.Stderr = &output
+	err := command.Run()
+	if exit, ok := err.(*exec.ExitError); ok {
+		t.Fatalf("the child exited %d, want the decided 0 (a default-action signal is the regression):\n%s",
+			exit.ExitCode(), output.String())
+	}
+	if err != nil {
+		t.Fatalf("running the child: %v\n%s", err, output.String())
+	}
+	for _, name := range []string{"owner"} {
+		if _, err := os.Lstat(filepath.Join(directory, name)); err == nil {
+			t.Fatalf("%s survived the commit's removal", name)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(directory, "tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "pin-publish.") {
+			t.Fatalf("the work directory %s survived the commit's removal", entry.Name())
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(directory, "root", "file"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "new\n" {
+		t.Fatalf("the committed destination is %q", raw)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(mustRead(t, filepath.Join(directory, "stubborn.pid")))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if syscall.Kill(pid, 0) != nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("the tracked group %d survived the signal during removal", pid)
+}
+
+// commitRemovalChild is the child half of TestCommitRemovalSurvivesASignal.
+func commitRemovalChild(t *testing.T) {
+	directory := os.Getenv("GUARD_REMOVAL_DIR")
+	root := filepath.Join(directory, "root")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "file"), []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	owner := filepath.Join(directory, "owner")
+	if err := os.Mkdir(owner, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	guard := StartGuard(GuardOptions{Scratch: owner})
+	terminationGrace = 500 * time.Millisecond
+	pidfile := filepath.Join(directory, "stubborn.pid")
+	stubborn := exec.Command("sh", "-c", `trap "" TERM; echo $$ > "$1"; exec sleep 60`, "_", pidfile)
+	stubborn.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := stubborn.Start(); err != nil {
+		t.Fatal(err)
+	}
+	guard.Track(stubborn.Process.Pid)
+	tmp := filepath.Join(directory, "tmp")
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	work, err := guard.NewScratch(tmp, "pin-publish.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := Request{
+		Prefix:   "child: ",
+		Root:     root,
+		TempRoot: filepath.Join(directory, "tmp"),
+		Files:    []Staged{{Path: "file", Raw: []byte("new\n")}},
+	}
+	transaction := request.transaction(work)
+	transaction.adopt(guard)
+	transaction.removeAll = func(path string) error {
+		// The signal lands while the removal is running.
+		time.Sleep(200 * time.Millisecond)
+		return os.RemoveAll(path)
+	}
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+	}()
+	transaction.Run(owner)
+	t.Fatal("Run returned instead of ending the process")
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}

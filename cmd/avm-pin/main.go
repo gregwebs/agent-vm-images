@@ -19,17 +19,19 @@ import (
 	"github.com/gregwebs/agent-vm-images/internal/claudepin"
 	"github.com/gregwebs/agent-vm-images/internal/claudewriter"
 	"github.com/gregwebs/agent-vm-images/internal/codewriter"
+	"github.com/gregwebs/agent-vm-images/internal/dshwriter"
 	"github.com/gregwebs/agent-vm-images/internal/goplsstage"
 )
 
 type arguments struct {
-	Artifact *artifactCommand      `arg:"subcommand:artifact" help:"refresh the Node or GitHub CLI release-artifact pin"`
-	Agy      *agyCommand           `arg:"subcommand:agy" help:"refresh the agy release-artifact pin"`
-	Claude   *claudeCommand        `arg:"subcommand:claude" help:"refresh the Claude native payload closure"`
-	Codex    *codexCommand         `arg:"subcommand:codex" help:"refresh the Codex payload closure"`
-	Rust     *rustToolchainCommand `arg:"subcommand:rust-toolchain" help:"stage the rust-dev example's toolchain pin"`
-	Gopls    *goplsCommand         `arg:"subcommand:gopls" help:"stage the go-dev example's gopls closure"`
-	Publish  *publishCommand       `arg:"subcommand:publish" help:"publish staged files through the shared transaction"`
+	Artifact   *artifactCommand      `arg:"subcommand:artifact" help:"refresh the Node or GitHub CLI release-artifact pin"`
+	Agy        *agyCommand           `arg:"subcommand:agy" help:"refresh the agy release-artifact pin"`
+	Claude     *claudeCommand        `arg:"subcommand:claude" help:"refresh the Claude native payload closure"`
+	Codex      *codexCommand         `arg:"subcommand:codex" help:"refresh the Codex payload closure"`
+	Rust       *rustToolchainCommand `arg:"subcommand:rust-toolchain" help:"stage the rust-dev example's toolchain pin"`
+	Gopls      *goplsCommand         `arg:"subcommand:gopls" help:"stage the go-dev example's gopls closure"`
+	Publish    *publishCommand       `arg:"subcommand:publish" help:"publish staged files through the shared transaction"`
+	DshUpgrade *dshUpgradeCommand    `arg:"subcommand:dsh-upgrade" help:"upgrade the dsh pin through its staged contract"`
 }
 
 func (arguments) Description() string {
@@ -92,6 +94,12 @@ func main() {
 }
 
 func run(args []string) int {
+	// `dsh-upgrade` carries its own grammar (dshwriter.Parse): the wrapper's
+	// --project, then VERSION/--pnpm/one Cordis option, with "at most once" and
+	// "an option-looking value is refused" rules go-arg cannot express.
+	if len(args) > 0 && args[0] == "dsh-upgrade" {
+		return runDshUpgrade(args[1:])
+	}
 	var parsed arguments
 	parser, err := arg.NewParser(arg.Config{Program: "avm-pin"}, &parsed)
 	if err != nil {
@@ -209,6 +217,8 @@ func prefixFor(args []string) string {
 			return goplsstage.Prefix
 		case "publish":
 			return publishPrefix
+		case "dsh-upgrade":
+			return dshwriter.Prefix
 		}
 	}
 	return artifactwriter.Prefix

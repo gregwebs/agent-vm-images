@@ -17,6 +17,7 @@ package publication
 // atomicity; a sleep would be a guess about the scheduler.
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -108,6 +109,10 @@ func parsePause(value string) (window, int, error) {
 		return windowCopied, -1, nil
 	case "decided":
 		return windowDecided, 0, nil
+	case "adopt":
+		// The ownership adjudication itself: the guard hook pauses before the
+		// publication's adoption, so a suite can deliver a signal to the losing owner.
+		return window("adopt"), -1, nil
 	}
 	phase, index, found := strings.Cut(value, ":")
 	if !found {
@@ -198,12 +203,23 @@ func captureStaged(transaction *Transaction, directory string) {
 		fmt.Fprintf(os.Stderr, "avm-pin-fixture: cannot capture the staged bytes: %v\n", err)
 		return
 	}
-	if err := os.WriteFile(filepath.Join(directory, "copies.log"), nil, 0o600); err != nil {
-		fmt.Fprintf(os.Stderr, "avm-pin-fixture: cannot truncate the copy log: %v\n", err)
+	// The copy log is created by the first copy, not here: an adoption that loses to a
+	// signal writes nothing, and a suite must be able to tell that apart from a
+	// publication that ran. A stale log from an earlier run is removed.
+	if err := os.Remove(filepath.Join(directory, "copies.log")); err != nil && !os.IsNotExist(err) {
+		fmt.Fprintf(os.Stderr, "avm-pin-fixture: cannot clear the copy log: %v\n", err)
 	}
 	for index, raw := range transaction.Staged {
 		if err := os.WriteFile(filepath.Join(staged, strconv.Itoa(index)), raw, 0o600); err != nil {
 			fmt.Fprintf(os.Stderr, "avm-pin-fixture: cannot capture staged %d: %v\n", index, err)
+		}
+	}
+	// The destinations are the request's own: with the publication in-process there is
+	// no publisher argv for a suite to read, so the same claim — which files this
+	// invocation may write — is recorded here.
+	if raw, err := json.Marshal(transaction.Destinations); err == nil {
+		if err := os.WriteFile(filepath.Join(directory, "destinations.json"), raw, 0o600); err != nil {
+			fmt.Fprintf(os.Stderr, "avm-pin-fixture: cannot record the destinations: %v\n", err)
 		}
 	}
 }
@@ -247,4 +263,20 @@ func destinationAt(transaction *Transaction, index int) string {
 		return ""
 	}
 	return transaction.Destinations[index]
+}
+
+// PublishWithSeamsGuard runs one publication with the pre-publication guard adopted and
+// the seams installed. A writer that started a Guard still gets the same transaction;
+// the guard is what makes the run's one signal notification cover its children too.
+func PublishWithSeamsGuard(request Request, guard *Guard, seams FixtureSeams) int {
+	if seams.Pause == "adopt" {
+		// The pause is before the adoption's comparison and is released by the
+		// delivered signal, never by a timer. A signal that arrives here wins the
+		// ownership word; the adoption then loses and writes nothing.
+		guard.hook = func() {
+			fmt.Fprintf(os.Stderr, "avm-pin-fixture: paused at adopt\n")
+			<-guard.interrupted
+		}
+	}
+	return request.publishWithGuard(guard, seams.install)
 }
