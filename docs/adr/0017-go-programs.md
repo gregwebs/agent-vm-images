@@ -352,8 +352,9 @@ other name itself. The gate above it reads no fixture environment either (#264, 
 of #213): `dsh-verify --fixture-child-env NAME=VALUE` is its only channel,
 `verify-dsh.sh` forwards its caller's argv with its own flags last so a caller word can
 add that seam but never redirect the payload, the command, the status record or the
-helper, and `script/test/dsh-verify.sh` drives every web row through it, asserting that
-its own case arrived and that the executed row set is still the five it names. One rule
+helper, and the pin suite `script/test/pinsuite/dshverify` drives every web row through
+it, asserting that its own case arrived and that the executed row set is still the five
+it names. One rule
 decides both programs: a production capability refuses the input instead of ignoring it,
 and the gate names that rule as soon as authorization reports the capability, before it
 measures anything. Statuses follow one principle
@@ -363,8 +364,24 @@ in production. Slice 4 keeps its declared limits: #194's intermittent `EPERM` in
 `sandbox-error` row is untouched; the gate's own `AGENT_VM_FIXTURE_EXEC_TMPDIR` read is
 gone with no reader left anywhere, so `dsh-verify` can no longer name a fixture exec
 temp parent for its probe (the driver's `--fixture-exec-tmpdir` and the suite's direct
-probe rows are unchanged); and the harness itself still moves to Go in slice 5.
+probe rows are unchanged); and the harness itself moved to Go in slice 5.
 `check-runtime.mjs` stays Node.
+
+**The dsh gate's harness is Go (#265).** `script/test/dsh-verify.sh` and its three
+fixtures (`install.py`, `web.py`, `dsh-verify-mutate-manager.py`) are deleted. Their
+cases keep their names as Go cases in `script/test/pinsuite/dshverify`, over
+`pinsuite/harness` and importing nothing under `internal`: the payload builder and the
+web server are Go, and the committed `bin.js`, `oracle.mjs` and
+`strip-cordis-overrides.mjs` stay JavaScript because the image build uses them too. Three
+rules the shell could not express are now structural: the case counter covers the whole
+set (the shell counted only its web rows), it counts **executed** cases and nothing else --
+the suite has no skip a missing case could hide behind -- and a count below the floor is
+red; a `-run` selection fails unless it is acknowledged, because a filtered run cannot
+report the floor and must not look like one that did; and every absence is asserted at a
+path through `os.Lstat` rather than by reading a file, since a missing record and an empty
+one are different artefacts, while a record a row requires is read through an accessor
+that fails on a missing, unreadable or empty one instead of reading as "". #194's intermittent `EPERM` in
+the `sandbox-error` row is a named case citing the issue, never a skip.
 
 `recipe-contract dsh-install`, `dsh-prepare-lock` and `dsh-verify` replace the
 policy in `images/tools/dsh/{install-dsh.sh,prepare-lock.sh,verify-dsh.sh}`, which

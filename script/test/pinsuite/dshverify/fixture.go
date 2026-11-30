@@ -1,0 +1,665 @@
+// Package dshverify is the black-box gate for the dsh layer's installed payload
+// (#213 slice 5), ported from the deleted script/test/dsh-verify.sh.
+//
+// Two shipped entry points are driven and neither is imported: the standard recipe's
+// gate `images/tools/dsh/verify-dsh.sh`, which resolves the composed helper through the
+// shared project module and execs `recipe-contract dsh-verify`, and the composed
+// `recipe-contract` binary itself (`dsh-probe`, plus the helper's own usage answers).
+// No Docker, no npm, no real dsh: the target is a fixture prefix that mirrors the
+// physical pnpm isolated layout with stub packages, the command is the committed Node
+// fixture, and the web server is the native fixture in this directory. That controls
+// the gate's control flow only -- it never claims the real harness works.
+//
+// Every fixture input the probe or the gate needs reaches it as a flag
+// (`--fixture-child-env NAME=VALUE`), which is the contract #264 established: both
+// programs read no fixture variable of their own, and one case proves it by putting a
+// fixture variable in the gate's environment and asserting the child never saw it. So
+// this suite starts its children with a clean environment (harness.Spec.Clean), as the
+// shell's `env -i` did, instead of hiding the developer's shell with an unset list.
+//
+// Paths handed to a program are absolute and symlink-resolved, and the suite's own
+// temporary root is resolved before anything is staged inside it: the gate's writer
+// chdirs to the repository root and a macOS /var symlink would otherwise make an
+// absolute path the program prints differ from the one this file compares against.
+//
+// Two census rules are stated here because both are whole-run properties and both are
+// easy to get wrong in a way that looks green. The case floor compares *executed* cases
+// and nothing else; no case in this suite skips, and the counter has no bucket a skip
+// could hide in. A `-run` selection is not a gate: it fails unless
+// AGENT_VM_DSH_VERIFY_ALLOW_PARTIAL_RUN is set, because a filtered run cannot report the
+// floor and must not look like one that did.
+package dshverify
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
+)
+
+// caseFloor is the number of cases the ported suite grades, and every one of them is
+// named in the disposition table the pull request carries. The shell suite printed a
+// count that only covered its web rows, so a dropped case of any other kind left no
+// trace; here the counter is the whole set and a total below the floor is red. The shell
+// suite's 77 cases are ported one to one, and the entry-point source assertions it ran as
+// bare greps outside any case are the 78th.
+const caseFloor = 78
+
+// suite is the shared temporary root, the prerequisites PATH, and the case census. It
+// is built in TestMain because it outlives every case.
+var suite = struct {
+	root          string
+	prerequisites string
+	tmp           string
+	census        census
+}{}
+
+// census counts the cases that ran. A case that stops running is not a smaller number to
+// live with: the count is compared against the floor, so a deleted case fails the package
+// instead of shrinking the report. It counts executed cases only: a skip added to the
+// count would be a skip that pays for a missing case.
+type census struct {
+	mutex    sync.Mutex
+	executed int
+}
+
+func (c *census) grad() {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	c.executed++
+}
+
+// count is the number of cases this run executed.
+func (c *census) count() int {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	return c.executed
+}
+
+// caseFixture is one case's own scratch checkout: the prefix it stages, the pnpm
+// fixture beside it, the copied checkout that owns its contract directory, and the
+// knobs the current gate or probe invocation needs.
+type caseFixture struct {
+	root       string
+	repo       string
+	contract   string
+	sourceDir  string
+	statusDir  string
+	run        gateRun
+	fixtureBin string
+}
+
+// gateRun is the per-invocation state the shell suite kept in globals: the caller words
+// ahead of this suite's fixture flags, whether the row drives the entry point with
+// exactly its caller words, the web case the row names, the stray fixture variable the
+// absence row sets, and the environment overrides one case needs.
+type gateRun struct {
+	callerWords   []string
+	bare          bool
+	webCase       string
+	strayWebCase  string
+	contractUnset bool
+	pathPrefix    string
+	env           map[string]string
+}
+
+// newCase creates a fresh case directory and registers its cleanup. The layout is the
+// shell's new_case: bin, status, a private HOME with a scratch root, the caller's HOME
+// with a marker, and the exec temp parent the probe rows hand their driver.
+func newCase(t *testing.T, name string) *caseFixture {
+	t.Helper()
+	suite.census.grad()
+	repository := harness.Repository(t)
+	root := filepath.Join(suite.root, name)
+	for _, directory := range []string{
+		root,
+		filepath.Join(root, "bin"),
+		filepath.Join(root, "status"),
+		filepath.Join(root, "home", "scratch"),
+		filepath.Join(root, "caller-home"),
+		filepath.Join(root, "exec-temp"),
+	} {
+		if err := os.MkdirAll(directory, 0o755); err != nil {
+			t.Fatalf("cannot create %s: %v", directory, err)
+		}
+		if err := os.Chmod(directory, 0o755); err != nil {
+			t.Fatalf("cannot set the mode of %s: %v", directory, err)
+		}
+	}
+	harness.WriteFile(t, filepath.Join(root, "caller-home", "marker"), []byte("caller marker\n"))
+	c := &caseFixture{
+		root: root, repo: repository,
+		sourceDir:  filepath.Join(repository, "images", "tools", "dsh"),
+		statusDir:  filepath.Join(root, "status"),
+		run:        gateRun{webCase: "valid"},
+		fixtureBin: harness.Compile(t, "dsh-web-fixture", "./script/test/pinsuite/dshverify/webfixture"),
+	}
+	t.Cleanup(func() {
+		// The escaping-descendant row deliberately leaves a process outside the probe's
+		// group; it records its pid so the suite can still leave nothing behind.
+		killLeaked(filepath.Join(root, "leak.pid"))
+		_ = os.RemoveAll(root)
+	})
+	return c
+}
+
+// killLeaked ends the process a fixture pidfile names, and only that process: a
+// pidfile the case never created is not an error.
+func killLeaked(pidfile string) {
+	body, err := os.ReadFile(pidfile)
+	if err != nil {
+		return
+	}
+	pid := 0
+	if _, err := fmt.Sscanf(strings.TrimSpace(string(body)), "%d", &pid); err != nil || pid <= 1 {
+		return
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+}
+
+// fixtureDSHReader is the committed Node fixture command. It stays JavaScript: the
+// oracle, the bin and the override stripper are shared with the image build.
+func (c *caseFixture) commandBody(t *testing.T) string {
+	t.Helper()
+	return string(harness.ReadFile(t, filepath.Join(c.repo, "script", "test", "fixtures", "dsh", "bin.js")))
+}
+
+// stagePrefix writes the payload and links the command the image would link.
+func (c *caseFixture) stagePrefix(t *testing.T, mode string) {
+	t.Helper()
+	prefix := filepath.Join(c.root, "prefix")
+	writePayload(t, prefix, fixtureDSH, mode, fixturePnpm, c.commandBody(t))
+	if err := os.Symlink(filepath.Join(prefix, "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js"),
+		filepath.Join(c.root, "bin", "dsh")); err != nil {
+		t.Fatalf("cannot link the fixture command: %v", err)
+	}
+	// project.py only needs a confined base-pin record; the gate cases replace this
+	// with the authenticated verifier fixture pin below.
+	writePayloadFile(t, filepath.Join(c.root, "pnpm", "pin.json"),
+		fmt.Sprintf("{\"version\":\"%s\"}\n", fixturePnpm), 0o644)
+}
+
+// stagePnpm stages the reviewed pnpm launcher through the shared verifier fixture. That
+// fixture belongs to the pnpm suite, not this one, so it is called rather than copied.
+func (c *caseFixture) stagePnpm(t *testing.T) {
+	t.Helper()
+	launcher := filepath.Join(c.root, "bin", "pnpm")
+	writePayloadFile(t, launcher, "#!/bin/sh\necho \"${PNPM_FIXTURE_VERSION}\"\n", 0o755)
+	fixture := filepath.Join(c.root, "fixture")
+	if err := os.MkdirAll(fixture, 0o755); err != nil {
+		t.Fatalf("cannot create the pnpm fixture root: %v", err)
+	}
+	result := harness.Run(t, harness.Spec{
+		Argv: []string{"python3", filepath.Join(c.repo, "script", "test", "fixtures", "pnpm", "verifier-fixture.py"),
+			fixture, fixturePnpm, launcher},
+		Dir: c.repo,
+	})
+	result.RequireStatus(t, 0)
+	for _, alias := range []string{"pnx", "pnpx"} {
+		if err := os.Symlink("pnpm", filepath.Join(c.root, "bin", alias)); err != nil {
+			t.Fatalf("cannot link the %s alias: %v", alias, err)
+		}
+	}
+	harness.CopyFile(t, filepath.Join(fixture, "opt", "agent-vm", "pnpm", "pin.json"),
+		filepath.Join(c.root, "pnpm", "pin.json"))
+}
+
+// stageCheckout copies the tools directory and the composed helper into the case, so the
+// gate's own module derives a contract directory this case owns.
+func (c *caseFixture) stageCheckout(t *testing.T) {
+	t.Helper()
+	checkout := filepath.Join(c.root, "checkout")
+	for _, directory := range []string{checkout, filepath.Join(checkout, "tools")} {
+		if err := os.MkdirAll(directory, 0o755); err != nil {
+			t.Fatalf("cannot create %s: %v", directory, err)
+		}
+		if err := os.Chmod(directory, 0o755); err != nil {
+			t.Fatalf("cannot set the mode of %s: %v", directory, err)
+		}
+	}
+	harness.CopyTree(t, filepath.Join(c.repo, "images", "tools", "dsh"), filepath.Join(checkout, "tools", "dsh"))
+	// dsh's project.py is an adapter over the shared module beside it, so the checkout
+	// carries both and the adapter's relative load resolves here too.
+	harness.CopyFile(t, filepath.Join(c.repo, "images", "tools", "pnpm-project.py"),
+		filepath.Join(checkout, "tools", "pnpm-project.py"))
+	harness.CopyTree(t, filepath.Join(contractContext(t), "out"), filepath.Join(checkout, "recipe-contract"))
+	makeReadable(t, checkout)
+	c.sourceDir = filepath.Join(checkout, "tools", "dsh")
+	c.contract = filepath.Join(checkout, "recipe-contract")
+}
+
+// stage is the shell's stage: the payload, the pnpm fixture and the owned checkout.
+func (c *caseFixture) stage(t *testing.T, mode string) {
+	t.Helper()
+	c.stagePrefix(t, mode)
+	c.stagePnpm(t)
+	c.stageCheckout(t)
+}
+
+// makeReadable applies the access the gate audits for, so a fixture written under a
+// restrictive umask fails for the reason its case is about or not at all.
+func makeReadable(t *testing.T, root string) {
+	t.Helper()
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		mode := os.FileMode(0o644)
+		if entry.IsDir() || info.Mode().Perm()&0o111 != 0 {
+			mode = 0o755
+		}
+		return os.Chmod(path, mode)
+	})
+	if err != nil {
+		t.Fatalf("cannot set the modes below %s: %v", root, err)
+	}
+}
+
+// baseEnv is the environment every case starts from, exactly as `env -i` named it. The
+// fixture values a case needs are added by that case: the gate reads none of them.
+func (c *caseFixture) baseEnv() map[string]string {
+	path := []string{}
+	if c.run.pathPrefix != "" {
+		path = append(path, c.run.pathPrefix)
+	}
+	path = append(path, filepath.Join(c.root, "bin"), suite.prerequisites, "/usr/bin", "/bin")
+	env := map[string]string{
+		"PATH":                        strings.Join(path, ":"),
+		"HOME":                        filepath.Join(c.root, "caller-home"),
+		"TMPDIR":                      suite.tmp,
+		"AGENT_VM_FIXTURE_ROOT":       c.root,
+		"AGENT_VM_DSH_PREFIX":         filepath.Join(c.root, "prefix"),
+		"AGENT_VM_DSH_SOURCE_DIR":     c.sourceDir,
+		"AGENT_VM_DSH_COMMAND":        filepath.Join(c.root, "bin", "dsh"),
+		"AGENT_VM_CONTRACT_DIR":       c.contract,
+		"AGENT_VM_INSTALL_STATUS_DIR": c.statusDir,
+		"PNPM_FIXTURE_DESTINATION":    filepath.Join(c.root, "fixture"),
+		"PNPM_SOURCE_DIR":             filepath.Join(c.root, "fixture", "pnpm-source"),
+		"PNPM_FIXTURE_VERSION":        fixturePnpm,
+		"AGENT_VM_VERSION_DSH":        "",
+		"AGENT_VM_VERSION_PNPM":       "",
+		"AGENT_INSTALL_SOFT_FAIL":     "",
+		"DSH_FIXTURE_BEHAVIOUR":       "",
+		"DSH_FIXTURE_VERSION":         "",
+	}
+	if c.run.contractUnset {
+		delete(env, "AGENT_VM_CONTRACT_DIR")
+	}
+	// The stray fixture variable is a failing case, so a gate that forwarded it could
+	// not pass the absence row by accident.
+	if c.run.strayWebCase != "" {
+		env["DSH_WEB_FIXTURE_CASE"] = c.run.strayWebCase
+	}
+	for name, value := range c.run.env {
+		env[name] = value
+	}
+	return env
+}
+
+// fixtureFlags is every fixture input the web driver needs, named as a flag because the
+// gate reads none of them from its environment. A bare row names its own words and
+// nothing else, which is how the help rows are the invocation a person would type.
+func (c *caseFixture) fixtureFlags() []string {
+	if c.run.bare {
+		return nil
+	}
+	record := filepath.Join(c.root, "child-env")
+	flags := []string{
+		"--fixture-child-env", "DSH_WEB_FIXTURE_SCRIPT=" + c.fixtureBin,
+		"--fixture-child-env", "DSH_WEB_FIXTURE_PYTHON=" + c.fixtureBin,
+		"--fixture-child-env", "DSH_WEB_FIXTURE_ENV_RECORD=" + record,
+	}
+	if c.run.webCase != "" {
+		flags = append(flags, "--fixture-child-env", "DSH_WEB_FIXTURE_CASE="+c.run.webCase)
+	}
+	return flags
+}
+
+// gate runs the entry point the standard recipe runs, with the caller's own words first
+// and this suite's fixture flags after them.
+func (c *caseFixture) gate(t *testing.T) harness.Result {
+	t.Helper()
+	argv := append([]string{"sh", filepath.Join(c.repo, "images", "tools", "dsh", "verify-dsh.sh")},
+		c.run.callerWords...)
+	argv = append(argv, c.fixtureFlags()...)
+	return harness.Run(t, harness.Spec{Argv: argv, Dir: c.repo, Env: c.baseEnv(), Clean: true})
+}
+
+// probeRow is one direct `dsh-probe` invocation. The probe has no environment seam of
+// its own, so every fixture input here is a flag too.
+type probeRow struct {
+	webCase    string
+	readiness  string
+	escalation string
+	delay      string
+	execTmp    string
+	interrupt  *interruptRow
+}
+
+// interruptRow is when this case signals the driver, and what has to be true first.
+//
+// A row whose subject is *teardown* cannot show teardown by sleeping: a signal that lands
+// during startup reports the same status for a different reason. So such a row names the
+// records a running driver produces -- readiness served, teardown's own TERM delivered --
+// and the pid that must survive that TERM. Those records exist only if the driver got
+// that far.
+type interruptRow struct {
+	signal os.Signal
+	// after is the wait for a row whose subject is an interruption at a known moment,
+	// such as a child that never becomes ready.
+	after time.Duration
+	// waitOn names records that must appear before the signal is sent.
+	waitOn []string
+	// alive names the record of a pid that must still be running once waitOn exist.
+	alive string
+}
+
+// probe runs the bounded readiness driver directly, as the shell's run_probe did.
+func (c *caseFixture) probe(t *testing.T, row probeRow) harness.Result {
+	t.Helper()
+	contract := filepath.Join(c.root, "recipe-contract")
+	if _, err := os.Stat(contract); err != nil {
+		harness.CopyTree(t, filepath.Join(contractContext(t), "out"), contract)
+		makeReadable(t, contract)
+	}
+	execTmp := row.execTmp
+	if execTmp == "" {
+		execTmp = filepath.Join(c.root, "exec-temp")
+	}
+	argv := []string{
+		filepath.Join(contractContext(t), "out", "recipe-contract"), "dsh-probe",
+		"--source", filepath.Join(c.repo, "images", "tools", "dsh"),
+		"--fixture-exec-tmpdir", execTmp,
+		"--fixture-child-env", "DSH_WEB_FIXTURE_CASE=" + row.webCase,
+		"--fixture-child-env", "DSH_WEB_FIXTURE_TMP_RECORD=" + filepath.Join(c.root, "exec-temp-path"),
+		"--fixture-child-env", "DSH_WEB_FIXTURE_SCRIPT=" + c.fixtureBin,
+		"--fixture-child-env", "DSH_WEB_FIXTURE_PYTHON=" + c.fixtureBin,
+		"--fixture-child-env", "DSH_WEB_FIXTURE_PIDFILE=" + filepath.Join(c.root, "leak.pid"),
+		"--fixture-child-env", "DSH_WEB_FIXTURE_PID_RECORD=" + c.pidRecord(),
+		"--fixture-child-env", "DSH_WEB_FIXTURE_READY_RECORD=" + c.readyRecord(),
+		"--fixture-child-env", "DSH_WEB_FIXTURE_TERM_RECORD=" + c.termRecord(),
+		"--fixture-child-env", "DSH_WEB_FIXTURE_DELAY=" + row.delay,
+		"--prefix", filepath.Join(c.root, "prefix"),
+		"--command", filepath.Join(c.root, "bin", "dsh"),
+		"--scratch-root", filepath.Join(c.root, "home", "scratch"),
+		"--readiness-seconds", row.readiness,
+	}
+	if row.escalation != "" {
+		argv = append(argv, "--escalation-seconds", row.escalation)
+	}
+	spec := harness.Spec{Argv: argv, Dir: c.repo, Clean: true, Env: map[string]string{
+		"PATH":                  suite.prerequisites + ":/usr/bin:/bin",
+		"HOME":                  filepath.Join(c.root, "home"),
+		"AGENT_VM_FIXTURE_ROOT": c.root,
+		"AGENT_VM_CONTRACT_DIR": contract,
+	}}
+	var result harness.Result
+	if row.interrupt == nil {
+		result = harness.Run(t, spec)
+	} else {
+		// An interruption is the case: the driver has to report the signal's status and
+		// still leave no scratch behind.
+		process := harness.Start(t, spec)
+		if len(row.interrupt.waitOn) == 0 {
+			time.Sleep(row.interrupt.after)
+		}
+		for _, marker := range row.interrupt.waitOn {
+			waitForMarker(t, process, marker)
+		}
+		if row.interrupt.alive != "" {
+			requireAlive(t, row.interrupt.alive, "the fixture did not survive teardown's TERM")
+		}
+		process.Signal(row.interrupt.signal)
+		result = process.Wait(t)
+	}
+	if execTmp == filepath.Join(c.root, "exec-temp") {
+		requireEmpty(t, execTmp, "the exec TMPDIR survived success/failure")
+	}
+	return result
+}
+
+// requireEmpty fails when a directory the driver owns still holds anything.
+func requireEmpty(t *testing.T, directory, what string) {
+	t.Helper()
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		t.Fatalf("cannot read %s: %v", directory, err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("%s: %s still holds %s", what, directory, entries[0].Name())
+	}
+}
+
+// interruptBound bounds the wait for a record a running driver is supposed to produce. It
+// is longer than the readiness bound the interruption rows name, so a driver that never
+// became ready is reported as a driver that finished before the record appeared -- which
+// is what happened -- rather than as a slow fixture.
+const interruptBound = 15 * time.Second
+
+// waitForMarker waits for one record a running driver must produce, and fails when the
+// driver finishes first: the absence is then a statement about the driver, not about the
+// wait.
+func waitForMarker(t *testing.T, process *harness.Process, path string) {
+	t.Helper()
+	deadline := time.Now().Add(interruptBound)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		if !process.Running() {
+			t.Fatalf("%s never appeared and the driver had already finished, so this case interrupted something else", path)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("%s never appeared within %s, so the driver never reached the state this case interrupts", path, interruptBound)
+}
+
+// requireAlive asserts the process a pid record names is still running.
+func requireAlive(t *testing.T, record, why string) {
+	t.Helper()
+	body, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatalf("%s: no pid was recorded at %s: %v", why, record, err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(body)))
+	if err != nil || pid <= 1 {
+		t.Fatalf("%s: the recorded pid %q is not a usable pid", why, body)
+	}
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatalf("%s: %v", why, err)
+	}
+	// Signal 0 is the existence probe: it delivers nothing. Anything but success means
+	// the process the driver was supposed to be escalating against is already gone.
+	if err := process.Signal(syscall.Signal(0)); err != nil {
+		t.Fatalf("%s: pid %d is gone (%v)", why, pid, err)
+	}
+}
+
+// pidRecord, readyRecord and termRecord are where the web fixture and the driver leave
+// observable state for a case about interruption.
+func (c *caseFixture) pidRecord() string   { return filepath.Join(c.root, "fixture.pid") }
+func (c *caseFixture) readyRecord() string { return filepath.Join(c.root, "ready") }
+func (c *caseFixture) termRecord() string  { return filepath.Join(c.root, "term") }
+
+// statusRecord is the gate's own record of what it measured.
+//
+// It is the artefact the gate exists to write, so a missing, unreadable or empty record
+// fails the case rather than reading as "": `"" != "installed"` would make every row that
+// must *not* say installed pass over a gate that wrote nothing at all.
+func (c *caseFixture) statusRecord(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(c.statusDir, "dsh")
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the gate wrote no status record at %s: %v", path, err)
+	}
+	record := strings.TrimSpace(string(body))
+	if record == "" {
+		t.Fatalf("the status record at %s is empty", path)
+	}
+	return record
+}
+
+// requireNoStatusRecord asserts the path itself is absent. A missing record and an
+// empty one are different artefacts, and reading the file cannot tell them apart.
+func (c *caseFixture) requireNoStatusRecord(t *testing.T, what string) {
+	t.Helper()
+	path := filepath.Join(c.statusDir, "dsh")
+	_, err := os.Lstat(path)
+	switch {
+	case err == nil:
+		t.Fatalf("%s wrote a status record at %s", what, path)
+	case !os.IsNotExist(err):
+		t.Fatalf("cannot stat %s: %v", path, err)
+	}
+}
+
+// childEnvRecord is the child environment the fixture command was actually handed.
+func (c *caseFixture) childEnvRecord(t *testing.T) string {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join(c.root, "child-env"))
+	if err != nil {
+		t.Fatalf("the fixture recorded no child environment: %v", err)
+	}
+	return string(body)
+}
+
+// requireRecord asserts the exact record the gate must leave behind. A row whose subject
+// is a failed measurement requires "pending" -- the record it resets before it measures --
+// and a row whose subject is a successful one requires "installed".
+func (c *caseFixture) requireRecord(t *testing.T, want string) {
+	t.Helper()
+	if record := c.statusRecord(t); record != want {
+		t.Fatalf("the status record is %q, want %q", record, want)
+	}
+}
+
+// mkdir creates one directory a case stages into.
+func mkdir(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatalf("cannot create %s: %v", path, err)
+	}
+}
+
+// remove deletes one file or link a case has to take away.
+func remove(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("cannot remove %s: %v", path, err)
+	}
+}
+
+// hasEnvEntry reports whether the recorded child environment carries exactly this entry.
+func hasEnvEntry(record, entry string) bool {
+	for _, line := range strings.Split(record, "\n") {
+		if line == entry {
+			return true
+		}
+	}
+	return false
+}
+
+// hasEnvName reports whether the recorded child environment carries this name at all.
+func hasEnvName(record, name string) bool {
+	for _, line := range strings.Split(record, "\n") {
+		if strings.HasPrefix(line, name+"=") {
+			return true
+		}
+	}
+	return false
+}
+
+// sanitise names a case after one value the way the shell's `tr -c 'A-Za-z0-9' '_'` did,
+// so a value's subtest keeps its shell name.
+func sanitise(value string) string {
+	var buffer strings.Builder
+	for _, character := range value {
+		if (character >= 'A' && character <= 'Z') || (character >= 'a' && character <= 'z') ||
+			(character >= '0' && character <= '9') {
+			buffer.WriteRune(character)
+			continue
+		}
+		buffer.WriteByte('_')
+	}
+	return buffer.String()
+}
+
+// requireContains fails when the combined output does not carry needle. The shell
+// merged the two streams, and a diagnostic's stream is not what these cases are about.
+func requireContains(t *testing.T, result harness.Result, needle string) {
+	t.Helper()
+	if !strings.Contains(result.Stdout+result.Stderr, needle) {
+		t.Fatalf("expected the output to carry %q\n%s", needle, result.Report())
+	}
+}
+
+// requireNonZero is every "this must fail" row's first assertion.
+func requireNonZero(t *testing.T, result harness.Result, why string) {
+	t.Helper()
+	if result.Status == 0 {
+		t.Fatalf("%s\n%s", why, result.Report())
+	}
+}
+
+// contractContext builds the composed helper once and returns its directory.
+func contractContext(t *testing.T) string {
+	t.Helper()
+	path, err := buildHelper(harness.Repository(t))
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	return path
+}
+
+// buildHelper compiles the composed helper in this checkout, once per run, and returns
+// the directory the build printed. The shell suite built it the same way: with
+// `--native`, so the helper under test is this host's, and once, because every case
+// executes the same binary.
+func buildHelper(root string) (string, error) {
+	built.Lock()
+	defer built.Unlock()
+	if built.path != "" {
+		return built.path, nil
+	}
+	command := exec.Command("bash", filepath.Join(root, "script", "build", "recipe-contract.sh"), "--native")
+	command.Dir = root
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	if err := command.Run(); err != nil {
+		return "", fmt.Errorf("cannot build the native recipe-contract helper: %v\n%s\n%s",
+			err, stdout.String(), stderr.String())
+	}
+	// The build prints the composed directory on stdout and its noise on stderr; the
+	// last line is the answer, and it must be absolute because the gate stamps it into
+	// every diagnostic it prints.
+	lines := strings.Split(strings.TrimRight(stdout.String(), "\n"), "\n")
+	path := strings.TrimSpace(lines[len(lines)-1])
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("the helper build printed %q, which is not an absolute directory", path)
+	}
+	built.path = path
+	return path, nil
+}
+
+var built = struct {
+	sync.Mutex
+	path string
+}{}

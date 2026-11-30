@@ -751,8 +751,11 @@ dsh is now an image-owned pnpm project. Its owning sources are:
 - Maintenance: `images/tools/dsh/upgrade-dsh.sh` (a locator; `avm-pin dsh-upgrade`
   stages, gates and publishes four inputs and the central Dockerfile in one in-process
   publication, with the Cordis proposal/approval route).
-- Tests: `script/test/{dsh-prepare-lock.sh,dsh-verify.sh,dsh-project.py,pnpm-project.py,dsh-upgrade.py,upgrade-scripts.sh,standard-node-layout.py,standard-node-policy.sh,standard-node-policy.py,standard-node-policy-self-test.py,standard-node-consumers.sh,standard-node-consumers.py,standard-node-dsh.py}`,
-  fixtures `script/test/fixtures/{dsh/*,standard-node-dsh.py,standard-node-policy.py}`
+- Tests: `script/test/{dsh-prepare-lock.sh,dsh-project.py,pnpm-project.py,dsh-upgrade.py,upgrade-scripts.sh,standard-node-layout.py,standard-node-policy.sh,standard-node-policy.py,standard-node-policy-self-test.py,standard-node-consumers.sh,standard-node-consumers.py,standard-node-dsh.py}`,
+  the installed-payload gate as `go test ./script/test/pinsuite/dshverify`
+  (`script/test/dsh-verify.sh` and its `install.py`, `web.py` and
+  `dsh-verify-mutate-manager.py` fixtures are deleted, #265),
+  fixtures `script/test/fixtures/{dsh/bin.js,dsh/oracle.mjs,dsh/strip-cordis-overrides.mjs,dsh/upgrade-tools.py,standard-node-dsh.py,standard-node-policy.py}`
   and derivation/update lock fixtures under `script/test/fixtures/pnpm-lock/`.
   `dsh-project.py` owns dsh's behaviour through the shared module and its adapter
   parity; `pnpm-project.py` owns the consumer table, the bootstrap stage and the

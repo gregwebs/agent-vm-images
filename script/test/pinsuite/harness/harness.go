@@ -255,6 +255,11 @@ type Spec struct {
 	Unset []string
 	// Stdin is fed to the child. Empty means /dev/null.
 	Stdin string
+	// Clean starts the child with only Env, as `env -i` did. A suite that asserts
+	// the program reads no variable of its own cannot make that claim while the
+	// developer's shell arrives with the child, so the absence cases name a clean
+	// environment instead of listing what they hope is unset.
+	Clean bool
 }
 
 // Result is everything a case asserts on: the status and the two streams.
@@ -325,20 +330,108 @@ func environment(spec Spec) []string {
 		unset[name] = true
 	}
 	environment := make([]string, 0, len(os.Environ())+len(spec.Env))
-	for _, entry := range os.Environ() {
-		name, _, _ := strings.Cut(entry, "=")
-		if unset[name] {
-			continue
+	if !spec.Clean {
+		for _, entry := range os.Environ() {
+			name, _, _ := strings.Cut(entry, "=")
+			if unset[name] {
+				continue
+			}
+			if _, replaced := spec.Env[name]; replaced {
+				continue
+			}
+			environment = append(environment, entry)
 		}
-		if _, replaced := spec.Env[name]; replaced {
-			continue
-		}
-		environment = append(environment, entry)
 	}
 	for name, value := range spec.Env {
 		environment = append(environment, name+"="+value)
 	}
 	return environment
+}
+
+// Process is a child still running, for the cases that must interrupt it. Run is
+// the whole of a case that only waits for an exit status; a case about a signal
+// needs the process before it exits, and one place that builds the environment
+// keeps the two from drifting apart.
+type Process struct {
+	command *exec.Cmd
+	argv    []string
+	dir     string
+	stdout  bytes.Buffer
+	stderr  bytes.Buffer
+	done    chan error
+	ended   chan struct{}
+}
+
+// Start launches a child and returns it while it is still running.
+func Start(r Reporter, spec Spec) *Process {
+	r.Helper()
+	if len(spec.Argv) == 0 {
+		r.Fatalf("cannot run an empty command")
+	}
+	path, err := exec.LookPath(spec.Argv[0])
+	if err != nil {
+		r.Fatalf("cannot find %s: %v", spec.Argv[0], err)
+	}
+	process := &Process{command: exec.Command(path, spec.Argv[1:]...), argv: spec.Argv, dir: spec.Dir}
+	process.command.Dir = spec.Dir
+	process.command.Env = environment(spec)
+	if spec.Stdin != "" {
+		process.command.Stdin = strings.NewReader(spec.Stdin)
+	}
+	process.command.Stdout, process.command.Stderr = &process.stdout, &process.stderr
+	if err := process.command.Start(); err != nil {
+		r.Fatalf("cannot start %s: %v", strings.Join(spec.Argv, " "), err)
+	}
+	process.done = make(chan error, 1)
+	process.ended = make(chan struct{})
+	go func() {
+		process.done <- process.command.Wait()
+		close(process.ended)
+	}()
+	return process
+}
+
+// Running reports whether the child is still running. A case that waits for a marker a
+// live child is supposed to produce reads this to tell "not yet" from "it will never
+// come": a finished child is a different failure from a slow one.
+func (p *Process) Running() bool {
+	select {
+	case <-p.ended:
+		return false
+	default:
+		return true
+	}
+}
+
+// Signal sends one signal to the child. A child that has already exited cannot be
+// signalled, which is not a fixture failure: the case's own assertion on the exit
+// status is what proves the signal was the one that ended it.
+func (p *Process) Signal(signal os.Signal) {
+	_ = p.command.Process.Signal(signal)
+}
+
+// Wait returns the child's streams and status, bounded like Run.
+func (p *Process) Wait(r Reporter) Result {
+	r.Helper()
+	result := Result{Argv: p.argv, Dir: p.dir}
+	select {
+	case err := <-p.done:
+		result.Stdout, result.Stderr = p.stdout.String(), p.stderr.String()
+		if err == nil {
+			return result
+		}
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
+			r.Fatalf("%s: %v", strings.Join(p.argv, " "), err)
+		}
+		result.Status = exit.ExitCode()
+		return result
+	case <-time.After(Timeout):
+		_ = p.command.Process.Kill()
+		<-p.done
+		r.Fatalf("%s did not finish in %s", strings.Join(p.argv, " "), Timeout)
+		return Result{}
+	}
 }
 
 // Report renders the command and its streams for a failure message.

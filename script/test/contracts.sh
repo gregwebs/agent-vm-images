@@ -162,12 +162,17 @@ if [ "$guard_only" = false ]; then
     bash script/test/artifact-pins.sh
     # The pin writers' own harnesses, in Go and in one place: the artifact
     # maintenance table (#96, #179), the agy owner writer's (#131, #182), the
-    # Codex payload closure's (#97, #203) and the Claude closure's (#98, #202)
-    # drive script/dev/pin-*.sh end to end and hold the fixture builders their
-    # shell suites call. They run concurrently: each suite compiles into its own
-    # path, and the wrappers' shared output is installed by rename, so a reader
-    # never sees a half-written binary.
-    (cd "$contract_module" && GOFLAGS=-mod=vendor GOTOOLCHAIN=auto go test "${harness_packages[@]}")
+    # Codex payload closure's (#97, #203), the Claude closure's (#98, #202) and
+    # the dsh installed-payload gate (#213 slice 5, #265) drive the shipped
+    # entry points end to end and hold the fixture builders their shell suites
+    # call. They run concurrently: each suite compiles into its own path, and the
+    # wrappers' shared output is installed by rename, so a reader never sees a
+    # half-written binary. `-v` is required, not cosmetic: each suite prints its
+    # own case count and floor, and a passing run is exactly when that count has
+    # to be readable, so the package summariser may not swallow it. This line stays
+    # unfiltered: a suite's floor is a whole-suite property, and `-run` there fails
+    # unless AGENT_VM_DSH_VERIFY_ALLOW_PARTIAL_RUN acknowledges it is not a gate.
+    (cd "$contract_module" && GOFLAGS=-mod=vendor GOTOOLCHAIN=auto go test -v "${harness_packages[@]}")
     # The bumper's own table: it drives all three writers in one run and is the
     # end-to-end caller of the fixture builder the pin suites share
     # (`script/dev/avm-test.sh`; the Claude and Codex hook suites and the
@@ -221,7 +226,7 @@ if [ "$guard_only" = false ]; then
     python3 script/test/gopls-stage-parity.py --go-root "$selected_goroot"
     for suite in agent-versions apt-sources agy-installer claude-installer codex-installer copilot-installer copilot-verify \
         opencode-installer opencode-pnpm-prepare-lock opencode-pnpm-install opencode-pnpm-upgrade \
-        opencode-plugins-verify run-pnpm dsh-prepare-lock dsh-verify pi-install pi-bridge-install pi-antigravity-install \
+        opencode-plugins-verify run-pnpm dsh-prepare-lock pi-install pi-bridge-install pi-antigravity-install \
         pi-prepare-lock pi-verify pi-wrapper shipped-installer-contracts tool-access \
         vendored-installers upgrade-scripts \
         install-build-ca install-shellcheck install-zellij install-pnpm host-watchdog transactional-publish \

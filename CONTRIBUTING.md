@@ -754,7 +754,7 @@ which re-verifies the emitted lock.
 
 ```bash
 bash script/test/dsh-prepare-lock.sh
-bash script/test/dsh-verify.sh
+go test ./script/test/pinsuite/dshverify          # the installed-payload gate
 python3 script/test/dsh-project.py
 /bin/bash script/test/upgrade-scripts.sh
 python3 script/test/standard-node-layout.py --self-test
