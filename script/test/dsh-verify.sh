@@ -10,8 +10,8 @@
 # trap an old Node produces, print-then-fail, an extra line, a disagreeing slot,
 # a same-version shadow (dsh and pnpm), a wrong bin mapping, a private pnpm, an
 # escaping sandbox, every runtime probe failing in isolation, every adversarial
-# web startup shape, stale status reset, soft-mode invariance, idempotent reruns
-# and caller-HOME isolation.
+# web startup shape, the absence of a fixture environment read, stale status reset,
+# soft-mode invariance, idempotent reruns and caller-HOME isolation.
 
 set -euo pipefail
 
@@ -86,7 +86,13 @@ AGENT_VM_VERSION_PNPM=""
 AGENT_INSTALL_SOFT_FAIL=""
 DSH_FIXTURE_BEHAVIOUR=""
 DSH_FIXTURE_VERSION=""
-DSH_WEB_FIXTURE_CASE=""
+# The web fixture case this case drives through the gate's own flag. Empty means the
+# row names no case at all, which is the absence row's shape.
+WEB_FIXTURE_CASE=""
+# A fixture variable set in the gate's environment. The gate reads no fixture
+# environment, so it must never reach the probe; only the absence row sets it.
+STRAY_FIXTURE_CASE=""
+WEB_ROWS=0
 PNPM_FIXTURE_VERSION_OVERRIDE=""
 PATH_PREFIX=""
 
@@ -102,7 +108,8 @@ new_case() {
     AGENT_INSTALL_SOFT_FAIL=""
     DSH_FIXTURE_BEHAVIOUR=""
     DSH_FIXTURE_VERSION=""
-    DSH_WEB_FIXTURE_CASE="valid"
+    WEB_FIXTURE_CASE="valid"
+    STRAY_FIXTURE_CASE=""
     PNPM_FIXTURE_VERSION_OVERRIDE=""
     PATH_PREFIX=""
     RUN_GATE_CONTRACT="default"
@@ -149,12 +156,37 @@ stage() {
     CONTRACT="$CASE/checkout/recipe-contract"
 }
 
+gate_fixture_flags() {
+    # Every fixture input the web driver needs is a flag this function names, because
+    # the gate reads none of this suite's environment. The fixture records the child
+    # environment it was actually handed, so a row can assert what reached it.
+    GATE_FIXTURE_FLAGS=(
+        --fixture-child-env "DSH_WEB_FIXTURE_SCRIPT=$FIXTURES/web.py"
+        --fixture-child-env "DSH_WEB_FIXTURE_PYTHON=$REAL_PYTHON"
+        --fixture-child-env "DSH_WEB_FIXTURE_ENV_RECORD=$CASE/child-env"
+    )
+    if [ -n "$WEB_FIXTURE_CASE" ]; then
+        GATE_FIXTURE_FLAGS+=(--fixture-child-env "DSH_WEB_FIXTURE_CASE=$WEB_FIXTURE_CASE")
+    fi
+}
+
+fixture_child_env() {
+    cat "$CASE/child-env" 2>/dev/null || true
+}
+
 run_gate() {
     # The contract directory is the only caller-selected input that executes code,
     # so one case runs the gate with it unset: the gate must then derive the
     # authorized directory itself instead of falling back to a fixed mount path.
     local -a contract_env=("AGENT_VM_CONTRACT_DIR=$CONTRACT")
     if [ "$RUN_GATE_CONTRACT" = "unset" ]; then contract_env=(); fi
+    # A fixture variable in this process's environment is what the gate must not
+    # forward. Only the absence row sets one, and it asserts the child never saw it.
+    local -a stray_env=()
+    if [ -n "$STRAY_FIXTURE_CASE" ]; then
+        stray_env=("DSH_WEB_FIXTURE_CASE=$STRAY_FIXTURE_CASE")
+    fi
+    gate_fixture_flags
     set +e
     RUN_OUTPUT="$(env -i \
         "PATH=${PATH_PREFIX:+$PATH_PREFIX:}$CASE/bin:$TEST_ROOT/prerequisites:/usr/bin:/bin" \
@@ -165,6 +197,7 @@ run_gate() {
         "AGENT_VM_DSH_SOURCE_DIR=${CASE_SOURCE_DIR:-$SOURCE_DIR}" \
         "AGENT_VM_DSH_COMMAND=$CASE/bin/dsh" \
         ${contract_env[@]+"${contract_env[@]}"} \
+        ${stray_env[@]+"${stray_env[@]}"} \
         "AGENT_VM_INSTALL_STATUS_DIR=$CASE/status" \
         "AGENT_VM_VERSION_DSH=${AGENT_VM_VERSION_DSH-}" \
         "AGENT_VM_VERSION_PNPM=${AGENT_VM_VERSION_PNPM-}" \
@@ -174,10 +207,7 @@ run_gate() {
         "PNPM_FIXTURE_VERSION=${PNPM_FIXTURE_VERSION_OVERRIDE:-$PNPM_VERSION}" \
         "DSH_FIXTURE_BEHAVIOUR=${DSH_FIXTURE_BEHAVIOUR-}" \
         "DSH_FIXTURE_VERSION=${DSH_FIXTURE_VERSION-}" \
-        "DSH_WEB_FIXTURE_CASE=${DSH_WEB_FIXTURE_CASE:-valid}" \
-        "DSH_WEB_FIXTURE_SCRIPT=$FIXTURES/web.py" \
-        "DSH_WEB_FIXTURE_PYTHON=$REAL_PYTHON" \
-        sh "$GATE" 2>&1)"
+        sh "$GATE" "${GATE_FIXTURE_FLAGS[@]}" 2>&1)"
     RUN_STATUS=$?
     set -e
 }
@@ -511,11 +541,34 @@ done
 for web in hmr-error sandbox-error early-exit bare-200 wrong-body; do
     new_case "web-$web"
     stage
-    DSH_WEB_FIXTURE_CASE="$web"
+    WEB_FIXTURE_CASE="$web"
+    WEB_ROWS=$((WEB_ROWS + 1))
     run_gate
     [[ $RUN_STATUS -ne 0 ]] || fail "web fixture $web must fail the gate"
     [[ "$(status_record)" != "installed" ]] || fail "web fixture $web must not record installed"
+    # The row proves its own channel: the case travelled as a flag, not as an
+    # inherited variable, so the child's recorded environment holds it.
+    fixture_child_env | grep -qx "DSH_WEB_FIXTURE_CASE=$web" \
+        || fail "web fixture $web must reach the probe as a flag"
 done
+
+# --- the gate reads no fixture environment of its own -----------------------
+
+# A fixture variable in the gate's environment is what this slice removes: the flag is
+# the only channel, so the child environment is exactly what the caller named. The
+# stray value is a failing case, so a gate that forwarded it could not pass this row
+# by accident.
+new_case web-absent-fixture-environment
+stage
+WEB_FIXTURE_CASE=""
+STRAY_FIXTURE_CASE=sandbox-error
+run_gate
+[[ $RUN_STATUS -eq 0 ]] || fail "a stray fixture variable must not change the outcome: $RUN_OUTPUT"
+fixture_child_env | grep -qx 'DSH_WEB_FIXTURE_SCRIPT=.*' \
+    || fail 'the fixture recorded no child environment, so the absence check proves nothing'
+if fixture_child_env | grep -q '^DSH_WEB_FIXTURE_CASE='; then
+    fail 'the gate forwarded a fixture variable from its own environment'
+fi
 
 # --- the bounded web driver itself ------------------------------------------
 
@@ -692,7 +745,7 @@ grep -Fq 'contract-dir "$PREFIX"' "$GATE" \
     || fail 'the gate names the build-mount contract path'
 
 if [ "$CONTRACT_DECOY_SKIPPED" = 1 ]; then
-    echo 'dsh-verify black-box tests passed; skipped: contract-decoy'
+    echo "dsh-verify black-box tests passed; skipped: contract-decoy; web rows through --fixture-child-env: $WEB_ROWS"
 else
-    echo 'dsh-verify black-box tests passed'
+    echo "dsh-verify black-box tests passed; web rows through --fixture-child-env: $WEB_ROWS"
 fi

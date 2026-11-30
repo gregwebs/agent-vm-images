@@ -99,7 +99,18 @@ def hold():
         time.sleep(1)
 
 
+def record_environment():
+    # What reached this process, not what the suite hoped would: the probe hands the
+    # child exactly the entries it was given as flags, so a suite can assert that a
+    # variable in its own environment never travelled here.
+    destination = os.environ.get('DSH_WEB_FIXTURE_ENV_RECORD')
+    if destination:
+        Path(destination).write_text(
+            ''.join(f'{name}={value}\n' for name, value in os.environ.items()))
+
+
 def main(argv):
+    record_environment()
     case = os.environ.get('DSH_WEB_FIXTURE_CASE', 'valid')
     if '--hold' in argv:
         hold()
