@@ -15,6 +15,12 @@ set -eu
 # A gate whose zero means "verified" must not reach zero another way. The helper's flag
 # parser answers `-h`/`--help` with its usage line and status 0, and the recipe passes no
 # words at all, so a caller word cannot be allowed to ask for either here.
+#
+# Deliberate divergence from the helper's grammar: this loop matches the word wherever it
+# appears, including after a `--`, where the helper's parser would read `--help` as a
+# positional word and refuse it for that reason instead. Both are status 2, and matching
+# here is the point: the refusal must not depend on a helper this entry point has not
+# resolved yet, and the diagnostic is this file's own.
 for word in "$@"; do
     case "$word" in
         -h | --help | --version)

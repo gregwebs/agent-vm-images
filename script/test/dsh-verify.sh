@@ -630,25 +630,40 @@ run_gate
 [[ $RUN_STATUS -eq 2 ]] || fail "a fixture seam with help must be refused at 2: $RUN_OUTPUT"
 [[ -z "$(status_record)" ]] || fail 'help must not write a status record'
 
+# `-- --help` is the divergence the entry point states: it matches the word wherever it
+# appears, where the helper's parser would read it as a positional word and refuse it for
+# that reason instead. Both are 2, so this row asserts the entry point's own diagnostic
+# and that the helper was never resolved -- a bare status check would pass for the wrong
+# reason.
+new_case entry-point-double-dash-help
+mkdir -p "$CASE/source"
+# A source that records that it ran and answers contract-dir with the real helper, so
+# reaching it is visible and a gate that ran the helper anyway still closes cleanly.
+printf 'import pathlib, sys\npathlib.Path(%s).write_text("ran")\nif sys.argv[1] == "contract-dir":\n    print(%s)\nsys.exit(0)\n' \
+    "'$CASE/project-ran'" "'$CONTRACT_CONTEXT/out'" >"$CASE/source/project.py"
+CASE_SOURCE_DIR="$CASE/source"
+GATE_BARE=1
+GATE_CALLER_WORDS=(-- --help)
+run_gate
+[[ $RUN_STATUS -eq 2 ]] || fail "a help word after -- must be refused by the entry point at 2: $RUN_OUTPUT"
+assert_contains "$RUN_OUTPUT" 'verify-dsh.sh: usage:'
+[[ ! -e "$CASE/project-ran" ]] || fail 'the entry point resolved the helper before refusing a help word'
+
 # --- the adapter refuses what its flag parser drops -------------------------
 
-# A bare `--fixture-child-env` and an empty one both disappear from the parsed struct, so
-# the adapter scans the caller's words first. Through the gate this also keeps the parse
-# from drifting onto the entry point's own following flags.
-for malformed in bare empty; do
-    new_case "adapter-$malformed-fixture-env"
+# An occurrence with no usable value disappears from the parsed struct, so the adapter
+# counts the caller's words and requires the count to agree with the parsed slice. Each
+# spelling of the flag is covered here through the entry point; a bare flag is the case
+# where the entry point's own following `--source` would otherwise be read as its value.
+for occurrence in --fixture-child-env --fixture-child-env= -fixture-child-env= \
+    ---fixture-child-env=; do
+    new_case "adapter-occurrence$occurrence"
     stage
-    if [ "$malformed" = bare ]; then
-        # The entry point's own `--source` is the next word, so the bare flag would
-        # otherwise swallow it as a fixture value; the seam is malformed, so the
-        # invocation must not continue as if it had named a legal one.
-        GATE_CALLER_WORDS=(--fixture-child-env)
-    else
-        GATE_CALLER_WORDS=(--fixture-child-env=)
-    fi
+    GATE_CALLER_WORDS=("$occurrence")
     run_gate
-    [[ $RUN_STATUS -eq 2 ]] || fail "a $malformed --fixture-child-env must be refused at 2: $RUN_OUTPUT"
-    [[ -z "$(status_record)" ]] || fail "a $malformed --fixture-child-env must not write a status record"
+    [[ $RUN_STATUS -eq 2 ]] || fail "[$occurrence] must be refused at 2: $RUN_OUTPUT"
+    assert_contains "$RUN_OUTPUT" '--fixture-child-env takes NAME=VALUE'
+    [[ -z "$(status_record)" ]] || fail "[$occurrence] must not write a status record"
 done
 
 # --- the bounded web driver itself ------------------------------------------
