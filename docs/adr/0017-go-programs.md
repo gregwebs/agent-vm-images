@@ -346,18 +346,26 @@ teardown that proves nothing survived, and the Linux listener-ownership proof
 through procfs. The ownership proof still fails closed on Linux or in
 production, and only an explicit non-Linux fixture host records a skip. Its
 fixture inputs are flags (`--fixture-child-env NAME=VALUE`, `--fixture-exec-tmpdir`)
-and it reads no environment variable of its own. The gate above it still names the
-existing `DSH_WEB_FIXTURE_` boundary from its own environment and hands it down as
-those flags; moving that boundary is #213's, and until then a production capability
-refuses the input instead of ignoring it. Statuses follow one principle there: a
-fixture seam is a well-formed request production cannot honour, so it is a refusal
-(1), while a readiness or escalation bound only limits the run and is accepted in
-production. `check-runtime.mjs` stays Node.
+and it reads no environment variable of its own. The gate above it reads no fixture
+environment either (#264, slice 4 of #213): `dsh-verify --fixture-child-env
+NAME=VALUE` is its only channel, `verify-dsh.sh` forwards its caller's argv with its
+own flags last so a caller word can add that seam but never redirect the payload, the
+command, the status record or the helper, and `script/test/dsh-verify.sh` drives every
+web row through it. One rule decides both programs: a production capability refuses
+the input instead of ignoring it, and the gate names that rule as soon as authorization
+reports the capability, before it measures anything. Statuses follow one principle
+there: a fixture seam is a well-formed request production cannot honour, so it is a
+refusal (1), while a readiness or escalation bound only limits the run and is accepted
+in production. Slice 4 keeps its declared limit: #194's intermittent `EPERM` in the
+`sandbox-error` row is untouched, and the harness itself still moves to Go in slice 5.
+`check-runtime.mjs` stays Node.
 
 `recipe-contract dsh-install`, `dsh-prepare-lock` and `dsh-verify` replace the
 policy in `images/tools/dsh/{install-dsh.sh,prepare-lock.sh,verify-dsh.sh}`, which
 remain as entry points that resolve the composed helper through the shared
-project module's `contract-dir` verb and pass their caller's argv. That is a
+project module's `contract-dir` verb; `prepare-lock.sh` and `verify-dsh.sh` pass
+their caller's argv, while `install-dsh.sh` names the container's environment as
+flags. That is a
 deliberate divergence from `install-pnpm.sh`, which falls back to the fixed
 build mount: `dsh-verify.sh` must never execute a helper from a fixed mount, and
 its suite proves a decoy there is never reached. Exit status and diagnostics are

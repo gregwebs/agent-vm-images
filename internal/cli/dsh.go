@@ -421,7 +421,9 @@ func (p *process) runDshPrepareLock(args []string) int {
 const dshPrepareUsageText = "dsh-prepare-lock: usage: recipe-contract dsh-prepare-lock --source DIR" +
 	" --contract DIR PREFIX DSH_VERSION PNPM_VERSION [--refresh-lock]\n"
 
-// dshVerifyUsage is the installed-payload gate.
+// dshVerifyUsage is the installed-payload gate. Its one fixture input is a flag, for
+// the same reason the probe's are: production refuses it instead of inheriting a
+// fixture variable from its environment.
 type dshVerifyUsage struct {
 	dshPaths
 	Prefix      string `arg:"--prefix,required" placeholder:"DIR" help:"the installed payload"`
@@ -429,6 +431,9 @@ type dshVerifyUsage struct {
 	StatusDir   string `arg:"--status-dir,required" placeholder:"DIR" help:"the install-status directory"`
 	DshVersion  string `arg:"--dsh-version" placeholder:"EXACT" help:"the layer's requested dsh slot"`
 	PnpmVersion string `arg:"--pnpm-version" placeholder:"EXACT" help:"the layer's requested pnpm slot"`
+	// A gate fixture drives the web readiness driver through this seam; production
+	// never reaches the probe with one, because the package refuses it.
+	FixtureChildEnv []string `arg:"--fixture-child-env,separate" placeholder:"NAME=VALUE" help:"one extra child environment entry (fixture only)"`
 }
 
 func (dshVerifyUsage) Description() string {
@@ -445,16 +450,17 @@ func (p *process) runDshVerify(args []string) int {
 		return p.argFailure(parser, err)
 	}
 	options := dsh.VerifyOptions{
-		Source:    usage.Source,
-		Contract:  usage.Contract,
-		Prefix:    usage.Prefix,
-		Command:   usage.Command,
-		StatusDir: usage.StatusDir,
-		DshSlot:   usage.DshVersion,
-		PnpmSlot:  usage.PnpmVersion,
-		Access:    p.env.Environment,
-		Out:       p.streams.Out,
-		Err:       p.streams.Err,
+		Source:          usage.Source,
+		Contract:        usage.Contract,
+		Prefix:          usage.Prefix,
+		Command:         usage.Command,
+		StatusDir:       usage.StatusDir,
+		DshSlot:         usage.DshVersion,
+		PnpmSlot:        usage.PnpmVersion,
+		FixtureChildEnv: usage.FixtureChildEnv,
+		Access:          p.env.Environment,
+		Out:             p.streams.Out,
+		Err:             p.streams.Err,
 	}
 	if err := dsh.Verify(context.Background(), options); err != nil {
 		return p.dshFailure(dshVerifyDiagnostics, err)

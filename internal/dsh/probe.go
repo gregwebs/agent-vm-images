@@ -319,8 +319,8 @@ var reservedChildEnv = map[string]bool{
 // `main` then refused them for a production capability; the refusal is what moved, not
 // the parsing.
 func probeSeam(production bool, options ProbeOptions) error {
-	if production && len(options.FixtureChildEnv) > 0 {
-		return &Refusal{Text: "production runtime does not accept a fixture child environment"}
+	if err := refuseProductionFixtureChildEnv(production, options.FixtureChildEnv); err != nil {
+		return err
 	}
 	if production && options.FixtureExecTmpdir != "" {
 		return &Refusal{Text: "production exec temp parent is fixed"}
@@ -333,6 +333,16 @@ func probeSeam(production bool, options ProbeOptions) error {
 		if reservedChildEnv[name] {
 			return &Refusal{Text: "fixture child environment may not set " + name}
 		}
+	}
+	return nil
+}
+
+// refuseProductionFixtureChildEnv is the one statement of the fixture child
+// environment rule, shared by the probe and by the gate above it: the gate hands its
+// flag to the probe, so a production capability refuses the same request in both.
+func refuseProductionFixtureChildEnv(production bool, entries []string) error {
+	if production && len(entries) > 0 {
+		return &Refusal{Text: "production runtime does not accept a fixture child environment"}
 	}
 	return nil
 }

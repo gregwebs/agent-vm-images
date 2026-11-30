@@ -29,7 +29,12 @@ PROJECT=$SOURCE/project.py
 }
 CONTRACT=$(python3 "$PROJECT" contract-dir "$PREFIX") || exit 1
 
+# The caller's own argv is forwarded, and it comes first: this entry point's values
+# below are the ones that take effect for every flag it names itself, because a later
+# occurrence wins. So a caller word can add the fixture seam the gate accepts and can
+# never redirect the payload, the command, the status record or the helper it executes.
 exec "$CONTRACT/recipe-contract" dsh-verify \
+    "$@" \
     --source "$SOURCE" \
     --contract "$CONTRACT" \
     --prefix "$PREFIX" \
