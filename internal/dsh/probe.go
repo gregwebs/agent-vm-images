@@ -326,13 +326,25 @@ func probeSeam(production bool, options ProbeOptions) error {
 		return &Refusal{Text: "production exec temp parent is fixed"}
 	}
 	for _, entry := range options.FixtureChildEnv {
-		name, _, found := strings.Cut(entry, "=")
-		if !found || !environmentName(name) {
-			return &Usage{Text: "fixture child environment takes NAME=VALUE: " + bounded(entry, 80)}
+		if err := FixtureChildEnvEntry(entry); err != nil {
+			return err
 		}
+		name, _, _ := strings.Cut(entry, "=")
 		if reservedChildEnv[name] {
 			return &Refusal{Text: "fixture child environment may not set " + name}
 		}
+	}
+	return nil
+}
+
+// FixtureChildEnvEntry is the grammar one fixture child environment entry carries. It is
+// exported because the gate's own adapter checks the caller's words for it before its
+// flag parser runs, where an occurrence with no usable value would otherwise disappear;
+// which names an entry may not set is the probe's reserved rule and stays here.
+func FixtureChildEnvEntry(entry string) error {
+	name, _, found := strings.Cut(entry, "=")
+	if !found || !environmentName(name) {
+		return &Usage{Text: "fixture child environment takes NAME=VALUE: " + bounded(entry, 80)}
 	}
 	return nil
 }

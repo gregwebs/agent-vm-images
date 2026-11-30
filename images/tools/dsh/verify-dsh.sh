@@ -12,6 +12,18 @@
 # fixture's own copy instead of an unrelated mount.
 set -eu
 
+# A gate whose zero means "verified" must not reach zero another way. The helper's flag
+# parser answers `-h`/`--help` with its usage line and status 0, and the recipe passes no
+# words at all, so a caller word cannot be allowed to ask for either here.
+for word in "$@"; do
+    case "$word" in
+        -h | --help | --version)
+            echo "verify-dsh.sh: usage: verify-dsh.sh [--fixture-child-env NAME=VALUE]..." >&2
+            exit 2
+            ;;
+    esac
+done
+
 PREFIX=${AGENT_VM_DSH_PREFIX:-/opt/agent-vm/dsh}
 # The command the image links to the installed bin. The production value is fixed by
 # the shared project module; a fixture prefix may point at its own fixture command.

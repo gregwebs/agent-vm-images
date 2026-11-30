@@ -180,3 +180,55 @@ func TestProbeBound(t *testing.T) {
 		t.Errorf("probeBound(60) = %v, want the production deadline to be allowed", err)
 	}
 }
+
+// TestDshVerifyPrescanRefusesWhatTheParserDrops pins the two invocations the flag parser
+// cannot report on. go-arg appends nothing for an occurrence with no value or an empty
+// value and does not consume the word after a bare flag, so without this scan "supplied
+// unusable" would run as "no fixture seam at all"; and it answers help with status 0,
+// which a gate may not report as a verified payload. A malformed argument is usage (2)
+// in every one of these rows, which is what distinguishes them from a flag never supplied.
+func TestDshVerifyPrescanRefusesWhatTheParserDrops(t *testing.T) {
+	for _, testCase := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"bare flag", []string{"dsh-verify", "--fixture-child-env"}, "--fixture-child-env takes NAME=VALUE"},
+		{"empty value", []string{"dsh-verify", "--fixture-child-env="}, "takes NAME=VALUE"},
+		{"no assignment", []string{"dsh-verify", "--fixture-child-env", "NOT_AN_ASSIGNMENT"}, "takes NAME=VALUE"},
+		{"bad name", []string{"dsh-verify", "--fixture-child-env", "1BAD=value"}, "takes NAME=VALUE"},
+		{"empty name", []string{"dsh-verify", "--fixture-child-env", "=value"}, "takes NAME=VALUE"},
+		{"help with the seam", []string{"dsh-verify", "--fixture-child-env", "DSH_WEB_FIXTURE_CASE=valid", "--help"},
+			"--help cannot answer an invocation that names a fixture child environment"},
+		{"seam after help", []string{"dsh-verify", "--help", "--fixture-child-env=DSH_WEB_FIXTURE_CASE=valid"},
+			"--help cannot answer an invocation"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			status, stdout, stderr := runDsh(t, testCase.args)
+			if status != 2 {
+				t.Fatalf("status = %d, want 2 (%q)", status, stderr)
+			}
+			if stdout != "" {
+				t.Fatalf("wrote %q to stdout", stdout)
+			}
+			if !strings.Contains(stderr, testCase.want) {
+				t.Fatalf("stderr = %q, want the refusal containing %q", stderr, testCase.want)
+			}
+		})
+	}
+	// The control: a flag never supplied is not a malformed one. This invocation reaches
+	// the driver, which refuses the missing helper at 1, and the scan must not turn a
+	// well-formed seam into a usage error either.
+	for _, args := range [][]string{
+		{"dsh-verify", "--source", "/nonexistent", "--contract", "/nonexistent",
+			"--prefix", "/nonexistent", "--command", "/nonexistent", "--status-dir", "/nonexistent"},
+		{"dsh-verify", "--source", "/nonexistent", "--contract", "/nonexistent",
+			"--prefix", "/nonexistent", "--command", "/nonexistent", "--status-dir", "/nonexistent",
+			"--fixture-child-env", "DSH_WEB_FIXTURE_DELAY="},
+	} {
+		status, _, stderr := runDsh(t, args)
+		if status != 1 || strings.Contains(stderr, "takes NAME=VALUE") {
+			t.Fatalf("%v: status = %d (%q), want the driver's own refusal at 1", args, status, stderr)
+		}
+	}
+}
