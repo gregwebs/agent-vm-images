@@ -377,7 +377,11 @@ its suite proves a decoy there is never reached. Exit status and diagnostics are
 the predecessors': usage is 2, a refusal is 1 on stderr, and a child keeps its own
 status and its own bytes. One status is the gate's alone: `verify-dsh.sh` refuses
 `-h`, `--help` and `--version` at 2, because the helper's parser answers those with 0
-and a gate's zero means the payload was verified. Two differences are deliberate and
+and a gate's zero means the payload was verified. For the same reason the adapter never
+answers help to an invocation that names the fixture seam, and it refuses an occurrence
+of that flag the parser dropped — comparing the caller's words with the parsed slice, so
+the spelling stays the parser's and no second grammar is written — because "supplied
+unusable" is not the same request as no seam at all. Two differences are deliberate and
 tested: an install hook collapses a preparation failure to 1, as its `*) exit 1` did,
 and a fixture input in a production probe is a refusal (1), while a readiness or
 escalation bound is accepted there because it only limits the run. `dsh` still needs

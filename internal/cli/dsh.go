@@ -441,19 +441,26 @@ func (dshVerifyUsage) Description() string {
 }
 
 func (p *process) runDshVerify(args []string) int {
-	// The parser cannot report two of the shapes below, so they are refused before it
-	// runs; a gate whose zero means "verified" must not reach zero, or an earlier
-	// refusal, by accident.
-	if err := dshVerifyPrescan(args); err != nil {
-		return p.dshFailure(dshVerifyDiagnostics, err)
-	}
 	var usage dshVerifyUsage
 	parser, err := arg.NewParser(arg.Config{Program: "recipe-contract dsh-verify"}, &usage)
 	if err != nil {
 		return p.reportSynchronousFailure(err)
 	}
 	if err := parser.Parse(args); err != nil {
+		// The parser's help is 0, and this gate's 0 means "verified", so help is not
+		// allowed to answer a request that names the fixture seam. The decision is made
+		// here because Parse -- not MustParse -- returns ErrHelp instead of exiting.
+		if errors.Is(err, arg.ErrHelp) && fixtureChildEnvWords(args) > 0 {
+			return p.dshFailure(dshVerifyDiagnostics, &dsh.Usage{Text: dshVerifyHelpWithFixtureSeam})
+		}
 		return p.argFailure(parser, err)
+	}
+	// The parser drops an occurrence it cannot carry a value for: a bare flag, an empty
+	// `=`, or one the caller's `--` took. Presence is counted rather than parsed, so the
+	// equation with the parsed slice is what makes an unusable occurrence visible --
+	// "supplied empty" must not run as "no fixture seam at all".
+	if fixtureChildEnvWords(args) != len(usage.FixtureChildEnv) {
+		return p.dshFailure(dshVerifyDiagnostics, &dsh.Usage{Text: dshVerifyFixtureChildEnv})
 	}
 	options := dsh.VerifyOptions{
 		Source:          usage.Source,
@@ -474,42 +481,26 @@ func (p *process) runDshVerify(args []string) int {
 	return 0
 }
 
-// dshVerifyPrescan refuses what the flag parser cannot report on, before it runs. go-arg
-// appends nothing for a `--fixture-child-env` with no value or an empty one, and does not
-// consume the word after a bare flag either, so the parsed slice cannot tell "never
-// supplied" from "supplied unusable" -- and a malformed invocation is not the same
-// request as no fixture seam at all. Help is the second shape: the parser answers it
-// with status 0, which a gate may not report as a verified payload. A fixture request is
-// never answered with help even when the helper is driven directly, because the help text
-// cannot say what the seam would do.
-func dshVerifyPrescan(args []string) error {
-	help, named := false, false
-	for index := 0; index < len(args); index++ {
-		switch word := args[index]; {
-		case word == "--":
-			// Everything after this is positional words, which this grammar refuses on
-			// its own; they are not flags of this invocation.
-			return nil
-		case word == "-h" || word == "--help":
-			help = true
-		case word == "--fixture-child-env":
-			named = true
-			if index+1 >= len(args) {
-				return &dsh.Usage{Text: "--fixture-child-env takes NAME=VALUE"}
-			}
-			index++
-			if err := dsh.FixtureChildEnvEntry(args[index]); err != nil {
-				return err
-			}
-		case strings.HasPrefix(word, "--fixture-child-env="):
-			named = true
-			if err := dsh.FixtureChildEnvEntry(strings.TrimPrefix(word, "--fixture-child-env=")); err != nil {
-				return err
-			}
+// The adapter's own lines for the two refusals the parser cannot state.
+const (
+	dshVerifyFixtureChildEnv     = "--fixture-child-env takes NAME=VALUE"
+	dshVerifyHelpWithFixtureSeam = "--help cannot answer an invocation that names" +
+		" a fixture child environment"
+)
+
+// fixtureChildEnvWords counts the caller's words that spell the gate's fixture seam, in
+// any spelling: the parser owns the grammar of words, and this only has to agree with it,
+// so a word is normalized to its name by dropping the leading dashes and anything after
+// the first `=`. `-x`, `--x`, `---x` and `--x=v` are therefore one name, and no
+// value-taking rule, `--` handling or early return is restated here. The one
+// over-approximation is a word that another flag takes as its value, which the parser
+// refuses on that flag's own missing value, so the status agrees.
+func fixtureChildEnvWords(args []string) int {
+	count := 0
+	for _, word := range args {
+		if name, _, _ := strings.Cut(strings.TrimLeft(word, "-"), "="); strings.HasPrefix(word, "-") && name == "fixture-child-env" {
+			count++
 		}
 	}
-	if help && named {
-		return &dsh.Usage{Text: "--help cannot answer an invocation that names a fixture child environment"}
-	}
-	return nil
+	return count
 }
