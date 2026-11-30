@@ -346,18 +346,24 @@ teardown that proves nothing survived, and the Linux listener-ownership proof
 through procfs. The ownership proof still fails closed on Linux or in
 production, and only an explicit non-Linux fixture host records a skip. Its
 fixture inputs are flags (`--fixture-child-env NAME=VALUE`, `--fixture-exec-tmpdir`)
-and it reads no environment variable of its own. The gate above it reads no fixture
-environment either (#264, slice 4 of #213): `dsh-verify --fixture-child-env
-NAME=VALUE` is its only channel, `verify-dsh.sh` forwards its caller's argv with its
-own flags last so a caller word can add that seam but never redirect the payload, the
-command, the status record or the helper, and `script/test/dsh-verify.sh` drives every
-web row through it. One rule decides both programs: a production capability refuses
-the input instead of ignoring it, and the gate names that rule as soon as authorization
-reports the capability, before it measures anything. Statuses follow one principle
+and it reads no *fixture* variable of its own: the child allowlist still forwards the
+`PATH`, `LANG`, `LC_ALL` and `TZ` a real `dsh` needs from outside, and it sets every
+other name itself. The gate above it reads no fixture environment either (#264, slice 4
+of #213): `dsh-verify --fixture-child-env NAME=VALUE` is its only channel,
+`verify-dsh.sh` forwards its caller's argv with its own flags last so a caller word can
+add that seam but never redirect the payload, the command, the status record or the
+helper, and `script/test/dsh-verify.sh` drives every web row through it, asserting that
+its own case arrived and that the executed row set is still the five it names. One rule
+decides both programs: a production capability refuses the input instead of ignoring it,
+and the gate names that rule as soon as authorization reports the capability, before it
+measures anything. Statuses follow one principle
 there: a fixture seam is a well-formed request production cannot honour, so it is a
 refusal (1), while a readiness or escalation bound only limits the run and is accepted
-in production. Slice 4 keeps its declared limit: #194's intermittent `EPERM` in the
-`sandbox-error` row is untouched, and the harness itself still moves to Go in slice 5.
+in production. Slice 4 keeps its declared limits: #194's intermittent `EPERM` in the
+`sandbox-error` row is untouched; the gate's own `AGENT_VM_FIXTURE_EXEC_TMPDIR` read is
+gone with no reader left anywhere, so `dsh-verify` can no longer name a fixture exec
+temp parent for its probe (the driver's `--fixture-exec-tmpdir` and the suite's direct
+probe rows are unchanged); and the harness itself still moves to Go in slice 5.
 `check-runtime.mjs` stays Node.
 
 `recipe-contract dsh-install`, `dsh-prepare-lock` and `dsh-verify` replace the
@@ -365,15 +371,17 @@ policy in `images/tools/dsh/{install-dsh.sh,prepare-lock.sh,verify-dsh.sh}`, whi
 remain as entry points that resolve the composed helper through the shared
 project module's `contract-dir` verb; `prepare-lock.sh` and `verify-dsh.sh` pass
 their caller's argv, while `install-dsh.sh` names the container's environment as
-flags. That is a
-deliberate divergence from `install-pnpm.sh`, which falls back to the fixed
-build mount: `dsh-verify.sh` must never execute a helper from a fixed mount, and
+flags. That is a deliberate divergence from `install-pnpm.sh`, which falls back to the
+fixed build mount: `dsh-verify.sh` must never execute a helper from a fixed mount, and
 its suite proves a decoy there is never reached. Exit status and diagnostics are
 the predecessors': usage is 2, a refusal is 1 on stderr, and a child keeps its own
-status and its own bytes. Two differences are deliberate and tested: an install
-hook collapses a preparation failure to 1, as its `*) exit 1` did, and a fixture
-input in a production probe is a refusal (1), while a readiness or escalation bound
-is accepted there because it only limits the run. `dsh` still needs `python3` at
+status and its own bytes. One status is the gate's alone: `verify-dsh.sh` refuses
+`-h`, `--help` and `--version` at 2, because the helper's parser answers those with 0
+and a gate's zero means the payload was verified. Two differences are deliberate and
+tested: an install hook collapses a preparation failure to 1, as its `*) exit 1` did,
+and a fixture input in a production probe is a refusal (1), while a readiness or
+escalation bound is accepted there because it only limits the run. `dsh` still needs
+`python3` at
 install time, because `project.py` is Python until #62.
 
 **Ordering in the entry points.** `contract-dir` now runs before the environment

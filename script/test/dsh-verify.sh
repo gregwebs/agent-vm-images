@@ -92,7 +92,14 @@ WEB_FIXTURE_CASE=""
 # A fixture variable set in the gate's environment. The gate reads no fixture
 # environment, so it must never reach the probe; only the absence row sets it.
 STRAY_FIXTURE_CASE=""
-WEB_ROWS=0
+# The caller words this case hands the gate, ahead of the suite's own fixture flags.
+GATE_CALLER_WORDS=()
+# 1 when the row drives the entry point with exactly its caller words, which is how the
+# help rows are the invocation a person would type.
+GATE_BARE=0
+# Every web row the suite executes, in order; the required set is asserted after the
+# loop, so a row that stops running cannot disappear into a smaller printed count.
+WEB_FIXTURE_ROWS=()
 PNPM_FIXTURE_VERSION_OVERRIDE=""
 PATH_PREFIX=""
 
@@ -110,6 +117,8 @@ new_case() {
     DSH_FIXTURE_VERSION=""
     WEB_FIXTURE_CASE="valid"
     STRAY_FIXTURE_CASE=""
+    GATE_CALLER_WORDS=()
+    GATE_BARE=0
     PNPM_FIXTURE_VERSION_OVERRIDE=""
     PATH_PREFIX=""
     RUN_GATE_CONTRACT="default"
@@ -165,7 +174,8 @@ gate_fixture_flags() {
         --fixture-child-env "DSH_WEB_FIXTURE_PYTHON=$REAL_PYTHON"
         --fixture-child-env "DSH_WEB_FIXTURE_ENV_RECORD=$CASE/child-env"
     )
-    if [ -n "$WEB_FIXTURE_CASE" ]; then
+    if [ "$GATE_BARE" = 1 ]; then GATE_FIXTURE_FLAGS=(); fi
+    if [ -n "$WEB_FIXTURE_CASE" ] && [ "$GATE_BARE" = 0 ]; then
         GATE_FIXTURE_FLAGS+=(--fixture-child-env "DSH_WEB_FIXTURE_CASE=$WEB_FIXTURE_CASE")
     fi
 }
@@ -207,7 +217,8 @@ run_gate() {
         "PNPM_FIXTURE_VERSION=${PNPM_FIXTURE_VERSION_OVERRIDE:-$PNPM_VERSION}" \
         "DSH_FIXTURE_BEHAVIOUR=${DSH_FIXTURE_BEHAVIOUR-}" \
         "DSH_FIXTURE_VERSION=${DSH_FIXTURE_VERSION-}" \
-        sh "$GATE" "${GATE_FIXTURE_FLAGS[@]}" 2>&1)"
+        sh "$GATE" ${GATE_CALLER_WORDS[@]+"${GATE_CALLER_WORDS[@]}"} \
+            ${GATE_FIXTURE_FLAGS[@]+"${GATE_FIXTURE_FLAGS[@]}"} 2>&1)"
     RUN_STATUS=$?
     set -e
 }
@@ -542,7 +553,7 @@ for web in hmr-error sandbox-error early-exit bare-200 wrong-body; do
     new_case "web-$web"
     stage
     WEB_FIXTURE_CASE="$web"
-    WEB_ROWS=$((WEB_ROWS + 1))
+    WEB_FIXTURE_ROWS+=("$web")
     run_gate
     [[ $RUN_STATUS -ne 0 ]] || fail "web fixture $web must fail the gate"
     [[ "$(status_record)" != "installed" ]] || fail "web fixture $web must not record installed"
@@ -551,6 +562,11 @@ for web in hmr-error sandbox-error early-exit bare-200 wrong-body; do
     fixture_child_env | grep -qx "DSH_WEB_FIXTURE_CASE=$web" \
         || fail "web fixture $web must reach the probe as a flag"
 done
+
+# The executed set is written out, not inferred from the loop above: this slice keeps the
+# web row count unchanged, so losing a row (or adding one) has to be an edit here too.
+[[ "${WEB_FIXTURE_ROWS[*]}" == 'hmr-error sandbox-error early-exit bare-200 wrong-body' ]] \
+    || fail "web rows executed were '${WEB_FIXTURE_ROWS[*]}'; the required set is the five cases named here"
 
 # --- the gate reads no fixture environment of its own -----------------------
 
@@ -569,6 +585,71 @@ fixture_child_env | grep -qx 'DSH_WEB_FIXTURE_SCRIPT=.*' \
 if fixture_child_env | grep -q '^DSH_WEB_FIXTURE_CASE='; then
     fail 'the gate forwarded a fixture variable from its own environment'
 fi
+
+# --- the entry point's own values win over the caller's ---------------------
+
+# The gate's authoritative flags come last, so a caller word can neither redirect the
+# payload, the command or the status record nor choose the executed helper, while a
+# fixture entry the caller names still arrives. Reversing that order reddens this row:
+# the caller's `/nonexistent` values would win and nothing would verify.
+new_case entry-point-precedence
+stage
+WEB_FIXTURE_CASE=""
+GATE_CALLER_WORDS=(
+    --source /nonexistent --contract /nonexistent --prefix /nonexistent
+    --command /nonexistent --status-dir /nonexistent
+    --fixture-child-env "DSH_WEB_FIXTURE_CASE=valid")
+run_gate
+[[ $RUN_STATUS -eq 0 ]] || fail "the entry point's own values must win: $RUN_OUTPUT"
+[[ "$(status_record)" == "installed" ]] || fail 'the precedence row must verify and record installed'
+fixture_child_env | grep -qx 'DSH_WEB_FIXTURE_CASE=valid' \
+    || fail "a caller's fixture entry must still reach the probe"
+
+# --- a gate cannot reach zero without verifying -----------------------------
+
+# The helper's own `--help` and its usage line exit 0. Through the gate that zero would
+# read as a pass, so the entry point refuses help and version words itself, with or
+# without a fixture seam beside them.
+for word in --help -h --version; do
+    new_case "entry-point-word$word"
+    stage
+    GATE_BARE=1
+    GATE_CALLER_WORDS=("$word")
+    run_gate
+    [[ $RUN_STATUS -eq 2 ]] || fail "$word must be refused at 2, not reported as a gate outcome: $RUN_OUTPUT"
+    assert_contains "$RUN_OUTPUT" 'verify-dsh.sh: usage:'
+    [[ -z "$(status_record)" ]] || fail "$word must not write a status record"
+done
+
+# The combination the flag parser would answer first: a fixture seam and help in one
+# invocation. Nothing may verify here, and no zero may be reported.
+new_case entry-point-help-with-seam
+stage
+GATE_CALLER_WORDS=(--fixture-child-env "DSH_WEB_FIXTURE_CASE=valid" --help)
+run_gate
+[[ $RUN_STATUS -eq 2 ]] || fail "a fixture seam with help must be refused at 2: $RUN_OUTPUT"
+[[ -z "$(status_record)" ]] || fail 'help must not write a status record'
+
+# --- the adapter refuses what its flag parser drops -------------------------
+
+# A bare `--fixture-child-env` and an empty one both disappear from the parsed struct, so
+# the adapter scans the caller's words first. Through the gate this also keeps the parse
+# from drifting onto the entry point's own following flags.
+for malformed in bare empty; do
+    new_case "adapter-$malformed-fixture-env"
+    stage
+    if [ "$malformed" = bare ]; then
+        # The entry point's own `--source` is the next word, so the bare flag would
+        # otherwise swallow it as a fixture value; the seam is malformed, so the
+        # invocation must not continue as if it had named a legal one.
+        GATE_CALLER_WORDS=(--fixture-child-env)
+    else
+        GATE_CALLER_WORDS=(--fixture-child-env=)
+    fi
+    run_gate
+    [[ $RUN_STATUS -eq 2 ]] || fail "a $malformed --fixture-child-env must be refused at 2: $RUN_OUTPUT"
+    [[ -z "$(status_record)" ]] || fail "a $malformed --fixture-child-env must not write a status record"
+done
 
 # --- the bounded web driver itself ------------------------------------------
 
@@ -745,7 +826,7 @@ grep -Fq 'contract-dir "$PREFIX"' "$GATE" \
     || fail 'the gate names the build-mount contract path'
 
 if [ "$CONTRACT_DECOY_SKIPPED" = 1 ]; then
-    echo "dsh-verify black-box tests passed; skipped: contract-decoy; web rows through --fixture-child-env: $WEB_ROWS"
+    echo "dsh-verify black-box tests passed; skipped: contract-decoy; web rows through --fixture-child-env: ${#WEB_FIXTURE_ROWS[@]}"
 else
-    echo "dsh-verify black-box tests passed; web rows through --fixture-child-env: $WEB_ROWS"
+    echo "dsh-verify black-box tests passed; web rows through --fixture-child-env: ${#WEB_FIXTURE_ROWS[@]}"
 fi
