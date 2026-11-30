@@ -72,6 +72,15 @@ assert_contains() {
     [[ "$1" == *"$2"* ]] || fail "expected output to contain: $2 (got: $1)"
 }
 
+assert_no_status_record() {
+    # A missing record and an empty one are different artefacts, and `-z "$(status_record)"`
+    # passes for both. The path itself is asserted absent, symlink included, and as an `if`
+    # rather than a bare `! test`, which is exempt from errexit.
+    if [ -e "$CASE/status/dsh" ] || [ -L "$CASE/status/dsh" ]; then
+        fail "$1 wrote a status record at $CASE/status/dsh"
+    fi
+}
+
 DSH_VERSION=0.0.0-fixture
 PNPM_VERSION=11.7.0
 CASE=""
@@ -618,7 +627,7 @@ for word in --help -h --version; do
     run_gate
     [[ $RUN_STATUS -eq 2 ]] || fail "$word must be refused at 2, not reported as a gate outcome: $RUN_OUTPUT"
     assert_contains "$RUN_OUTPUT" 'verify-dsh.sh: usage:'
-    [[ -z "$(status_record)" ]] || fail "$word must not write a status record"
+    assert_no_status_record "$word"
 done
 
 # The combination the flag parser would answer first: a fixture seam and help in one
@@ -628,13 +637,13 @@ stage
 GATE_CALLER_WORDS=(--fixture-child-env "DSH_WEB_FIXTURE_CASE=valid" --help)
 run_gate
 [[ $RUN_STATUS -eq 2 ]] || fail "a fixture seam with help must be refused at 2: $RUN_OUTPUT"
-[[ -z "$(status_record)" ]] || fail 'help must not write a status record'
+assert_no_status_record 'a help word with a fixture seam'
 
 # `-- --help` is the divergence the entry point states: it matches the word wherever it
-# appears, where the helper's parser would read it as a positional word and refuse it for
-# that reason instead. Both are 2, so this row asserts the entry point's own diagnostic
-# and that the helper was never resolved -- a bare status check would pass for the wrong
-# reason.
+# appears, where the helper's parser reads it as a positional word and refuses it for that
+# reason instead. Both are 2, so the entry point side is asserted by its own diagnostic and
+# by the helper never being resolved; the helper side is asserted directly below, because a
+# declared divergence that cannot fail on one side stops being a witness on that side.
 new_case entry-point-double-dash-help
 mkdir -p "$CASE/source"
 # A source that records that it ran and answers contract-dir with the real helper, so
@@ -648,6 +657,21 @@ run_gate
 [[ $RUN_STATUS -eq 2 ]] || fail "a help word after -- must be refused by the entry point at 2: $RUN_OUTPUT"
 assert_contains "$RUN_OUTPUT" 'verify-dsh.sh: usage:'
 [[ ! -e "$CASE/project-ran" ]] || fail 'the entry point resolved the helper before refusing a help word'
+
+# The helper's own answer to the same argv: its synopsis and a positional-argument error,
+# at 2, and never the entry point's line. The parse refuses before any path is read, so the
+# payload flags need only be present.
+set +e
+DOUBLE_DASH_OUTPUT="$(env -i PATH="$TEST_ROOT/prerequisites:/usr/bin:/bin" \
+    "$PROBE_HELPER" dsh-verify --source /s --contract /c --prefix /p --command /x \
+    --status-dir "$CASE/status" -- --help 2>&1)"
+DOUBLE_DASH_STATUS=$?
+set -e
+[[ $DOUBLE_DASH_STATUS -eq 2 ]] || fail "the helper must refuse a positional help word at 2: $DOUBLE_DASH_OUTPUT"
+assert_contains "$DOUBLE_DASH_OUTPUT" 'Usage: recipe-contract dsh-verify --source DIR'
+assert_contains "$DOUBLE_DASH_OUTPUT" "too many positional arguments at '--help'"
+[[ "$DOUBLE_DASH_OUTPUT" != *'verify-dsh.sh: usage:'* ]] \
+    || fail 'the helper-side refusal must be its own line, not the entry point usage'
 
 # --- the adapter refuses every unusable fixture seam ------------------------
 
@@ -664,7 +688,7 @@ for occurrence in --fixture-child-env --fixture-child-env= -fixture-child-env= \
     run_gate
     [[ $RUN_STATUS -eq 2 ]] || fail "[$occurrence] must be refused at 2: $RUN_OUTPUT"
     assert_contains "$RUN_OUTPUT" 'fixture-child-env'
-    [[ -z "$(status_record)" ]] || fail "[$occurrence] must not write a status record"
+    assert_no_status_record "[$occurrence]"
 done
 
 for value in '' NOT_AN_ASSIGNMENT =value; do
@@ -674,7 +698,7 @@ for value in '' NOT_AN_ASSIGNMENT =value; do
     run_gate
     [[ $RUN_STATUS -eq 2 ]] || fail "a fixture seam value [$value] must be refused at 2: $RUN_OUTPUT"
     assert_contains "$RUN_OUTPUT" 'takes NAME=VALUE'
-    [[ -z "$(status_record)" ]] || fail "a fixture seam value [$value] must not write a status record"
+    assert_no_status_record "the fixture seam value [$value]"
 done
 
 # --- the bounded web driver itself ------------------------------------------

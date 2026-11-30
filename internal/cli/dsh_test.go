@@ -187,26 +187,25 @@ func TestProbeBound(t *testing.T) {
 // point refuses the same words before it resolves the helper, which is why this program is
 // never the one a shipped gate asks.
 func TestDshVerifyHelpIsNotZero(t *testing.T) {
-	for _, testCase := range []struct {
-		args []string
-		// A version word is not in this grammar, so the parser refuses it as an unknown
-		// argument -- also at 2, and also not zero, but without the usage text.
-		usage bool
-	}{
-		{[]string{"dsh-verify", "--help"}, true},
-		{[]string{"dsh-verify", "-h"}, true},
-		{[]string{"dsh-verify", "--fixture-child-env", "FOO=ok", "--help"}, true},
-		{[]string{"dsh-verify", "--version"}, false},
+	// A version word is not in this grammar, so the parser refuses it as an unknown
+	// argument. That refusal and the help refusal both print the synopsis; help adds the
+	// options list, which is why every row can assert the synopsis and only the help shape
+	// is asserted here by its flag line.
+	for _, args := range [][]string{
+		{"dsh-verify", "--help"},
+		{"dsh-verify", "-h"},
+		{"dsh-verify", "--fixture-child-env", "FOO=ok", "--help"},
+		{"dsh-verify", "--version"},
 	} {
-		status, stdout, stderr := runDsh(t, testCase.args)
+		status, stdout, stderr := runDsh(t, args)
 		if status != 2 {
-			t.Fatalf("%v: status = %d, want 2 (%q)", testCase.args, status, stderr)
+			t.Fatalf("%v: status = %d, want 2 (%q)", args, status, stderr)
 		}
 		if stdout != "" {
-			t.Fatalf("%v: wrote %q to stdout", testCase.args, stdout)
+			t.Fatalf("%v: wrote %q to stdout", args, stdout)
 		}
-		if testCase.usage && !strings.Contains(stderr, "--fixture-child-env NAME=VALUE") {
-			t.Fatalf("%v: stderr = %q, want the usage text with the refusal", testCase.args, stderr)
+		if !strings.Contains(stderr, "--fixture-child-env NAME=VALUE") {
+			t.Fatalf("%v: stderr = %q, want the usage synopsis with the refusal", args, stderr)
 		}
 	}
 }
@@ -260,6 +259,39 @@ func TestDshVerifyRefusesEveryUnusableFixtureSeam(t *testing.T) {
 		code, _, stderr := runDsh(t, args)
 		if code != 1 || strings.Contains(stderr, "takes NAME=VALUE") {
 			t.Fatalf("%v: status = %d (%q), want the driver's own refusal at 1", seam, code, stderr)
+		}
+	}
+}
+
+// TestFixtureChildEnvAppendsInOrder is the repeatability witness: the type is what
+// accumulates, so the parser's own order is the child environment's order, and a duplicate
+// name is decided by it (a later entry wins the child's effective value). Reversing the
+// append is therefore observable, not merely plausible.
+func TestFixtureChildEnvAppendsInOrder(t *testing.T) {
+	var stdout, stderr strings.Builder
+	process := &process{out: newStdout(&stdout), err: newStderr(&stderr),
+		streams: Streams{Out: &stdout, Err: &stderr}}
+	usage := dshVerifyUsage{}
+	parser, err := process.argParser("recipe-contract dsh-verify", &usage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = parser.Parse([]string{"--source", "/s", "--contract", "/c", "--prefix", "/p",
+		"--command", "/x", "--status-dir", "/d",
+		"--fixture-child-env", "FIRST=1",
+		"--fixture-child-env", "SECOND=2",
+		"--fixture-child-env", "FIRST=3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"FIRST=1", "SECOND=2", "FIRST=3"}
+	if len(usage.FixtureChildEnv) != len(want) {
+		t.Fatalf("entries = %v, want %v", usage.FixtureChildEnv, want)
+	}
+	for index, entry := range want {
+		if usage.FixtureChildEnv[index] != entry {
+			t.Fatalf("entries = %v, want %v (the child's effective FIRST depends on it)",
+				usage.FixtureChildEnv, want)
 		}
 	}
 }
