@@ -54,7 +54,9 @@
 //	the grace outlasts a nested helper's escalation           dsh-upgrade.py "the outer grace outlasts the nested helper escalation"
 //	record before kill: a commit cannot win in the grace      publication: TestRecordBeforeKillStopsACommit
 //	the work directory is created and registered in one step  publication: TestGuardRemovesRegisteredScratch
-//	the commit drains a buffered signal before it exits       publication: TestFinishBeforeExitDrainsAPendingSignal
+//	the commit removes with delivery live, then drains        publication: TestCommitRemovalSurvivesASignal, TestFinishBeforeExitDrainsAPendingSignal
+//	a scratch is refused once the signal owns the run         publication: TestNewScratchRefusesAfterTheSignal
+//	(these three are the lifecycle's own subject; #278 designs it as one)
 //	a child group includes its descendants                    publication: TestGuardEndsADescendantInTheChildGroup
 //	a deadline ends the group                                 dshwriter: TestDeadlineEndsTheGrandchild
 //	avm-pin does not link the staging package                 cmd/avm-pin: TestAVMPinDoesNotLinkTheDshStagePackage

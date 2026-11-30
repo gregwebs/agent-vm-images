@@ -26,10 +26,18 @@ package publication
 // # The exit path
 //
 // A commit is the one path that can race a signal at exit, and it does not snapshot a
-// "terminating" flag: FinishBeforeExit ends delivery with `signal.Stop`, joins the watch
-// goroutine, and drains one already-buffered signal synchronously. That signal ends the
-// groups; the decided status stands. After `signal.Stop` no send can occur, so there is
-// no window between a check and a delivery to leave a group alive.
+// "terminating" flag. Removal of the scratch happens with notifications live, so a
+// signal during it is answered by the losing handler (it kills the groups and changes no
+// status) rather than by the default action, and the removal completes. Then
+// FinishBeforeExit ends delivery with `signal.Stop`, joins the watch goroutine, and
+// drains one already-buffered signal synchronously; the decided status stands.
+//
+// The signals channel has capacity one and `os/signal` sends to it without blocking, so a
+// second signal that arrives before the watch reads the first is dropped by the runtime,
+// not queued and not a sender stall. The drain at exit therefore reads at most one, and a
+// signal that arrives while notifications are live is either handled by the watch or is
+// the one the drain handles. This is why the exit path needs one drain rather than a
+// loop, and why it must not stop notifications before the removal.
 //
 // # Which owner decides is its own word
 //
@@ -228,6 +236,12 @@ func (g *Guard) Starting() (func(), bool) {
 func (g *Guard) NewScratch(parent, prefix string) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	// A signal owns the run and its removal pass has already snapshotted the scratch
+	// set; a directory created now would be orphaned. Refusing is the whole rule: there
+	// is no second removal pass to add.
+	if g.state.Load() != int32(stateRunning) {
+		return "", fmt.Errorf("the run's signal already owns the outcome")
+	}
 	work, err := os.MkdirTemp(parent, prefix)
 	if err != nil {
 		return "", err

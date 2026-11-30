@@ -5,9 +5,12 @@ package publication
 // process handler) so the window is named rather than raced.
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -340,8 +343,19 @@ func TestRecordBeforeKillStopsACommit(t *testing.T) {
 	// The publication resumes exactly while the handler is inside the grace, after its
 	// TERM and before its KILL: the window the ordering exists for.
 	guard.terminationHook = func() {
+		// TERM has been sent. A child with the default disposition dies within a
+		// millisecond; the subject is one that is still alive after a settle interval and
+		// through the release of the copy window, which is inside the grace.
+		settle := time.Now().Add(300 * time.Millisecond)
+		for time.Now().Before(settle) {
+			if err := syscall.Kill(-group, 0); err != nil {
+				t.Errorf("the tracked group was gone before the kill: %v", err)
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 		if err := syscall.Kill(-group, 0); err != nil {
-			t.Errorf("the tracked group was gone before the kill: %v", err)
+			t.Errorf("the tracked group was gone at the copy release: %v", err)
 		}
 		close(release)
 	}
@@ -411,6 +425,25 @@ func TestGuardRemovesRegisteredScratch(t *testing.T) {
 	}
 }
 
+// TestNewScratchRefusesAfterTheSignal: a signal that owns the run has already
+// snapshotted the scratch set, so a directory created after that would be orphaned;
+// creation is refused instead, and no second removal pass exists.
+func TestNewScratchRefusesAfterTheSignal(t *testing.T) {
+	guard := newGuard(GuardOptions{})
+	parent := t.TempDir()
+	guard.state.Store(int32(stateSignalAccepted))
+	if _, err := guard.NewScratch(parent, "pin-publish."); err == nil {
+		t.Fatal("a scratch was created after the signal owned the run")
+	}
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("the refused creation left %d entries", len(entries))
+	}
+}
+
 // TestFinishBeforeExitDrainsAPendingSignal: the commit's exit path stops delivery,
 // joins the watch and handles a buffered signal synchronously. The group is ended and
 // the committed outcome is not overridden.
@@ -452,4 +485,123 @@ func TestFinishBeforeExitDrainsAPendingSignal(t *testing.T) {
 	if err := syscall.Kill(-group, 0); err == nil {
 		t.Fatal("the buffered signal left the group alive")
 	}
+}
+
+// TestCommitRemovalSurvivesASignal re-executes this test binary: the child commits a
+// publication, slows its removal, signals itself during it, and must exit with the
+// decided 0, both scratch directories removed, and the tracked group ended. A commit
+// that stops notifications before its removal dies by the default action here.
+func TestCommitRemovalSurvivesASignal(t *testing.T) {
+	if os.Getenv("GUARD_REMOVAL_CHILD") == "1" {
+		commitRemovalChild(t)
+		return
+	}
+	directory := t.TempDir()
+	command := exec.Command(os.Args[0], "-test.run=TestCommitRemovalSurvivesASignal")
+	command.Env = append(os.Environ(), "GUARD_REMOVAL_CHILD=1", "GUARD_REMOVAL_DIR="+directory)
+	var output bytes.Buffer
+	command.Stdout = &output
+	command.Stderr = &output
+	err := command.Run()
+	if exit, ok := err.(*exec.ExitError); ok {
+		t.Fatalf("the child exited %d, want the decided 0 (a default-action signal is the regression):\n%s",
+			exit.ExitCode(), output.String())
+	}
+	if err != nil {
+		t.Fatalf("running the child: %v\n%s", err, output.String())
+	}
+	for _, name := range []string{"owner"} {
+		if _, err := os.Lstat(filepath.Join(directory, name)); err == nil {
+			t.Fatalf("%s survived the commit's removal", name)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(directory, "tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "pin-publish.") {
+			t.Fatalf("the work directory %s survived the commit's removal", entry.Name())
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(directory, "root", "file"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "new\n" {
+		t.Fatalf("the committed destination is %q", raw)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(mustRead(t, filepath.Join(directory, "stubborn.pid")))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if syscall.Kill(pid, 0) != nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("the tracked group %d survived the signal during removal", pid)
+}
+
+// commitRemovalChild is the child half of TestCommitRemovalSurvivesASignal.
+func commitRemovalChild(t *testing.T) {
+	directory := os.Getenv("GUARD_REMOVAL_DIR")
+	root := filepath.Join(directory, "root")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "file"), []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	owner := filepath.Join(directory, "owner")
+	if err := os.Mkdir(owner, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	guard := StartGuard(GuardOptions{Scratch: owner})
+	terminationGrace = 500 * time.Millisecond
+	pidfile := filepath.Join(directory, "stubborn.pid")
+	stubborn := exec.Command("sh", "-c", `trap "" TERM; echo $$ > "$1"; exec sleep 60`, "_", pidfile)
+	stubborn.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := stubborn.Start(); err != nil {
+		t.Fatal(err)
+	}
+	guard.Track(stubborn.Process.Pid)
+	tmp := filepath.Join(directory, "tmp")
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	work, err := guard.NewScratch(tmp, "pin-publish.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := Request{
+		Prefix:   "child: ",
+		Root:     root,
+		TempRoot: filepath.Join(directory, "tmp"),
+		Files:    []Staged{{Path: "file", Raw: []byte("new\n")}},
+	}
+	transaction := request.transaction(work)
+	transaction.adopt(guard)
+	transaction.removeAll = func(path string) error {
+		// The signal lands while the removal is running.
+		time.Sleep(200 * time.Millisecond)
+		return os.RemoveAll(path)
+	}
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+	}()
+	transaction.Run(owner)
+	t.Fatal("Run returned instead of ending the process")
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }

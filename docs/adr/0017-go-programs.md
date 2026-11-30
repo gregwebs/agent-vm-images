@@ -508,9 +508,14 @@ decision and writes nothing. A commit that won the word before the record still 
 the termination to finish before it exits, so no status is reported while a KILL is
 pending. The publication's work directory is created and registered in one operation, so a
 signal before adoption removes it together with the owner scratch. A commit does not
-snapshot a "terminating" flag at exit: it stops signal delivery, joins the watch goroutine
-and drains one buffered signal synchronously — that signal ends the groups and the decided
-status stands. Child
+snapshot a "terminating" flag at exit: it removes the scratch with notifications live (a
+signal there is answered by the losing handler), then stops delivery, joins the watch
+goroutine and drains one buffered signal synchronously — that signal ends the groups and
+the decided status stands. A scratch creation is refused once the signal owns the run, so
+no directory can be orphaned after the removal snapshot. The lifecycle's own design —
+the ordering invariant, the scratch-creation rule and the sustained-survival witness — is
+#278's subject; this PR implements and witnesses it, and a future defect there belongs in
+that issue rather than a sixth round here. Child
 groups are registered before they start (a counted start the handler waits for), a group
 is signalled as a group under one lock and only dropped once `kill -pgid 0` says it is
 empty, and a Go deadline ends the group the same way — a leader that was reaped cannot
