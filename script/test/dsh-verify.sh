@@ -10,8 +10,8 @@
 # trap an old Node produces, print-then-fail, an extra line, a disagreeing slot,
 # a same-version shadow (dsh and pnpm), a wrong bin mapping, a private pnpm, an
 # escaping sandbox, every runtime probe failing in isolation, every adversarial
-# web startup shape, stale status reset, soft-mode invariance, idempotent reruns
-# and caller-HOME isolation.
+# web startup shape, the absence of a fixture environment read, stale status reset,
+# soft-mode invariance, idempotent reruns and caller-HOME isolation.
 
 set -euo pipefail
 
@@ -72,6 +72,15 @@ assert_contains() {
     [[ "$1" == *"$2"* ]] || fail "expected output to contain: $2 (got: $1)"
 }
 
+assert_no_status_record() {
+    # A missing record and an empty one are different artefacts, and `-z "$(status_record)"`
+    # passes for both. The path itself is asserted absent, symlink included, and as an `if`
+    # rather than a bare `! test`, which is exempt from errexit.
+    if [ -e "$CASE/status/dsh" ] || [ -L "$CASE/status/dsh" ]; then
+        fail "$1 wrote a status record at $CASE/status/dsh"
+    fi
+}
+
 DSH_VERSION=0.0.0-fixture
 PNPM_VERSION=11.7.0
 CASE=""
@@ -86,7 +95,20 @@ AGENT_VM_VERSION_PNPM=""
 AGENT_INSTALL_SOFT_FAIL=""
 DSH_FIXTURE_BEHAVIOUR=""
 DSH_FIXTURE_VERSION=""
-DSH_WEB_FIXTURE_CASE=""
+# The web fixture case this case drives through the gate's own flag. Empty means the
+# row names no case at all, which is the absence row's shape.
+WEB_FIXTURE_CASE=""
+# A fixture variable set in the gate's environment. The gate reads no fixture
+# environment, so it must never reach the probe; only the absence row sets it.
+STRAY_FIXTURE_CASE=""
+# The caller words this case hands the gate, ahead of the suite's own fixture flags.
+GATE_CALLER_WORDS=()
+# 1 when the row drives the entry point with exactly its caller words, which is how the
+# help rows are the invocation a person would type.
+GATE_BARE=0
+# Every web row the suite executes, in order; the required set is asserted after the
+# loop, so a row that stops running cannot disappear into a smaller printed count.
+WEB_FIXTURE_ROWS=()
 PNPM_FIXTURE_VERSION_OVERRIDE=""
 PATH_PREFIX=""
 
@@ -102,7 +124,10 @@ new_case() {
     AGENT_INSTALL_SOFT_FAIL=""
     DSH_FIXTURE_BEHAVIOUR=""
     DSH_FIXTURE_VERSION=""
-    DSH_WEB_FIXTURE_CASE="valid"
+    WEB_FIXTURE_CASE="valid"
+    STRAY_FIXTURE_CASE=""
+    GATE_CALLER_WORDS=()
+    GATE_BARE=0
     PNPM_FIXTURE_VERSION_OVERRIDE=""
     PATH_PREFIX=""
     RUN_GATE_CONTRACT="default"
@@ -149,12 +174,38 @@ stage() {
     CONTRACT="$CASE/checkout/recipe-contract"
 }
 
+gate_fixture_flags() {
+    # Every fixture input the web driver needs is a flag this function names, because
+    # the gate reads none of this suite's environment. The fixture records the child
+    # environment it was actually handed, so a row can assert what reached it.
+    GATE_FIXTURE_FLAGS=(
+        --fixture-child-env "DSH_WEB_FIXTURE_SCRIPT=$FIXTURES/web.py"
+        --fixture-child-env "DSH_WEB_FIXTURE_PYTHON=$REAL_PYTHON"
+        --fixture-child-env "DSH_WEB_FIXTURE_ENV_RECORD=$CASE/child-env"
+    )
+    if [ "$GATE_BARE" = 1 ]; then GATE_FIXTURE_FLAGS=(); fi
+    if [ -n "$WEB_FIXTURE_CASE" ] && [ "$GATE_BARE" = 0 ]; then
+        GATE_FIXTURE_FLAGS+=(--fixture-child-env "DSH_WEB_FIXTURE_CASE=$WEB_FIXTURE_CASE")
+    fi
+}
+
+fixture_child_env() {
+    cat "$CASE/child-env" 2>/dev/null || true
+}
+
 run_gate() {
     # The contract directory is the only caller-selected input that executes code,
     # so one case runs the gate with it unset: the gate must then derive the
     # authorized directory itself instead of falling back to a fixed mount path.
     local -a contract_env=("AGENT_VM_CONTRACT_DIR=$CONTRACT")
     if [ "$RUN_GATE_CONTRACT" = "unset" ]; then contract_env=(); fi
+    # A fixture variable in this process's environment is what the gate must not
+    # forward. Only the absence row sets one, and it asserts the child never saw it.
+    local -a stray_env=()
+    if [ -n "$STRAY_FIXTURE_CASE" ]; then
+        stray_env=("DSH_WEB_FIXTURE_CASE=$STRAY_FIXTURE_CASE")
+    fi
+    gate_fixture_flags
     set +e
     RUN_OUTPUT="$(env -i \
         "PATH=${PATH_PREFIX:+$PATH_PREFIX:}$CASE/bin:$TEST_ROOT/prerequisites:/usr/bin:/bin" \
@@ -165,6 +216,7 @@ run_gate() {
         "AGENT_VM_DSH_SOURCE_DIR=${CASE_SOURCE_DIR:-$SOURCE_DIR}" \
         "AGENT_VM_DSH_COMMAND=$CASE/bin/dsh" \
         ${contract_env[@]+"${contract_env[@]}"} \
+        ${stray_env[@]+"${stray_env[@]}"} \
         "AGENT_VM_INSTALL_STATUS_DIR=$CASE/status" \
         "AGENT_VM_VERSION_DSH=${AGENT_VM_VERSION_DSH-}" \
         "AGENT_VM_VERSION_PNPM=${AGENT_VM_VERSION_PNPM-}" \
@@ -174,10 +226,8 @@ run_gate() {
         "PNPM_FIXTURE_VERSION=${PNPM_FIXTURE_VERSION_OVERRIDE:-$PNPM_VERSION}" \
         "DSH_FIXTURE_BEHAVIOUR=${DSH_FIXTURE_BEHAVIOUR-}" \
         "DSH_FIXTURE_VERSION=${DSH_FIXTURE_VERSION-}" \
-        "DSH_WEB_FIXTURE_CASE=${DSH_WEB_FIXTURE_CASE:-valid}" \
-        "DSH_WEB_FIXTURE_SCRIPT=$FIXTURES/web.py" \
-        "DSH_WEB_FIXTURE_PYTHON=$REAL_PYTHON" \
-        sh "$GATE" 2>&1)"
+        sh "$GATE" ${GATE_CALLER_WORDS[@]+"${GATE_CALLER_WORDS[@]}"} \
+            ${GATE_FIXTURE_FLAGS[@]+"${GATE_FIXTURE_FLAGS[@]}"} 2>&1)"
     RUN_STATUS=$?
     set -e
 }
@@ -511,10 +561,144 @@ done
 for web in hmr-error sandbox-error early-exit bare-200 wrong-body; do
     new_case "web-$web"
     stage
-    DSH_WEB_FIXTURE_CASE="$web"
+    WEB_FIXTURE_CASE="$web"
+    WEB_FIXTURE_ROWS+=("$web")
     run_gate
     [[ $RUN_STATUS -ne 0 ]] || fail "web fixture $web must fail the gate"
     [[ "$(status_record)" != "installed" ]] || fail "web fixture $web must not record installed"
+    # The row proves its own channel: the case travelled as a flag, not as an
+    # inherited variable, so the child's recorded environment holds it.
+    fixture_child_env | grep -qx "DSH_WEB_FIXTURE_CASE=$web" \
+        || fail "web fixture $web must reach the probe as a flag"
+done
+
+# The executed set is written out, not inferred from the loop above: this slice keeps the
+# web row count unchanged, so losing a row (or adding one) has to be an edit here too.
+[[ "${WEB_FIXTURE_ROWS[*]}" == 'hmr-error sandbox-error early-exit bare-200 wrong-body' ]] \
+    || fail "web rows executed were '${WEB_FIXTURE_ROWS[*]}'; the required set is the five cases named here"
+
+# --- the gate reads no fixture environment of its own -----------------------
+
+# A fixture variable in the gate's environment is what this slice removes: the flag is
+# the only channel, so the child environment is exactly what the caller named. The
+# stray value is a failing case, so a gate that forwarded it could not pass this row
+# by accident.
+new_case web-absent-fixture-environment
+stage
+WEB_FIXTURE_CASE=""
+STRAY_FIXTURE_CASE=sandbox-error
+run_gate
+[[ $RUN_STATUS -eq 0 ]] || fail "a stray fixture variable must not change the outcome: $RUN_OUTPUT"
+fixture_child_env | grep -qx 'DSH_WEB_FIXTURE_SCRIPT=.*' \
+    || fail 'the fixture recorded no child environment, so the absence check proves nothing'
+if fixture_child_env | grep -q '^DSH_WEB_FIXTURE_CASE='; then
+    fail 'the gate forwarded a fixture variable from its own environment'
+fi
+
+# --- the entry point's own values win over the caller's ---------------------
+
+# The gate's authoritative flags come last, so a caller word can neither redirect the
+# payload, the command or the status record nor choose the executed helper, while a
+# fixture entry the caller names still arrives. Reversing that order reddens this row:
+# the caller's `/nonexistent` values would win and nothing would verify.
+new_case entry-point-precedence
+stage
+WEB_FIXTURE_CASE=""
+GATE_CALLER_WORDS=(
+    --source /nonexistent --contract /nonexistent --prefix /nonexistent
+    --command /nonexistent --status-dir /nonexistent
+    --fixture-child-env "DSH_WEB_FIXTURE_CASE=valid")
+run_gate
+[[ $RUN_STATUS -eq 0 ]] || fail "the entry point's own values must win: $RUN_OUTPUT"
+[[ "$(status_record)" == "installed" ]] || fail 'the precedence row must verify and record installed'
+fixture_child_env | grep -qx 'DSH_WEB_FIXTURE_CASE=valid' \
+    || fail "a caller's fixture entry must still reach the probe"
+
+# --- a gate cannot reach zero without verifying -----------------------------
+
+# The helper's own `--help` and its usage line exit 0. Through the gate that zero would
+# read as a pass, so the entry point refuses help and version words itself, with or
+# without a fixture seam beside them.
+for word in --help -h --version; do
+    new_case "entry-point-word$word"
+    stage
+    GATE_BARE=1
+    GATE_CALLER_WORDS=("$word")
+    run_gate
+    [[ $RUN_STATUS -eq 2 ]] || fail "$word must be refused at 2, not reported as a gate outcome: $RUN_OUTPUT"
+    assert_contains "$RUN_OUTPUT" 'verify-dsh.sh: usage:'
+    assert_no_status_record "$word"
+done
+
+# The combination the flag parser would answer first: a fixture seam and help in one
+# invocation. Nothing may verify here, and no zero may be reported.
+new_case entry-point-help-with-seam
+stage
+GATE_CALLER_WORDS=(--fixture-child-env "DSH_WEB_FIXTURE_CASE=valid" --help)
+run_gate
+[[ $RUN_STATUS -eq 2 ]] || fail "a fixture seam with help must be refused at 2: $RUN_OUTPUT"
+assert_no_status_record 'a help word with a fixture seam'
+
+# `-- --help` is the divergence the entry point states: it matches the word wherever it
+# appears, where the helper's parser reads it as a positional word and refuses it for that
+# reason instead. Both are 2, so the entry point side is asserted by its own diagnostic and
+# by the helper never being resolved; the helper side is asserted directly below, because a
+# declared divergence that cannot fail on one side stops being a witness on that side.
+new_case entry-point-double-dash-help
+mkdir -p "$CASE/source"
+# A source that records that it ran and answers contract-dir with the real helper, so
+# reaching it is visible and a gate that ran the helper anyway still closes cleanly.
+printf 'import pathlib, sys\npathlib.Path(%s).write_text("ran")\nif sys.argv[1] == "contract-dir":\n    print(%s)\nsys.exit(0)\n' \
+    "'$CASE/project-ran'" "'$CONTRACT_CONTEXT/out'" >"$CASE/source/project.py"
+CASE_SOURCE_DIR="$CASE/source"
+GATE_BARE=1
+GATE_CALLER_WORDS=(-- --help)
+run_gate
+[[ $RUN_STATUS -eq 2 ]] || fail "a help word after -- must be refused by the entry point at 2: $RUN_OUTPUT"
+assert_contains "$RUN_OUTPUT" 'verify-dsh.sh: usage:'
+[[ ! -e "$CASE/project-ran" ]] || fail 'the entry point resolved the helper before refusing a help word'
+
+# The helper's own answer to the same argv: its synopsis and a positional-argument error,
+# at 2, and never the entry point's line. The parse refuses before any path is read, so the
+# payload flags need only be present.
+set +e
+DOUBLE_DASH_OUTPUT="$(env -i PATH="$TEST_ROOT/prerequisites:/usr/bin:/bin" \
+    "$PROBE_HELPER" dsh-verify --source /s --contract /c --prefix /p --command /x \
+    --status-dir "$CASE/status" -- --help 2>&1)"
+DOUBLE_DASH_STATUS=$?
+set -e
+[[ $DOUBLE_DASH_STATUS -eq 2 ]] || fail "the helper must refuse a positional help word at 2: $DOUBLE_DASH_OUTPUT"
+assert_contains "$DOUBLE_DASH_OUTPUT" 'Usage: recipe-contract dsh-verify --source DIR'
+assert_contains "$DOUBLE_DASH_OUTPUT" "too many positional arguments at '--help'"
+[[ "$DOUBLE_DASH_OUTPUT" != *'verify-dsh.sh: usage:'* ]] \
+    || fail 'the helper-side refusal must be its own line, not the entry point usage'
+
+# --- the adapter refuses every unusable fixture seam ------------------------
+
+# The parser owns presence: an occurrence with no value is its own `missing value` usage,
+# and one whose value is not NAME=VALUE is refused by the single value grammar as the
+# parser hands it over. Through the entry point a bare flag is the case where its own
+# following `--source` would otherwise be read as the value. Every shape is usage (2) with
+# nothing measured, so no status record may appear.
+for occurrence in --fixture-child-env --fixture-child-env= -fixture-child-env= \
+    ---fixture-child-env=; do
+    new_case "adapter-occurrence$occurrence"
+    stage
+    GATE_CALLER_WORDS=("$occurrence")
+    run_gate
+    [[ $RUN_STATUS -eq 2 ]] || fail "[$occurrence] must be refused at 2: $RUN_OUTPUT"
+    assert_contains "$RUN_OUTPUT" 'fixture-child-env'
+    assert_no_status_record "[$occurrence]"
+done
+
+for value in '' NOT_AN_ASSIGNMENT =value; do
+    new_case "adapter-value$(printf '%s' "$value" | tr -c 'A-Za-z0-9' '_')"
+    stage
+    GATE_CALLER_WORDS=(--fixture-child-env "$value")
+    run_gate
+    [[ $RUN_STATUS -eq 2 ]] || fail "a fixture seam value [$value] must be refused at 2: $RUN_OUTPUT"
+    assert_contains "$RUN_OUTPUT" 'takes NAME=VALUE'
+    assert_no_status_record "the fixture seam value [$value]"
 done
 
 # --- the bounded web driver itself ------------------------------------------
@@ -692,7 +876,7 @@ grep -Fq 'contract-dir "$PREFIX"' "$GATE" \
     || fail 'the gate names the build-mount contract path'
 
 if [ "$CONTRACT_DECOY_SKIPPED" = 1 ]; then
-    echo 'dsh-verify black-box tests passed; skipped: contract-decoy'
+    echo "dsh-verify black-box tests passed; skipped: contract-decoy; web rows through --fixture-child-env: ${#WEB_FIXTURE_ROWS[@]}"
 else
-    echo 'dsh-verify black-box tests passed'
+    echo "dsh-verify black-box tests passed; web rows through --fixture-child-env: ${#WEB_FIXTURE_ROWS[@]}"
 fi

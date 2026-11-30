@@ -180,3 +180,118 @@ func TestProbeBound(t *testing.T) {
 		t.Errorf("probeBound(60) = %v, want the production deadline to be allowed", err)
 	}
 }
+
+// TestDshVerifyHelpIsNotZero pins the gate's zero rule at the adapter too. The parser
+// answers help with status 0, and this command's 0 means the payload was verified, so
+// help is a usage answer at 2 -- with the usage text, so a caller loses nothing. The entry
+// point refuses the same words before it resolves the helper, which is why this program is
+// never the one a shipped gate asks.
+func TestDshVerifyHelpIsNotZero(t *testing.T) {
+	// A version word is not in this grammar, so the parser refuses it as an unknown
+	// argument. That refusal and the help refusal both print the synopsis; help adds the
+	// options list, which is why every row can assert the synopsis and only the help shape
+	// is asserted here by its flag line.
+	for _, args := range [][]string{
+		{"dsh-verify", "--help"},
+		{"dsh-verify", "-h"},
+		{"dsh-verify", "--fixture-child-env", "FOO=ok", "--help"},
+		{"dsh-verify", "--version"},
+	} {
+		status, stdout, stderr := runDsh(t, args)
+		if status != 2 {
+			t.Fatalf("%v: status = %d, want 2 (%q)", args, status, stderr)
+		}
+		if stdout != "" {
+			t.Fatalf("%v: wrote %q to stdout", args, stdout)
+		}
+		if !strings.Contains(stderr, "--fixture-child-env NAME=VALUE") {
+			t.Fatalf("%v: stderr = %q, want the usage synopsis with the refusal", args, stderr)
+		}
+	}
+}
+
+// TestDshVerifyRefusesEveryUnusableFixtureSeam is the value grammar's half, now that the
+// parser owns presence: a value the parser cannot take is `missing value for`, an entry the
+// grammar refuses is `fixture child environment takes NAME=VALUE`, and both are usage (2)
+// with nothing measured. The slice type appends per occurrence, so the legal spellings and
+// the suite's legal empty value still reach the driver.
+func TestDshVerifyRefusesEveryUnusableFixtureSeam(t *testing.T) {
+	status := filepath.Join(t.TempDir(), "status")
+	base := []string{"dsh-verify", "--source", "/nonexistent", "--contract", "/nonexistent",
+		"--prefix", "/nonexistent", "--command", "/nonexistent", "--status-dir", status}
+	for _, occurrence := range [][]string{
+		{"--fixture-child-env"},
+		{"--fixture-child-env="},
+		{"-fixture-child-env="},
+		{"---fixture-child-env="},
+		{"--fixture-child-env", ""},
+		{"--fixture-child-env", "NOT_AN_ASSIGNMENT"},
+		{"--fixture-child-env", "=value"},
+		{"--fixture-child-env", "1BAD=value"},
+	} {
+		args := append(append([]string{}, base...), occurrence...)
+		code, stdout, stderr := runDsh(t, args)
+		if code != 2 {
+			t.Fatalf("%v: status = %d, want 2 (%q)", occurrence, code, stderr)
+		}
+		if stdout != "" {
+			t.Fatalf("%v: wrote %q to stdout", occurrence, stdout)
+		}
+		if !strings.Contains(stderr, "fixture-child-env") {
+			t.Fatalf("%v: stderr = %q, want a refusal naming the flag", occurrence, stderr)
+		}
+		// A refusal is not a measurement: neither the record nor its directory appears.
+		if _, err := os.Stat(status); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%v: wrote a status record (%v)", occurrence, err)
+		}
+	}
+	// The controls keep the seam's meanings: the attached `=` whose value is the next word,
+	// several occurrences, a legal empty value, and no seam at all. Each reaches the driver,
+	// which refuses the missing helper at 1 -- never the usage this test pins.
+	for _, seam := range [][]string{
+		{"--fixture-child-env=", "FOO=bar"},
+		{"--fixture-child-env", "FOO=bar", "--fixture-child-env", "BAZ=qux"},
+		{"--fixture-child-env", "DSH_WEB_FIXTURE_DELAY="},
+		{"--fixture-child-env", "FOO=--help"},
+		{},
+	} {
+		args := append(append([]string{}, base...), seam...)
+		code, _, stderr := runDsh(t, args)
+		if code != 1 || strings.Contains(stderr, "takes NAME=VALUE") {
+			t.Fatalf("%v: status = %d (%q), want the driver's own refusal at 1", seam, code, stderr)
+		}
+	}
+}
+
+// TestFixtureChildEnvAppendsInOrder is the repeatability witness: the type is what
+// accumulates, so the parser's own order is the child environment's order, and a duplicate
+// name is decided by it (a later entry wins the child's effective value). Reversing the
+// append is therefore observable, not merely plausible.
+func TestFixtureChildEnvAppendsInOrder(t *testing.T) {
+	var stdout, stderr strings.Builder
+	process := &process{out: newStdout(&stdout), err: newStderr(&stderr),
+		streams: Streams{Out: &stdout, Err: &stderr}}
+	usage := dshVerifyUsage{}
+	parser, err := process.argParser("recipe-contract dsh-verify", &usage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = parser.Parse([]string{"--source", "/s", "--contract", "/c", "--prefix", "/p",
+		"--command", "/x", "--status-dir", "/d",
+		"--fixture-child-env", "FIRST=1",
+		"--fixture-child-env", "SECOND=2",
+		"--fixture-child-env", "FIRST=3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"FIRST=1", "SECOND=2", "FIRST=3"}
+	if len(usage.FixtureChildEnv) != len(want) {
+		t.Fatalf("entries = %v, want %v", usage.FixtureChildEnv, want)
+	}
+	for index, entry := range want {
+		if usage.FixtureChildEnv[index] != entry {
+			t.Fatalf("entries = %v, want %v (the child's effective FIRST depends on it)",
+				usage.FixtureChildEnv, want)
+		}
+	}
+}

@@ -421,7 +421,9 @@ func (p *process) runDshPrepareLock(args []string) int {
 const dshPrepareUsageText = "dsh-prepare-lock: usage: recipe-contract dsh-prepare-lock --source DIR" +
 	" --contract DIR PREFIX DSH_VERSION PNPM_VERSION [--refresh-lock]\n"
 
-// dshVerifyUsage is the installed-payload gate.
+// dshVerifyUsage is the installed-payload gate. Its one fixture input is a flag, for
+// the same reason the probe's are: production refuses it instead of inheriting a
+// fixture variable from its environment.
 type dshVerifyUsage struct {
 	dshPaths
 	Prefix      string `arg:"--prefix,required" placeholder:"DIR" help:"the installed payload"`
@@ -429,6 +431,26 @@ type dshVerifyUsage struct {
 	StatusDir   string `arg:"--status-dir,required" placeholder:"DIR" help:"the install-status directory"`
 	DshVersion  string `arg:"--dsh-version" placeholder:"EXACT" help:"the layer's requested dsh slot"`
 	PnpmVersion string `arg:"--pnpm-version" placeholder:"EXACT" help:"the layer's requested pnpm slot"`
+	// A gate fixture drives the web readiness driver through this seam; production
+	// never reaches the probe with one, because the package refuses it.
+	FixtureChildEnv FixtureChildEnv `arg:"--fixture-child-env" placeholder:"NAME=VALUE" help:"one extra child environment entry (fixture only)"`
+}
+
+// FixtureChildEnv is the gate's fixture seam as the parser hands it over: one appended
+// entry per occurrence, each validated by the package's single statement of that grammar.
+// A named slice type with UnmarshalText is what keeps the parser the owner of the words:
+// it is a scalar flag to go-arg, so the parser itself requires a value -- `missing value
+// for --fixture-child-env` -- and this type refuses an unusable one, while the
+// occurrences still accumulate.
+type FixtureChildEnv []string
+
+func (environment *FixtureChildEnv) UnmarshalText(text []byte) error {
+	entry := string(text)
+	if err := dsh.FixtureChildEnvEntry(entry); err != nil {
+		return err
+	}
+	*environment = append(*environment, entry)
+	return nil
 }
 
 func (dshVerifyUsage) Description() string {
@@ -437,24 +459,36 @@ func (dshVerifyUsage) Description() string {
 
 func (p *process) runDshVerify(args []string) int {
 	var usage dshVerifyUsage
-	parser, err := arg.NewParser(arg.Config{Program: "recipe-contract dsh-verify"}, &usage)
+	// The shared parser config, so a usage refusal reaches this process's own stderr and
+	// its status is the one returned here: `argFailure` needs the parser not to exit, or
+	// the two refusals below would be unreachable in a test.
+	parser, err := p.argParser("recipe-contract dsh-verify", &usage)
 	if err != nil {
 		return p.reportSynchronousFailure(err)
 	}
 	if err := parser.Parse(args); err != nil {
+		// Help is a usage answer with status 0, and this gate's 0 means the payload was
+		// verified. Parse -- not MustParse -- returns ErrHelp instead of exiting, so the
+		// status is this program's to choose, and the usage text is delivered with the
+		// refusal rather than instead of it.
+		if errors.Is(err, arg.ErrHelp) {
+			parser.WriteHelp(p.streams.Err)
+			return 2
+		}
 		return p.argFailure(parser, err)
 	}
 	options := dsh.VerifyOptions{
-		Source:    usage.Source,
-		Contract:  usage.Contract,
-		Prefix:    usage.Prefix,
-		Command:   usage.Command,
-		StatusDir: usage.StatusDir,
-		DshSlot:   usage.DshVersion,
-		PnpmSlot:  usage.PnpmVersion,
-		Access:    p.env.Environment,
-		Out:       p.streams.Out,
-		Err:       p.streams.Err,
+		Source:          usage.Source,
+		Contract:        usage.Contract,
+		Prefix:          usage.Prefix,
+		Command:         usage.Command,
+		StatusDir:       usage.StatusDir,
+		DshSlot:         usage.DshVersion,
+		PnpmSlot:        usage.PnpmVersion,
+		FixtureChildEnv: []string(usage.FixtureChildEnv),
+		Access:          p.env.Environment,
+		Out:             p.streams.Out,
+		Err:             p.streams.Err,
 	}
 	if err := dsh.Verify(context.Background(), options); err != nil {
 		return p.dshFailure(dshVerifyDiagnostics, err)

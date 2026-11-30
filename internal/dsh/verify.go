@@ -25,8 +25,13 @@ type VerifyOptions struct {
 	// the effective selection, or the gate would verify the wrong thing.
 	DshSlot  string
 	PnpmSlot string
-	Access   toolaccess.Environment
-	Out, Err io.Writer
+	// FixtureChildEnv is the web fixture's seam: the child environment entries this
+	// invocation names. It is the only channel a fixture input has — this gate reads
+	// no fixture variable of its own — and production refuses it rather than
+	// ignoring it.
+	FixtureChildEnv []string
+	Access          toolaccess.Environment
+	Out, Err        io.Writer
 	// HTTPProbe is the readiness driver. Nil runs the real one; the package tests
 	// substitute a recorder so the gate's ordering is provable without a browser.
 	HTTPProbe func(ctx context.Context, options ProbeOptions) ([]byte, error)
@@ -89,6 +94,12 @@ func Verify(ctx context.Context, options VerifyOptions) (failure error) {
 	if err != nil {
 		reportChildFailure(options.Err, err)
 		return refusal("dsh: prefix, command or status destination is not authorized")
+	}
+	// The probe states this rule and would refuse there anyway; naming it here, as soon
+	// as the capability is known, keeps a production invocation from measuring a
+	// payload before it reports the refusal.
+	if err := refuseProductionFixtureChildEnv(facts.Production, options.FixtureChildEnv); err != nil {
+		return err
 	}
 	basePnpm, err := pnpm.PinVersion(facts.BasePin)
 	if err != nil {
@@ -285,9 +296,8 @@ func runRuntimeProbes(ctx context.Context, options VerifyOptions, stdoutFile, st
 }
 
 // runWebProbe runs the bounded readiness driver. The child environment the fixture
-// needs is named per invocation: this is the one place the dsh layer's existing
-// `DSH_WEB_FIXTURE_` boundary crosses into the probe, and it crosses as flags so the
-// probe itself has no environment seam.
+// needs is named per invocation — the gate's own flag — so neither this program nor the
+// probe has an environment seam a production run could inherit a fixture input from.
 func runWebProbe(ctx context.Context, options VerifyOptions, work string) error {
 	probe := options.HTTPProbe
 	if probe == nil {
@@ -300,12 +310,11 @@ func runWebProbe(ctx context.Context, options VerifyOptions, work string) error 
 	bounded, cancel := context.WithTimeout(ctx, webTimeout)
 	defer cancel()
 	report, err := probe(bounded, ProbeOptions{
-		Source:            options.Source,
-		Prefix:            options.Prefix,
-		Command:           options.Command,
-		ScratchRoot:       scratch,
-		FixtureExecTmpdir: os.Getenv("AGENT_VM_FIXTURE_EXEC_TMPDIR"),
-		FixtureChildEnv:   fixtureChildEnvironment(),
+		Source:          options.Source,
+		Prefix:          options.Prefix,
+		Command:         options.Command,
+		ScratchRoot:     scratch,
+		FixtureChildEnv: options.FixtureChildEnv,
 	})
 	if writeErr := writeFile(filepath.Join(work, "web.json"), string(report)); writeErr != nil {
 		return writeErr
@@ -322,18 +331,6 @@ func runWebProbe(ctx context.Context, options VerifyOptions, work string) error 
 		return err
 	}
 	return nil
-}
-
-// fixtureChildEnvironment is every `DSH_WEB_FIXTURE_` entry of this process's
-// environment, handed to the probe as one flag per entry.
-func fixtureChildEnvironment() []string {
-	environment := []string{}
-	for _, entry := range os.Environ() {
-		if strings.HasPrefix(entry, "DSH_WEB_FIXTURE_") {
-			environment = append(environment, entry)
-		}
-	}
-	return environment
 }
 
 // auditAccess runs one tool-access audit and prints the ok line the build log reads.
