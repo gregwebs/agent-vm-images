@@ -338,9 +338,9 @@ func probeSeam(production bool, options ProbeOptions) error {
 }
 
 // FixtureChildEnvEntry is the grammar one fixture child environment entry carries. It is
-// exported because the gate's own adapter checks the caller's words for it before its
-// flag parser runs, where an occurrence with no usable value would otherwise disappear;
-// which names an entry may not set is the probe's reserved rule and stays here.
+// exported because the gate's adapter validates every occurrence with it as the parser
+// hands the value over, so one grammar serves both programs; which names an entry may not
+// set is the probe's reserved rule and stays here.
 func FixtureChildEnvEntry(entry string) error {
 	name, _, found := strings.Cut(entry, "=")
 	if !found || !environmentName(name) {

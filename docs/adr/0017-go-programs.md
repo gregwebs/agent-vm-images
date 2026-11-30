@@ -375,18 +375,18 @@ flags. That is a deliberate divergence from `install-pnpm.sh`, which falls back 
 fixed build mount: `dsh-verify.sh` must never execute a helper from a fixed mount, and
 its suite proves a decoy there is never reached. Exit status and diagnostics are
 the predecessors': usage is 2, a refusal is 1 on stderr, and a child keeps its own
-status and its own bytes. One status is the gate's alone: `verify-dsh.sh` refuses
-`-h`, `--help` and `--version` at 2, because the helper's parser answers those with 0
-and a gate's zero means the payload was verified. For the same reason the adapter never
-answers help to an invocation that names the fixture seam, and it refuses an occurrence
-of that flag the parser dropped — comparing the caller's words with the parsed slice, so
-the spelling stays the parser's and no second grammar is written — because "supplied
-unusable" is not the same request as no seam at all. Two differences are deliberate and
-tested: an install hook collapses a preparation failure to 1, as its `*) exit 1` did,
-and a fixture input in a production probe is a refusal (1), while a readiness or
-escalation bound is accepted there because it only limits the run. `dsh` still needs
-`python3` at
-install time, because `project.py` is Python until #62.
+status and its own bytes. One status is the gate's alone: `verify-dsh.sh` and the helper
+it execs both refuse `-h`, `--help` and `--version` at 2, with the usage text, because a
+gate's zero means the payload was verified; the entry point refuses those words first, so
+the answer does not depend on a helper it has not located. The fixture seam's words are
+the parser's, not a second grammar's: its value is a type whose `UnmarshalText` calls the
+package's one grammar (`FixtureChildEnvEntry`) and appends, so the parser itself requires
+a value (`missing value for --fixture-child-env`), an unusable one is usage, and
+repeatability survives. Two differences are deliberate and tested: an install hook
+collapses a preparation failure to 1, as its `*) exit 1` did, and a fixture input in a
+production probe is a refusal (1), while a readiness or escalation bound is accepted
+there because it only limits the run. `dsh` still needs `python3` at install time,
+because `project.py` is Python until #62.
 
 **Ordering in the entry points.** `contract-dir` now runs before the environment
 guard, because the entry point has to locate the helper before it can exec it, and

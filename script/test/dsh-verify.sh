@@ -649,12 +649,13 @@ run_gate
 assert_contains "$RUN_OUTPUT" 'verify-dsh.sh: usage:'
 [[ ! -e "$CASE/project-ran" ]] || fail 'the entry point resolved the helper before refusing a help word'
 
-# --- the adapter refuses what its flag parser drops -------------------------
+# --- the adapter refuses every unusable fixture seam ------------------------
 
-# An occurrence with no usable value disappears from the parsed struct, so the adapter
-# counts the caller's words and requires the count to agree with the parsed slice. Each
-# spelling of the flag is covered here through the entry point; a bare flag is the case
-# where the entry point's own following `--source` would otherwise be read as its value.
+# The parser owns presence: an occurrence with no value is its own `missing value` usage,
+# and one whose value is not NAME=VALUE is refused by the single value grammar as the
+# parser hands it over. Through the entry point a bare flag is the case where its own
+# following `--source` would otherwise be read as the value. Every shape is usage (2) with
+# nothing measured, so no status record may appear.
 for occurrence in --fixture-child-env --fixture-child-env= -fixture-child-env= \
     ---fixture-child-env=; do
     new_case "adapter-occurrence$occurrence"
@@ -662,8 +663,18 @@ for occurrence in --fixture-child-env --fixture-child-env= -fixture-child-env= \
     GATE_CALLER_WORDS=("$occurrence")
     run_gate
     [[ $RUN_STATUS -eq 2 ]] || fail "[$occurrence] must be refused at 2: $RUN_OUTPUT"
-    assert_contains "$RUN_OUTPUT" '--fixture-child-env takes NAME=VALUE'
+    assert_contains "$RUN_OUTPUT" 'fixture-child-env'
     [[ -z "$(status_record)" ]] || fail "[$occurrence] must not write a status record"
+done
+
+for value in '' NOT_AN_ASSIGNMENT =value; do
+    new_case "adapter-value$(printf '%s' "$value" | tr -c 'A-Za-z0-9' '_')"
+    stage
+    GATE_CALLER_WORDS=(--fixture-child-env "$value")
+    run_gate
+    [[ $RUN_STATUS -eq 2 ]] || fail "a fixture seam value [$value] must be refused at 2: $RUN_OUTPUT"
+    assert_contains "$RUN_OUTPUT" 'takes NAME=VALUE'
+    [[ -z "$(status_record)" ]] || fail "a fixture seam value [$value] must not write a status record"
 done
 
 # --- the bounded web driver itself ------------------------------------------

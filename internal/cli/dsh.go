@@ -433,7 +433,24 @@ type dshVerifyUsage struct {
 	PnpmVersion string `arg:"--pnpm-version" placeholder:"EXACT" help:"the layer's requested pnpm slot"`
 	// A gate fixture drives the web readiness driver through this seam; production
 	// never reaches the probe with one, because the package refuses it.
-	FixtureChildEnv []string `arg:"--fixture-child-env,separate" placeholder:"NAME=VALUE" help:"one extra child environment entry (fixture only)"`
+	FixtureChildEnv FixtureChildEnv `arg:"--fixture-child-env" placeholder:"NAME=VALUE" help:"one extra child environment entry (fixture only)"`
+}
+
+// FixtureChildEnv is the gate's fixture seam as the parser hands it over: one appended
+// entry per occurrence, each validated by the package's single statement of that grammar.
+// A named slice type with UnmarshalText is what keeps the parser the owner of the words:
+// it is a scalar flag to go-arg, so the parser itself requires a value -- `missing value
+// for --fixture-child-env` -- and this type refuses an unusable one, while the
+// occurrences still accumulate.
+type FixtureChildEnv []string
+
+func (environment *FixtureChildEnv) UnmarshalText(text []byte) error {
+	entry := string(text)
+	if err := dsh.FixtureChildEnvEntry(entry); err != nil {
+		return err
+	}
+	*environment = append(*environment, entry)
+	return nil
 }
 
 func (dshVerifyUsage) Description() string {
@@ -442,25 +459,23 @@ func (dshVerifyUsage) Description() string {
 
 func (p *process) runDshVerify(args []string) int {
 	var usage dshVerifyUsage
-	parser, err := arg.NewParser(arg.Config{Program: "recipe-contract dsh-verify"}, &usage)
+	// The shared parser config, so a usage refusal reaches this process's own stderr and
+	// its status is the one returned here: `argFailure` needs the parser not to exit, or
+	// the two refusals below would be unreachable in a test.
+	parser, err := p.argParser("recipe-contract dsh-verify", &usage)
 	if err != nil {
 		return p.reportSynchronousFailure(err)
 	}
 	if err := parser.Parse(args); err != nil {
-		// The parser's help is 0, and this gate's 0 means "verified", so help is not
-		// allowed to answer a request that names the fixture seam. The decision is made
-		// here because Parse -- not MustParse -- returns ErrHelp instead of exiting.
-		if errors.Is(err, arg.ErrHelp) && fixtureChildEnvWords(args) > 0 {
-			return p.dshFailure(dshVerifyDiagnostics, &dsh.Usage{Text: dshVerifyHelpWithFixtureSeam})
+		// Help is a usage answer with status 0, and this gate's 0 means the payload was
+		// verified. Parse -- not MustParse -- returns ErrHelp instead of exiting, so the
+		// status is this program's to choose, and the usage text is delivered with the
+		// refusal rather than instead of it.
+		if errors.Is(err, arg.ErrHelp) {
+			parser.WriteHelp(p.streams.Err)
+			return 2
 		}
 		return p.argFailure(parser, err)
-	}
-	// The parser drops an occurrence it cannot carry a value for: a bare flag, an empty
-	// `=`, or one the caller's `--` took. Presence is counted rather than parsed, so the
-	// equation with the parsed slice is what makes an unusable occurrence visible --
-	// "supplied empty" must not run as "no fixture seam at all".
-	if fixtureChildEnvWords(args) != len(usage.FixtureChildEnv) {
-		return p.dshFailure(dshVerifyDiagnostics, &dsh.Usage{Text: dshVerifyFixtureChildEnv})
 	}
 	options := dsh.VerifyOptions{
 		Source:          usage.Source,
@@ -470,7 +485,7 @@ func (p *process) runDshVerify(args []string) int {
 		StatusDir:       usage.StatusDir,
 		DshSlot:         usage.DshVersion,
 		PnpmSlot:        usage.PnpmVersion,
-		FixtureChildEnv: usage.FixtureChildEnv,
+		FixtureChildEnv: []string(usage.FixtureChildEnv),
 		Access:          p.env.Environment,
 		Out:             p.streams.Out,
 		Err:             p.streams.Err,
@@ -479,28 +494,4 @@ func (p *process) runDshVerify(args []string) int {
 		return p.dshFailure(dshVerifyDiagnostics, err)
 	}
 	return 0
-}
-
-// The adapter's own lines for the two refusals the parser cannot state.
-const (
-	dshVerifyFixtureChildEnv     = "--fixture-child-env takes NAME=VALUE"
-	dshVerifyHelpWithFixtureSeam = "--help cannot answer an invocation that names" +
-		" a fixture child environment"
-)
-
-// fixtureChildEnvWords counts the caller's words that spell the gate's fixture seam, in
-// any spelling: the parser owns the grammar of words, and this only has to agree with it,
-// so a word is normalized to its name by dropping the leading dashes and anything after
-// the first `=`. `-x`, `--x`, `---x` and `--x=v` are therefore one name, and no
-// value-taking rule, `--` handling or early return is restated here. The one
-// over-approximation is a word that another flag takes as its value, which the parser
-// refuses on that flag's own missing value, so the status agrees.
-func fixtureChildEnvWords(args []string) int {
-	count := 0
-	for _, word := range args {
-		if name, _, _ := strings.Cut(strings.TrimLeft(word, "-"), "="); strings.HasPrefix(word, "-") && name == "fixture-child-env" {
-			count++
-		}
-	}
-	return count
 }

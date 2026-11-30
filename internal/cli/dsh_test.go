@@ -181,77 +181,85 @@ func TestProbeBound(t *testing.T) {
 	}
 }
 
-// TestDshVerifyHelpIsNotZeroWithAFixtureSeam is the gate's zero rule. The parser answers
-// help with status 0, which a gate may not report as a verified payload, so help is
-// refused whenever the invocation names the fixture seam. Presence is counted from the
-// caller's words by name, so every spelling of the flag is covered without restating the
-// parser's grammar: `-x`, `--x`, `---x` and `--x=v` normalize to one name, and a `--`
-// that the parser would consume as another flag's value does not hide the occurrence.
-func TestDshVerifyHelpIsNotZeroWithAFixtureSeam(t *testing.T) {
-	for _, args := range [][]string{
-		{"dsh-verify", "--fixture-child-env", "FOO=ok", "--help", "--"},
-		{"dsh-verify", "-fixture-child-env", "FOO=ok", "--help"},
-		{"dsh-verify", "---fixture-child-env", "FOO=ok", "--help"},
-		{"dsh-verify", "--source", "--", "--fixture-child-env=FOO=bar", "--help"},
-		{"dsh-verify", "--fixture-child-env=FOO=bar", "-h"},
+// TestDshVerifyHelpIsNotZero pins the gate's zero rule at the adapter too. The parser
+// answers help with status 0, and this command's 0 means the payload was verified, so
+// help is a usage answer at 2 -- with the usage text, so a caller loses nothing. The entry
+// point refuses the same words before it resolves the helper, which is why this program is
+// never the one a shipped gate asks.
+func TestDshVerifyHelpIsNotZero(t *testing.T) {
+	for _, testCase := range []struct {
+		args []string
+		// A version word is not in this grammar, so the parser refuses it as an unknown
+		// argument -- also at 2, and also not zero, but without the usage text.
+		usage bool
+	}{
+		{[]string{"dsh-verify", "--help"}, true},
+		{[]string{"dsh-verify", "-h"}, true},
+		{[]string{"dsh-verify", "--fixture-child-env", "FOO=ok", "--help"}, true},
+		{[]string{"dsh-verify", "--version"}, false},
 	} {
-		status, stdout, stderr := runDsh(t, args)
+		status, stdout, stderr := runDsh(t, testCase.args)
 		if status != 2 {
-			t.Fatalf("%v: status = %d, want 2 (%q)", args, status, stderr)
+			t.Fatalf("%v: status = %d, want 2 (%q)", testCase.args, status, stderr)
 		}
 		if stdout != "" {
-			t.Fatalf("%v: wrote %q to stdout", args, stdout)
+			t.Fatalf("%v: wrote %q to stdout", testCase.args, stdout)
 		}
-		if !strings.Contains(stderr, "cannot answer an invocation that names a fixture child environment") {
-			t.Fatalf("%v: stderr = %q, want the gate's own refusal", args, stderr)
+		if testCase.usage && !strings.Contains(stderr, "--fixture-child-env NAME=VALUE") {
+			t.Fatalf("%v: stderr = %q, want the usage text with the refusal", testCase.args, stderr)
 		}
-	}
-	// The control: help with no seam named is the parser's own answer, which the entry
-	// point refuses before this program runs. Deleting the branch above keeps this row.
-	status, stdout, stderr := runDsh(t, []string{"dsh-verify", "--help"})
-	if status != 0 || stdout != "" || !strings.Contains(stderr, "--fixture-child-env NAME=VALUE") {
-		t.Fatalf("lone help = %d, %q, %q; want the parser's help at 0", status, stdout, stderr)
 	}
 }
 
-// TestDshVerifyRefusesAnEmptyFixtureSeamOccurrence is the other half of the same equation:
-// the parser silently drops an occurrence it cannot carry a value for, so the count of
-// the caller's words must equal the parsed slice. An occurrence that fails the equation
-// is usage (2), and one that keeps it is not touched, including a legal empty value and
-// the attached-`=` spelling the parser resolves from the next word.
-func TestDshVerifyRefusesAnEmptyFixtureSeamOccurrence(t *testing.T) {
+// TestDshVerifyRefusesEveryUnusableFixtureSeam is the value grammar's half, now that the
+// parser owns presence: a value the parser cannot take is `missing value for`, an entry the
+// grammar refuses is `fixture child environment takes NAME=VALUE`, and both are usage (2)
+// with nothing measured. The slice type appends per occurrence, so the legal spellings and
+// the suite's legal empty value still reach the driver.
+func TestDshVerifyRefusesEveryUnusableFixtureSeam(t *testing.T) {
+	status := filepath.Join(t.TempDir(), "status")
 	base := []string{"dsh-verify", "--source", "/nonexistent", "--contract", "/nonexistent",
-		"--prefix", "/nonexistent", "--command", "/nonexistent", "--status-dir", "/nonexistent"}
+		"--prefix", "/nonexistent", "--command", "/nonexistent", "--status-dir", status}
 	for _, occurrence := range [][]string{
 		{"--fixture-child-env"},
 		{"--fixture-child-env="},
 		{"-fixture-child-env="},
 		{"---fixture-child-env="},
+		{"--fixture-child-env", ""},
+		{"--fixture-child-env", "NOT_AN_ASSIGNMENT"},
+		{"--fixture-child-env", "=value"},
+		{"--fixture-child-env", "1BAD=value"},
 	} {
 		args := append(append([]string{}, base...), occurrence...)
-		status, stdout, stderr := runDsh(t, args)
-		if status != 2 {
-			t.Fatalf("%v: status = %d, want 2 (%q)", occurrence, status, stderr)
+		code, stdout, stderr := runDsh(t, args)
+		if code != 2 {
+			t.Fatalf("%v: status = %d, want 2 (%q)", occurrence, code, stderr)
 		}
 		if stdout != "" {
 			t.Fatalf("%v: wrote %q to stdout", occurrence, stdout)
 		}
-		if !strings.Contains(stderr, "--fixture-child-env takes NAME=VALUE") {
-			t.Fatalf("%v: stderr = %q, want the equation's refusal", occurrence, stderr)
+		if !strings.Contains(stderr, "fixture-child-env") {
+			t.Fatalf("%v: stderr = %q, want a refusal naming the flag", occurrence, stderr)
+		}
+		// A refusal is not a measurement: neither the record nor its directory appears.
+		if _, err := os.Stat(status); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%v: wrote a status record (%v)", occurrence, err)
 		}
 	}
-	// The controls keep the equation: an attached `=` whose value is the next word, a
-	// legal empty value, and no seam at all. Each reaches the driver, which refuses the
-	// missing helper at 1 -- a status the equation never produces.
+	// The controls keep the seam's meanings: the attached `=` whose value is the next word,
+	// several occurrences, a legal empty value, and no seam at all. Each reaches the driver,
+	// which refuses the missing helper at 1 -- never the usage this test pins.
 	for _, seam := range [][]string{
 		{"--fixture-child-env=", "FOO=bar"},
+		{"--fixture-child-env", "FOO=bar", "--fixture-child-env", "BAZ=qux"},
 		{"--fixture-child-env", "DSH_WEB_FIXTURE_DELAY="},
+		{"--fixture-child-env", "FOO=--help"},
 		{},
 	} {
 		args := append(append([]string{}, base...), seam...)
-		status, _, stderr := runDsh(t, args)
-		if status != 1 || strings.Contains(stderr, "takes NAME=VALUE") {
-			t.Fatalf("%v: status = %d (%q), want the driver's own refusal at 1", seam, status, stderr)
+		code, _, stderr := runDsh(t, args)
+		if code != 1 || strings.Contains(stderr, "takes NAME=VALUE") {
+			t.Fatalf("%v: status = %d (%q), want the driver's own refusal at 1", seam, code, stderr)
 		}
 	}
 }
