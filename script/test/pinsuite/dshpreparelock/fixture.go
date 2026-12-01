@@ -43,6 +43,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -799,24 +800,21 @@ func (c *caseFixture) requireFrozenInstallFlags(t *testing.T) {
 	c.requirePrivateStore(t, storeCall)
 }
 
-// requirePrivateStore asserts the store the *manager* says it would use is this
-// invocation's own, and both halves of that are facts the code under test does not produce.
-//
-// The invocation's scratch is the child the invocation created under the fixture root the
-// suite owns; the manager records every such child (links included) and resolves it, so a
-// decoy link is visible to both halves and refused by name. HOME and the store must then be
-// inside that one child, as spelled and as resolved: a `work/store` that is a symlink to a
-// shared cache keeps its spelling and changes its meaning, which is exactly what comparing
-// spellings missed (review, round 5).
+// requirePrivateStore asserts the store the *manager* says it would use is this invocation's
+// own. The block it reads is the one the manager writes for that call, and checkManagerState has
+// already refused a record whose blocks do not match its invocations.
 func (c *caseFixture) requirePrivateStore(t *testing.T, call int) {
 	t.Helper()
-	if err := storeProblem(c.storeFacts(t, call)); err != nil {
+	blocks := c.callBlocks(t)
+	if call >= len(blocks) {
+		t.Fatalf("the manager recorded %d calls, and the store-bearing one is %d", len(blocks), call+1)
+	}
+	if err := storeProblem(blockFacts(blocks[call], c.run.fixtureRoot)); err != nil {
 		t.Fatalf("manager call %d: %v", call+1, err)
 	}
 }
 
-// storeFacts is everything the store assertion is allowed to know, read from the manager's own
-// record of one call.
+// storeFacts is everything the store assertion is allowed to know, read from one block.
 type storeFacts struct {
 	scratches       []string // the entries the invocation created, as spelled
 	resolved        []string // the same entries resolved, or "<symlink>" for a link
@@ -829,44 +827,21 @@ type storeFacts struct {
 	root            string
 }
 
-// storeFacts reads the facts for one call from the recorded environment.
-func (c *caseFixture) storeFacts(t *testing.T, call int) storeFacts {
-	t.Helper()
-	for _, key := range []string{"scratches", "scratch-reals", "effective-store", "HOME",
-		"home-link", "home-real", "store-link", "store-parent-real"} {
-		if values := c.recordedEnvValues(t, key); call >= len(values) {
-			t.Fatalf("the manager recorded %d calls with no %s for call %d: %s",
-				len(values), key, call+1, string(harness.ReadFile(t, c.envLog)))
-		}
-	}
-	facts := storeFacts{
-		scratches:       strings.Fields(c.recordedEnvValues(t, "scratches")[call]),
-		resolved:        strings.Fields(c.recordedEnvValues(t, "scratch-reals")[call]),
-		home:            c.recordedEnvValues(t, "HOME")[call],
-		homeReal:        c.recordedEnvValues(t, "home-real")[call],
-		homeLink:        c.recordedEnvValues(t, "home-link")[call],
-		store:           c.recordedEnvValues(t, "effective-store")[call],
-		storeLink:       c.recordedEnvValues(t, "store-link")[call],
-		storeParentReal: c.recordedEnvValues(t, "store-parent-real")[call],
-		root:            c.run.fixtureRoot,
-	}
-	if len(facts.resolved) != len(facts.scratches) {
-		t.Fatalf("the manager recorded %d scratches and %d resolved forms", len(facts.scratches), len(facts.resolved))
-	}
-	return facts
-}
-
 // storeCall is the envelope call: the identity check runs first and takes no store, and the
 // resolution or install after it is the call whose private store is the claim.
 const storeCall = 1
 
-// missingStoreValue is what the manager records when the last `--store-dir` it was handed had
-// no value: a manager refuses that option rather than keeping the one before it.
+// missingStoreValue is what the manager records when the last `--store-dir` it was handed had no
+// value: a manager refuses that option rather than keeping the one before it.
 const missingStoreValue = "<missing --store-dir value>"
 
 // storeProblem is the whole of what "this invocation's own store" means, as a value: the one
 // scratch the invocation created, the HOME and store the manager was given both as spelled and
 // as resolved, and the root the scratch lives under.
+//
+// The spelling comparisons are exact, not cleaned: a normalised spelling (`<scratch>/./home`) is
+// a different spelling, and comparing the resolution instead would accept it -- which is why the
+// two rules are separate statements with separate diagnostics.
 func storeProblem(facts storeFacts) error {
 	switch {
 	case len(facts.scratches) == 0:
@@ -885,7 +860,7 @@ func storeProblem(facts storeFacts) error {
 	if !strings.HasPrefix(resolved+"/", facts.root+"/dsh-") {
 		return fmt.Errorf("the invocation's scratch %s resolves to %s, which is not a scratch under %s", spelling, resolved, facts.root)
 	}
-	if filepath.Clean(facts.home) != filepath.Join(spelling, "home") {
+	if facts.home != filepath.Join(spelling, "home") {
 		return fmt.Errorf("the manager's HOME is spelled %q, and this invocation's private HOME is spelled %q",
 			facts.home, filepath.Join(spelling, "home"))
 	}
@@ -902,7 +877,7 @@ func storeProblem(facts storeFacts) error {
 	if facts.store == missingStoreValue {
 		return fmt.Errorf("the manager was handed a --store-dir with no value, which a manager refuses")
 	}
-	if filepath.Clean(facts.store) != filepath.Join(spelling, "store") {
+	if facts.store != filepath.Join(spelling, "store") {
 		return fmt.Errorf("the manager's store is spelled %q, and this invocation's own store is spelled %q",
 			facts.store, filepath.Join(spelling, "store"))
 	}
@@ -916,8 +891,97 @@ func storeProblem(facts storeFacts) error {
 	return nil
 }
 
-// managerStateDirs are the private directories every manager call must be handed, by the
-// variable the driver exports and the name of the directory inside the invocation's scratch.
+// callBlock is one manager invocation's recorded environment. The manager writes a `call=`
+// marker when the block starts and a `call-end=` marker when it finishes, so a call whose
+// environment was never recorded is a gap the checker can see rather than a call nobody
+// checked.
+type callBlock struct {
+	index  int
+	values map[string]string
+}
+
+// callBlocks reads every recorded block and refuses a record that is incomplete, out of order,
+// unterminated or shorter than the argv text the same manager wrote.
+func (c *caseFixture) callBlocks(t *testing.T) []callBlock {
+	t.Helper()
+	var blocks []callBlock
+	var current *callBlock
+	for _, line := range strings.Split(string(harness.ReadFile(t, c.envLog)), "\n") {
+		if line == "" {
+			continue
+		}
+		name, value, found := strings.Cut(line, "=")
+		if !found {
+			t.Fatalf("the manager recorded a line with no value: %q", line)
+		}
+		switch name {
+		case "call":
+			if current != nil {
+				t.Fatalf("call %d started before call %d ended", mustIndex(t, value), current.index)
+			}
+			current = &callBlock{index: mustIndex(t, value), values: map[string]string{}}
+		case "call-end":
+			if current == nil {
+				t.Fatalf("a call-end marker with no call started: %q", line)
+			}
+			if mustIndex(t, value) != current.index {
+				t.Fatalf("call %d ended as call %s", current.index, value)
+			}
+			blocks = append(blocks, *current)
+			current = nil
+		default:
+			switch {
+			case current != nil:
+				current.values[name] = value
+			case postCallFacts[name] && len(blocks) > 0:
+				// A fact the manager learns later in the same call -- what it installed --
+				// arrives after the call's terminator and belongs to the call that just
+				// closed.
+				blocks[len(blocks)-1].values[name] = value
+			default:
+				t.Fatalf("the manager recorded %q outside any call block", line)
+			}
+		}
+	}
+	if current != nil {
+		t.Fatalf("call %d was never terminated, so its environment is incomplete", current.index)
+	}
+	for index, block := range blocks {
+		if block.index != index+1 {
+			t.Fatalf("the recorded call blocks are not contiguous: block %d says call %d", index+1, block.index)
+		}
+	}
+	return blocks
+}
+
+// postCallFacts are the facts the manager records after its environment block has been closed:
+// the payload the install branch planted, which only exists after it has run.
+var postCallFacts = map[string]bool{
+	"payload-manifest":    true,
+	"payload-bin-entries": true,
+	"payload-bin-symlink": true,
+	"payload-dir":         true,
+	"private-manager":     true,
+}
+
+// mustIndex reads one call marker.
+func mustIndex(t *testing.T, value string) int {
+	t.Helper()
+	index, err := strconv.Atoi(value)
+	if err != nil {
+		t.Fatalf("the manager recorded a marker that is not a call index: %q", value)
+	}
+	return index
+}
+
+// managerStateDirs are the six private-state directories every manager call is handed, by the
+// variable the driver exports and the directory name inside the invocation's scratch.
+//
+// The coupling to the product's layout is deliberate and stated once: `processEnvironment` in
+// `internal/dsh/manager.go` is the single place that names these six and the directories under
+// the invocation's work, so a rename there must change this table -- and if only one side
+// changes, the diagnostic names the variable and both paths, which is what makes the coupling
+// read as a defect rather than as a mystery.
 var managerStateDirs = []struct{ variable, directory string }{
 	{"HOME", "home"},
 	{"XDG_CONFIG_HOME", "config"},
@@ -927,34 +991,84 @@ var managerStateDirs = []struct{ variable, directory string }{
 	{"TMPDIR", "tmp"},
 }
 
-// requirePrivateManagerState asserts that **every** manager call was handed the private state of
-// its own invocation. Caller configuration cannot be discovered and caller caches cannot be
-// written only if the manager never sees the caller's own paths -- and the call that matters is
-// the resolution or the install, not the identity check that runs before it.
+// checkManagerState is the one place that decides whether the manager ran privately, and every
+// invocation calls it: a row cannot opt out by omission, and a row added later inherits it.
 //
-// Reading the first recorded value proved only the identity call: a mutation that sent the
-// resolution's four XDG directories and TMPDIR to the fixture's `outside` left this suite green
-// while the operation itself was the one that would have been unprivate (review, round 6).
-func (c *caseFixture) requirePrivateManagerState(t *testing.T) {
+// It reads the blocks rather than the first value of each variable, because the first call is the
+// identity check and the call that matters is the resolution or the install after it; and it
+// requires the block count to equal the number of invocations, so a call whose environment was
+// never recorded fails here rather than passing unchecked.
+func (c *caseFixture) checkManagerState(t *testing.T) {
 	t.Helper()
-	calls := len(c.recordedEnvValues(t, "HOME"))
-	if calls == 0 {
-		t.Fatalf("the manager recorded no call at all: %s", string(harness.ReadFile(t, c.envLog)))
+	blocks := c.callBlocks(t)
+	invocations := len(c.managerLines(t))
+	if invocations != len(blocks) {
+		t.Fatalf("the manager ran %d times and recorded %d environment blocks, so %d call(s) would never be checked",
+			invocations, len(blocks), invocations-len(blocks))
 	}
-	for call := 0; call < calls; call++ {
-		facts := c.storeFacts(t, call)
+	for _, block := range blocks {
+		facts := blockFacts(block, c.run.fixtureRoot)
 		if len(facts.scratches) != 1 {
 			t.Fatalf("call %d saw %d invocation scratches, and its private state is one invocation's: %v",
-				call+1, len(facts.scratches), facts.scratches)
+				block.index, len(facts.scratches), facts.scratches)
 		}
+		links, reals := statePairs(t, block)
 		for _, state := range managerStateDirs {
-			value := c.recordedEnvValues(t, state.variable)[call]
+			value := block.values[state.variable]
 			expected := filepath.Join(facts.scratches[0], state.directory)
-			if filepath.Clean(value) != expected {
+			if value != expected {
 				t.Fatalf("call %d: %s is %q, and this invocation's private %s is %q",
-					call+1, state.variable, value, state.variable, expected)
+					block.index, state.variable, value, state.variable, expected)
+			}
+			if links[state.variable] != "no" {
+				t.Fatalf("call %d: %s is a symlink, so the bytes would land outside this invocation's scratch: %s",
+					block.index, state.variable, value)
+			}
+			if reals[state.variable] != filepath.Join(facts.resolved[0], state.directory) {
+				t.Fatalf("call %d: %s resolves to %q, which is not this invocation's private %s %q",
+					block.index, state.variable, reals[state.variable], state.variable,
+					filepath.Join(facts.resolved[0], state.directory))
 			}
 		}
+		// Only the envelope call carries a store: the identity check runs before it and takes
+		// none, which is the product's own order. The envelope call is the last one.
+		if block.index == len(blocks) && len(blocks) > 1 {
+			if err := storeProblem(facts); err != nil {
+				t.Fatalf("call %d: %v", block.index, err)
+			}
+		}
+	}
+}
+
+// statePairs reads the per-variable link and resolution records of one block.
+func statePairs(t *testing.T, block callBlock) (links, reals map[string]string) {
+	t.Helper()
+	read := func(key string) map[string]string {
+		pairs := map[string]string{}
+		for _, entry := range strings.Fields(block.values[key]) {
+			name, value, found := strings.Cut(entry, "=")
+			if !found {
+				t.Fatalf("call %d recorded an unreadable %s entry: %q", block.index, key, entry)
+			}
+			pairs[name] = value
+		}
+		return pairs
+	}
+	return read("state-links"), read("state-reals")
+}
+
+// blockFacts is one block as the store assertion reads it.
+func blockFacts(block callBlock, root string) storeFacts {
+	return storeFacts{
+		scratches:       strings.Fields(block.values["scratches"]),
+		resolved:        strings.Fields(block.values["scratch-reals"]),
+		home:            block.values["HOME"],
+		homeReal:        block.values["home-real"],
+		homeLink:        block.values["home-link"],
+		store:           block.values["effective-store"],
+		storeLink:       block.values["store-link"],
+		storeParentReal: block.values["store-parent-real"],
+		root:            root,
 	}
 }
 
@@ -1179,10 +1293,13 @@ func (c *caseFixture) installSpec() harness.Spec {
 	}
 }
 
-// prepare drives the preparation entry point as a child process.
+// prepare drives the preparation entry point as a child process and then checks every manager
+// call it made.
 func (c *caseFixture) prepare(t *testing.T, words ...string) harness.Result {
 	t.Helper()
-	return harness.Run(t, c.prepareSpec(words...))
+	result := harness.Run(t, c.prepareSpec(words...))
+	c.checkManagerState(t)
+	return result
 }
 
 // prepareWithPrefix drives the entry point with an explicit prefix argument.
@@ -1198,10 +1315,13 @@ func (c *caseFixture) startPrepare(t *testing.T, words ...string) *harness.Proce
 	return harness.Start(t, c.prepareSpec(words...))
 }
 
-// install drives the owning install hook as a child process.
+// install drives the owning install hook as a child process and then checks every manager call
+// it made.
 func (c *caseFixture) install(t *testing.T) harness.Result {
 	t.Helper()
-	return harness.Run(t, c.installSpec())
+	result := harness.Run(t, c.installSpec())
+	c.checkManagerState(t)
+	return result
 }
 
 // startInstall starts the install hook and returns it still running.

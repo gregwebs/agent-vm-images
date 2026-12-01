@@ -71,17 +71,38 @@ home_real=''
 store_link=no
 [ -n "$store" ] && [ -L "$store" ] && store_link=yes
 store_parent_real=''
-store_parent=$(dirname -- "$store")
+store_parent=$(dirname "$store")
 [ -n "$store" ] && [ -d "$store_parent" ] && store_parent_real=$(cd "$store_parent" && pwd -P)
+# The six private-state variables, each recorded as given, resolved, and with whether the
+# path itself is a link: a symlinked cache keeps its spelling and changes where the bytes go.
+state_links=''
+state_reals=''
+for key in HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME TMPDIR; do
+    eval "value=\${$key-}"
+    state_links="$state_links $key=$([ -n "$value" ] && [ -L "$value" ] && echo yes || echo no)"
+    real=''
+    [ -n "$value" ] && [ -d "$value" ] && real=$(cd "$value" && pwd -P)
+    state_reals="$state_reals $key=$real"
+done
+# The call index is this invocation's position in its own argv log, and every block is
+# terminated: a call whose environment was never recorded must be visible as a gap.
+call=$(wc -l <"${STUB_LOG:-/dev/null}" 2>/dev/null | tr -d ' ')
+call=${call:-0}
+# The block is written before any work, so a call that is killed mid-flight still has a
+# complete, terminated record; the payload facts the install branch learns later are attached
+# to this call when they arrive (see postCallFacts in the suite).
 {
+    printf 'call=%s\n' "$call"
     printf 'cwd=%s\n' "$PWD"
-    printf 'effective-store=%s\n' "$store"
+        printf 'effective-store=%s\n' "$store"
     printf 'scratches=%s\n' "${scratches# }"
     printf 'scratch-reals=%s\n' "${scratch_reals# }"
     printf 'home-link=%s\n' "$home_link"
     printf 'home-real=%s\n' "$home_real"
     printf 'store-link=%s\n' "$store_link"
     printf 'store-parent-real=%s\n' "$store_parent_real"
+    printf 'state-links=%s\n' "${state_links# }"
+    printf 'state-reals=%s\n' "${state_reals# }"
     printf 'HOME=%s\n' "${HOME-}"
     printf 'XDG_CONFIG_HOME=%s\n' "${XDG_CONFIG_HOME-}"
     printf 'XDG_CACHE_HOME=%s\n' "${XDG_CACHE_HOME-}"
@@ -93,6 +114,7 @@ store_parent=$(dirname -- "$store")
         PNPM_CONFIG_IGNORE_SCRIPTS; do
         printf '%s=%s\n' "$key" "${!key-}"
     done
+    printf 'call-end=%s\n' "$call"
 } >>"${STUB_ENV_LOG:-/dev/null}"
 # A manager refuses an option with no value rather than keeping the previous one.
 if [ "$missing_store_value" = 1 ]; then

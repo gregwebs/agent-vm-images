@@ -412,13 +412,21 @@ stop at `--`, `--opt VALUE` and `--opt=VALUE` are one option, the last occurrenc
 option with no value is refused rather than keeping the earlier one -- and records the store it
 would use. Which scratch is this invocation's is not a driver value either: the manager records
 every child the invocation created under the fixture root the suite owns, links included, and
-resolves it, so HOME, the four XDG roots, TMPDIR and the store are each required, on **every**
-recorded call, to be inside that one child both as spelled and as resolved -- a `store` that is a
-symlink to a shared cache keeps its spelling and changes its meaning, and a decoy scratch link is
-refused by name rather than certified. Spelling and resolution are separate statements with
-separate diagnostics, which is what makes a wrong sibling inside the right scratch visible to one
-rule and not the other: reading only the first recorded call proved only the identity check, and a
-resolution whose state had moved somewhere else stayed green (review, round 6).
+resolves it, so HOME, the four XDG roots, TMPDIR and the store are each required to be inside that
+one child as spelled, as resolved *and* free of a link -- a `store` or a `cache` that is a symlink
+to a shared directory keeps its spelling and changes where the bytes go, and a decoy scratch link
+is refused by name rather than certified. Spelling and resolution are separate statements with
+separate diagnostics, which is what makes a wrong sibling inside the right scratch visible to the
+spelling rule and invisible to the resolution one: `TestStoreRecording`'s `home-normalised` row
+(`<scratch>/./home`) is the one only the spelling rule can refuse, and `home-wrong-sibling` and
+`store-wrong-sibling` are the same test for the other rule. The walk is one place,
+`checkManagerState`, and every invocation calls it rather than the rows: a case cannot opt out by
+omission and a row added later inherits it. It reads each call's terminated block -- the block
+count must equal the number of invocations, so a call whose environment was never recorded fails
+there instead of passing unchecked -- and the block is the only thing it trusts, which is why the
+first recorded call being the identity check no longer hides anything. Reading the first value of
+each variable was exactly that mistake: a resolution or an install whose state had moved somewhere
+else stayed green (review, rounds 6 and 7).
 
 The recovery a status-3 outcome retains is matched to its inputs rather than to itself: each entry
 is found by destination, its `source` must be that input's staged path and reached through real

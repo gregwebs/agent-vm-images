@@ -91,7 +91,12 @@ func TestPrepareCallerConfiguration(t *testing.T) {
 		}
 		result := c.prepare(t, "0.1.5-rc.1", "")
 		requireSuccess(t, result, "a caller carrying its own manager configuration must be accepted")
-		c.requirePrivateManagerState(t)
+		// The premise for the three assertions below: a changed selection starts a manager, so
+		// an empty record would make "the manager never saw the caller HOME" true of a manager
+		// that never ran.
+		if blocks := c.callBlocks(t); len(blocks) == 0 {
+			t.Fatalf("a changed selection must start a manager, and no call was recorded")
+		}
 		if recorded := c.recordedEnv(t, "HOME"); recorded == c.home {
 			t.Fatalf("the manager saw the caller HOME: %s", recorded)
 		}
@@ -664,6 +669,7 @@ func TestPrepareSignals(t *testing.T) {
 		waitForFile(t, process, c.run.pidFile, 10*time.Second)
 		process.Signal(syscall.SIGTERM)
 		result := process.Wait(t)
+		c.checkManagerState(t)
 		requireStatus(t, result, 143, "a signal during the resolution must exit 143")
 		c.requirePrefixUnchanged(t, before)
 		c.requireNoScratch(t)
@@ -699,7 +705,6 @@ func TestInstallHappyPath(t *testing.T) {
 			t.Fatalf("the caller HOME was modified:\n--- before\n%s\n--- after\n%s", beforeHome, now)
 		}
 		c.requireNoScratch(t)
-		c.requirePrivateManagerState(t)
 	})
 
 	run(t, "install-changed", func(t *testing.T) {
@@ -940,6 +945,7 @@ func TestInstallSignals(t *testing.T) {
 		waitForFile(t, process, filepath.Join(c.prefix, "node_modules"), 10*time.Second)
 		process.Signal(syscall.SIGTERM)
 		result := process.Wait(t)
+		c.checkManagerState(t)
 		requireStatus(t, result, 143, "a signal during the install must exit 143")
 		requireAbsent(t, filepath.Join(c.prefix, "node_modules"), "a signal left a partial node_modules")
 		c.requirePrefixUnchanged(t, before)
@@ -1023,6 +1029,8 @@ func TestStoreRecording(t *testing.T) {
 				filepath.Join(first, "store"), false, ""},
 			{"last-wins", []string{"--store-dir", elsewhere, "--store-dir", filepath.Join(first, "store")},
 				filepath.Join(first, "home"), filepath.Join(first, "store"), false, ""},
+			{"store-wrong-sibling", []string{"--store-dir", filepath.Join(first, "cache")},
+				filepath.Join(first, "home"), filepath.Join(first, "cache"), true, "store is spelled"},
 			{"duplicate-outside", []string{"--store-dir", filepath.Join(first, "store"), "--store-dir", elsewhere},
 				filepath.Join(first, "home"), elsewhere, true, "store is spelled"},
 			{"after-separator", []string{"--", "--store-dir", filepath.Join(first, "store")},
@@ -1032,16 +1040,16 @@ func TestStoreRecording(t *testing.T) {
 				"store is spelled"},
 			{"missing-value", []string{"--store-dir", filepath.Join(first, "store"), "--store-dir"},
 				filepath.Join(first, "home"), missingStoreValue, true, "with no value"},
-			{"home-elsewhere", []string{"--store-dir", filepath.Join(first, "store")},
-				filepath.Join(suite.outside, "home"), filepath.Join(first, "store"), true,
-				"HOME is spelled"},
 			// The wrong sibling: right scratch, wrong leaf. Only the spelling rule can see it,
 			// because the parent resolves to the scratch either way -- which is why these rows
 			// exist and why each spelling rule has its own message.
+			{"home-normalised", []string{"--store-dir", filepath.Join(first, "store")},
+				first + "/./home", filepath.Join(first, "store"), true, "HOME is spelled"},
 			{"home-wrong-sibling", []string{"--store-dir", filepath.Join(first, "store")},
 				filepath.Join(first, "state"), filepath.Join(first, "store"), true, "HOME is spelled"},
-			{"store-wrong-sibling", []string{"--store-dir", filepath.Join(first, "cache")},
-				filepath.Join(first, "home"), filepath.Join(first, "cache"), true, "store is spelled"},
+			{"home-elsewhere", []string{"--store-dir", filepath.Join(first, "store")},
+				filepath.Join(suite.outside, "home"), filepath.Join(first, "store"), true,
+				"HOME is spelled"},
 		} {
 			recorded, facts := run(row.name, row.argv, row.home)
 			if recorded != row.want {
