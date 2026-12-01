@@ -751,29 +751,39 @@ func TestInstallSlots(t *testing.T) {
 }
 
 // layoutRows are the installed-layout defects the native checker owns. Each names what the
-// manager actually wrote (`manifest` must carry the mapping, `bins` the files, `symlink` the
-// escape) and the checker's own diagnostic, so a row cannot be satisfied by an unrelated failure
-// earlier in the hook.
+// manager actually wrote -- `manifest` must carry the mapping, `bins` the files, `symlink` the
+// escape, `private` the private manager it planted -- and the checker's own diagnostic, so a row
+// cannot be satisfied by an unrelated failure earlier in the hook.
+//
+// `install-missing` names the missing *bin target* and `install-no-package` names a missing
+// package directory: the two shapes produce different ENOENTs, and a row that accepted either
+// could pass on the wrong one (review, round 5). `install-private` witnesses the private *package*
+// shape (`node_modules/pnpm`); the `node_modules/.bin/pnpm` file shape is a different defect the
+// fake does not plant, and this suite does not claim it.
 var layoutRows = []struct {
 	layout     string
 	manifest   string
 	bins       string
 	symlink    string
+	private    string
 	diagnostic string
+	names      string
 }{
-	{"badmap", `"dsh":"lib/other.js"`, "other.js ", "",
-		"installed bin layout is not the reviewed direct mapping"},
-	{"missing", `"dsh":"lib/bin.js"`, "", "",
-		"no such file or directory"},
-	{"escape", `"dsh":"lib/bin.js"`, "bin.js ", "/outside/sentinel",
-		"escapes the installed prefix"},
-	{"private", `"dsh":"lib/bin.js"`, "bin.js ", "",
-		"second package manager installed"},
+	{"badmap", `"dsh":"lib/other.js"`, "other.js ", "", "",
+		"installed bin layout is not the reviewed direct mapping", ""},
+	{"missing", `"dsh":"lib/bin.js"`, "", "", "",
+		"no such file or directory", "{payload}/lib/bin.js"},
+	{"no-package", `"dsh":"lib/bin.js"`, "", "", "",
+		"no such file or directory", "{prefix}/node_modules/@deepseek-ai/dsh"},
+	{"escape", `"dsh":"lib/bin.js"`, "bin.js ", "/outside/sentinel", "",
+		"escapes the installed prefix", ""},
+	{"private", `"dsh":"lib/bin.js"`, "bin.js ", "", "node_modules/pnpm",
+		"second package manager installed", ""},
 }
 
 // TestInstallLayouts covers every installed-layout defect: the partial tree is removed and the
-// hook reports hard, whether the payload maps its bin wrong, is missing its target, escapes the
-// prefix through a symlink, or carries a second package manager.
+// hook reports hard, whether the payload maps its bin wrong, is missing its target, is missing
+// its package at all, escapes the prefix through a symlink, or carries a second package manager.
 func TestInstallLayouts(t *testing.T) {
 	for _, row := range layoutRows {
 		run(t, "install-"+row.layout, func(t *testing.T) {
@@ -804,8 +814,33 @@ func TestInstallLayouts(t *testing.T) {
 				t.Fatalf("the manager recorded the bin target as %q, and the %s defect links to something ending %q",
 					symlink, row.layout, row.symlink)
 			}
-			// The verdict: this row's own layout diagnostic, from the committed checker.
+			// The private manager is recorded *after* it is planted, so the row names the one
+			// this invocation actually put there.
+			planted := c.lastRecordedEnv(t, "private-manager")
+			switch {
+			case row.private == "" && planted != "":
+				t.Fatalf("the manager planted a private manager %q, and the %s defect has none", planted, row.layout)
+			case row.private != "" && !strings.HasSuffix(planted, row.private):
+				t.Fatalf("the manager recorded the private manager %q, and the %s defect is %q",
+					planted, row.layout, row.private)
+			}
+			// The verdict: this row's own layout diagnostic, from the committed checker, naming
+			// the payload it is about -- the recorded package's bin target, its package.json, or
+			// the private manager this invocation planted.
 			requireContains(t, result, row.diagnostic)
+			switch {
+			case row.names != "":
+				payload := c.lastRecordedEnv(t, "payload-dir")
+				named := strings.NewReplacer("{payload}", payload, "{prefix}", c.prefix).Replace(row.names)
+				if !strings.Contains(result.Stdout+result.Stderr, named) {
+					t.Fatalf("the %s diagnostic does not name %s\n%s", row.layout, named, result.Report())
+				}
+			case row.private != "":
+				if !strings.Contains(result.Stdout+result.Stderr, planted) {
+					t.Fatalf("the %s diagnostic does not name the private manager it planted at %s\n%s",
+						row.layout, planted, result.Report())
+				}
+			}
 			requireAbsent(t, filepath.Join(c.prefix, "node_modules"), "layout "+row.layout+" left a partial node_modules")
 			c.requirePrefixUnchanged(t, before)
 			c.requireNoScratch(t)
@@ -920,9 +955,10 @@ func TestInstallSignals(t *testing.T) {
 //
 // Each row stages a real scratch layout under the suite's fixture root, drives the fake manager
 // with one argv and one HOME, and asserts both what the manager recorded and the checker's
-// verdict on it. The scratch identity in every row is a directory the fixture created, never a
-// value the driver chose, which is why a row that moves HOME *and* the store to one other
-// directory is refused: the invocation's own scratch is still there beside it.
+// verdict on it, including the reason for a refusal: a row refused for the wrong reason proves
+// nothing. The identity in every row is a directory the fixture created, never a value the
+// driver chose, and the two link shapes are here because a spelling alone cannot tell a private
+// scratch from a symlink to someone else's.
 func TestStoreRecording(t *testing.T) {
 	runCase(t, func(t *testing.T) {
 		root := suite.fixtureRoot
@@ -934,93 +970,137 @@ func TestStoreRecording(t *testing.T) {
 			return directory
 		}
 		first := scratch("first")
+		shared := filepath.Join(root, "shared-cache")
+		mkdir(t, shared)
+		t.Cleanup(func() { removeTree(t, shared) })
 		elsewhere := filepath.Join(suite.outside, "dsh-other", "store")
-		var second string
-		rows := []struct {
-			name    string
-			stage   func()
-			argv    []string
-			home    string
-			want    string
-			refused bool
-			why     string
-		}{
-			{"two-token", nil, []string{"--store-dir", filepath.Join(first, "store")},
-				filepath.Join(first, "home"), filepath.Join(first, "store"), false,
-				"the two-token form is the one the product emits"},
-			{"equals", nil, []string{"--store-dir=" + filepath.Join(first, "store")},
-				filepath.Join(first, "home"), filepath.Join(first, "store"), false,
-				"a one-token `--opt=value` is the same option"},
-			{"last-wins", nil, []string{"--store-dir", elsewhere, "--store-dir", filepath.Join(first, "store")},
-				filepath.Join(first, "home"), filepath.Join(first, "store"), false,
-				"the last occurrence wins"},
-			{"duplicate-outside", nil, []string{"--store-dir", filepath.Join(first, "store"), "--store-dir", elsewhere},
-				filepath.Join(first, "home"), elsewhere, true,
-				"a later conflicting store is the one the manager would use"},
-			{"after-separator", nil, []string{"--", "--store-dir", filepath.Join(first, "store")},
-				filepath.Join(first, "home"), "", true, "`--` ends option parsing"},
-			{"traversal", nil, []string{"--store-dir", filepath.Join(first, "store") + "/../../outside/store"},
-				filepath.Join(first, "home"), filepath.Join(first, "store") + "/../../outside/store", true,
-				"a value that walks out of the scratch is not the store"},
-			{"missing-value", nil, []string{"--store-dir", filepath.Join(first, "store"), "--store-dir"},
-				filepath.Join(first, "home"), missingStoreValue, true,
-				"an option with no value is refused, and the earlier value is not kept"},
-			{"moved-both", func() { second = scratch("second") },
-				[]string{"--store-dir", filepath.Join(second, "store")},
-				filepath.Join(second, "home"), filepath.Join(second, "store"), true,
-				"HOME and the store moved together still leave this invocation's own scratch beside them"},
-			{"home-elsewhere", nil, []string{"--store-dir", filepath.Join(first, "store")},
-				filepath.Join(suite.outside, "home"), filepath.Join(first, "store"), true,
-				"a HOME outside the invocation's scratch is another invocation's private state"},
-		}
-		for _, row := range rows {
-			if row.stage != nil {
-				row.stage()
-			}
+		run := func(name string, argv []string, home string) (string, storeFacts) {
 			record := filepath.Join(t.TempDir(), "env.log")
 			harness.Run(t, harness.Spec{
-				Argv:  append([]string{filepath.Join(root, "pnpm-fake")}, row.argv...),
+				Argv:  append([]string{filepath.Join(root, "pnpm-fake")}, argv...),
 				Dir:   t.TempDir(),
 				Clean: true,
 				Env: map[string]string{
 					"PATH":                  suite.tools + ":/usr/bin:/bin",
 					"STUB_ENV_LOG":          record,
 					"AGENT_VM_FIXTURE_ROOT": root,
-					"HOME":                  row.home,
+					"HOME":                  home,
 				},
 			})
-			recorded := recordedValue(t, record, "effective-store")
-			if recorded != row.want {
-				t.Fatalf("%s: the manager recorded %q, and the %s: %v", row.name, recorded, row.why, row.argv)
+			read := func(key string) string {
+				for _, line := range strings.Split(string(harness.ReadFile(t, record)), "\n") {
+					if value, found := strings.CutPrefix(line, key+"="); found {
+						return value
+					}
+				}
+				t.Fatalf("%s recorded no %s", name, key)
+				return ""
 			}
-			scratches := strings.Fields(recordedValue(t, record, "scratches"))
-			err := storeProblem(scratches, row.home, recorded, root)
+			scratches := strings.Fields(read("scratches"))
+			resolved := strings.Fields(read("scratch-reals"))
+			if len(resolved) != len(scratches) {
+				t.Fatalf("%s: %d scratches and %d resolved forms", name, len(scratches), len(resolved))
+			}
+			return read("effective-store"), storeFacts{
+				scratches: scratches, resolved: resolved,
+				home: read("HOME"), homeReal: read("home-real"), homeLink: read("home-link"),
+				store: read("effective-store"), storeLink: read("store-link"),
+				storeParentReal: read("store-parent-real"), root: root,
+			}
+		}
+		for _, row := range []struct {
+			name       string
+			argv       []string
+			home       string
+			want       string
+			refused    bool
+			diagnostic string
+		}{
+			{"two-token", []string{"--store-dir", filepath.Join(first, "store")}, filepath.Join(first, "home"),
+				filepath.Join(first, "store"), false, ""},
+			{"equals", []string{"--store-dir=" + filepath.Join(first, "store")}, filepath.Join(first, "home"),
+				filepath.Join(first, "store"), false, ""},
+			{"last-wins", []string{"--store-dir", elsewhere, "--store-dir", filepath.Join(first, "store")},
+				filepath.Join(first, "home"), filepath.Join(first, "store"), false, ""},
+			{"duplicate-outside", []string{"--store-dir", filepath.Join(first, "store"), "--store-dir", elsewhere},
+				filepath.Join(first, "home"), elsewhere, true, "this invocation's own store"},
+			{"after-separator", []string{"--", "--store-dir", filepath.Join(first, "store")},
+				filepath.Join(first, "home"), "", true, "saw no --store-dir"},
+			{"traversal", []string{"--store-dir", filepath.Join(first, "store") + "/../../outside/store"},
+				filepath.Join(first, "home"), filepath.Join(first, "store") + "/../../outside/store", true,
+				"this invocation's own store"},
+			{"missing-value", []string{"--store-dir", filepath.Join(first, "store"), "--store-dir"},
+				filepath.Join(first, "home"), missingStoreValue, true, "with no value"},
+			{"home-elsewhere", []string{"--store-dir", filepath.Join(first, "store")},
+				filepath.Join(suite.outside, "home"), filepath.Join(first, "store"), true,
+				"private HOME is"},
+		} {
+			recorded, facts := run(row.name, row.argv, row.home)
+			if recorded != row.want {
+				t.Fatalf("%s: the manager recorded %q, want %q: %v", row.name, recorded, row.want, row.argv)
+			}
+			err := storeProblem(facts)
 			switch {
 			case row.refused && err == nil:
-				t.Fatalf("%s: the store %q must be refused (%s), and the checker accepted it", row.name, recorded, row.why)
+				t.Fatalf("%s: the store %q must be refused (%s), and the checker accepted it",
+					row.name, recorded, row.diagnostic)
+			case row.refused && !strings.Contains(err.Error(), row.diagnostic):
+				t.Fatalf("%s: refused for the wrong reason: %v", row.name, err)
 			case !row.refused && err != nil:
-				t.Fatalf("%s: the store %q must be accepted (%s), and the checker refused it: %v",
-					row.name, recorded, row.why, err)
-			}
-			if second != "" {
-				removeTree(t, second)
-				second = ""
+				t.Fatalf("%s: the store %q must be accepted, and the checker refused it: %v", row.name, recorded, err)
 			}
 		}
-	})
-}
 
-// recordedValue is one key of one recorded environment file, read the way the suite reads a
-// manager call's environment.
-func recordedValue(t *testing.T, path, key string) string {
-	t.Helper()
-	for _, line := range strings.Split(string(harness.ReadFile(t, path)), "\n") {
-		if value, found := strings.CutPrefix(line, key+"="); found {
-			return value
+		// Two scratches: HOME and the store both moved to the second one, which still leaves
+		// this invocation's own scratch beside it. The refusal must be the ambiguity, not a
+		// later check that would have fired anyway.
+		second := scratch("second")
+		recorded, facts := run("moved-both", []string{"--store-dir", filepath.Join(second, "store")},
+			filepath.Join(second, "home"))
+		if recorded != filepath.Join(second, "store") {
+			t.Fatalf("moved-both: the manager recorded %q", recorded)
 		}
-	}
-	t.Fatalf("%s recorded no %s", path, key)
-	return ""
+		if err := storeProblem(facts); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+			t.Fatalf("moved-both: two scratches must be refused as ambiguous, and the check said: %v", err)
+		}
+		removeTree(t, second)
+		removeTree(t, first)
+
+		// A store that is a symlink inside a real invocation: the spelling is this
+		// invocation's own and the bytes are not.
+		linked := scratch("linked")
+		removeTree(t, filepath.Join(linked, "store"))
+		if err := os.Symlink(shared, filepath.Join(linked, "store")); err != nil {
+			t.Fatalf("cannot link the store: %v", err)
+		}
+		recorded, facts = run("symlinked-store", []string{"--store-dir", filepath.Join(linked, "store")},
+			filepath.Join(linked, "home"))
+		if recorded != filepath.Join(linked, "store") {
+			t.Fatalf("symlinked-store: the manager recorded %q", recorded)
+		}
+		if err := storeProblem(facts); err == nil || !strings.Contains(err.Error(), "store is a symlink") {
+			t.Fatalf("symlinked-store: a store that is a symlink must be refused by name, and the check said: %v", err)
+		}
+		removeTree(t, linked)
+
+		// A decoy: the only dsh-* entry is a symlink to a suite-owned directory, and the
+		// manager's HOME and store are inside the target. Both halves of the enumeration see
+		// the link, and it is refused by name rather than certified.
+		decoy := filepath.Join(root, "dsh-decoy")
+		if err := os.Symlink(shared, decoy); err != nil {
+			t.Fatalf("cannot link the decoy: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Remove(decoy) })
+		recorded, facts = run("decoy", []string{"--store-dir", filepath.Join(shared, "store")},
+			filepath.Join(shared, "home"))
+		if recorded != filepath.Join(shared, "store") {
+			t.Fatalf("decoy: the manager recorded %q", recorded)
+		}
+		if err := storeProblem(facts); err == nil || !strings.Contains(err.Error(), "scratch is a symlink") {
+			t.Fatalf("decoy: a symlinked scratch must be refused by name, and the check said: %v", err)
+		}
+		removeFile(t, decoy)
+	})
 }
 
 // TestRecoveryValidation is the control for the recovery check the two status-3 rows make. It

@@ -49,16 +49,39 @@ fi
 # the code under test, so neither can be the answer to "which scratch is this".
 root=${AGENT_VM_FIXTURE_ROOT:-${AGENT_VM_SCRATCH_ROOT:-}}
 scratches=''
+scratch_reals=''
 if [ -n "$root" ]; then
     for candidate in "$root"/dsh-*; do
-        [ -d "$candidate" ] || continue
+        # Any entry counts, a link included: an enumeration that skips a shape the
+        # assertion then trusts is how a decoy stayed invisible to one half and
+        # authoritative to the other.
+        [ -e "$candidate" ] || [ -L "$candidate" ] || continue
         scratches="$scratches ${candidate}"
+        if [ -L "$candidate" ]; then
+            scratch_reals="$scratch_reals <symlink>"
+        else
+            scratch_reals="$scratch_reals $(cd "$candidate" && pwd -P)"
+        fi
     done
 fi
+home_link=no
+[ -L "${HOME-}" ] && home_link=yes
+home_real=''
+[ -n "${HOME-}" ] && [ -d "${HOME}" ] && home_real=$(cd "$HOME" && pwd -P)
+store_link=no
+[ -n "$store" ] && [ -L "$store" ] && store_link=yes
+store_parent_real=''
+store_parent=$(dirname -- "$store")
+[ -n "$store" ] && [ -d "$store_parent" ] && store_parent_real=$(cd "$store_parent" && pwd -P)
 {
     printf 'cwd=%s\n' "$PWD"
     printf 'effective-store=%s\n' "$store"
     printf 'scratches=%s\n' "${scratches# }"
+    printf 'scratch-reals=%s\n' "${scratch_reals# }"
+    printf 'home-link=%s\n' "$home_link"
+    printf 'home-real=%s\n' "$home_real"
+    printf 'store-link=%s\n' "$store_link"
+    printf 'store-parent-real=%s\n' "$store_parent_real"
     printf 'HOME=%s\n' "${HOME-}"
     printf 'XDG_CONFIG_HOME=%s\n' "${XDG_CONFIG_HOME-}"
     printf 'XDG_CACHE_HOME=%s\n' "${XDG_CACHE_HOME-}"
@@ -133,6 +156,9 @@ case $verb in
             missing)
                 manifest '{"dsh":"lib/bin.js"}'
                 ;;
+            no-package)
+                manifest '{"dsh":"lib/bin.js"}'
+                ;;
             escape)
                 manifest '{"dsh":"lib/bin.js"}'
                 ln -s "$STUB_OUTSIDE/sentinel" "$dir/lib/bin.js"
@@ -150,9 +176,18 @@ case $verb in
         fi
         ln -s "$PWD/$dir" "node_modules/@deepseek-ai/dsh"
         printf 'hoistPattern:\n' >node_modules/.modules.yaml
+        printf 'payload-dir=%s\n' "$dir" >>"${STUB_ENV_LOG:-/dev/null}"
+        # The package is gone by the time the checker runs, and the manifest that was staged
+        # is recorded: that is the shape where the ENOENT names package.json, not a bin target.
+        if [ "${STUB_LAYOUT:-ok}" = no-package ]; then
+            rm -rf "$dir"
+        fi
         if [ "${STUB_LAYOUT:-ok}" = private ]; then
             mkdir -p node_modules/pnpm
             printf '{"name":"pnpm","version":"11.11.0"}\n' >node_modules/pnpm/package.json
+            printf 'private-manager=%s\n' "$PWD/node_modules/pnpm" >>"${STUB_ENV_LOG:-/dev/null}"
+        else
+            printf 'private-manager=\n' >>"${STUB_ENV_LOG:-/dev/null}"
         fi
         if [ "${STUB_FAIL_INSTALL:-0}" = 1 ]; then
             mkdir -p node_modules/partial-payload

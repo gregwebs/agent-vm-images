@@ -400,45 +400,44 @@ deleted and 53 of its 54 cases keep their names in `script/test/pinsuite/dshprep
 another's argv and assertions exactly and is dropped rather than ported, #226's option-looking
 prefix is a case that freezes today's defect instead of fixing it, and four harness controls are
 the last: the package's own skip scan, which reads the syntax tree so a skip cannot hide in a
-method value and refuses a `reflect` import by its decoded path (the one ordinary way to reach
-`Skip` without naming it); the control over that scan; the store-recording control; and the
-recovery-validation control. 58 in all, graded against that roster every rotation, and a run
-that grades no rotation at all is a failure rather than an empty pass.
+method value and refuses a `reflect` import by its decoded path; the control over that scan; the
+store-recording control; and the recovery-validation control. 59 in all, graded against that
+roster every rotation, and a run that grades no rotation at all is a failure rather than an empty
+pass.
 
 Three of those controls exist because the first attempts at the same assertions compared outputs
-of the code under test with other outputs of the code under test. The fake manager parses its own
-argv the way a manager does -- options stop at `--`, `--opt VALUE` and `--opt=VALUE` are one
-option, the last occurrence wins, and a trailing option with no value is refused rather than
-keeping the earlier one -- and records the store it would use, so a later `--store-dir`, an
-option after `--`, a traversal, another invocation's directory or an incomplete option all change
-the record and redden the row, while a one-token `--store-dir=VALUE` stays green because it is
-the same option. Which scratch is this invocation's is not a driver value either: the manager
-records the children the invocation created under the fixture root the suite owns, so HOME and
-the store are each required to be inside the one child by path identity, and moving both together
-is refused. The recovery a status-3 outcome retains is matched to its inputs rather than to
-itself: each entry is found by destination, its `source` must be that input's staged path and
-reached through real directories, its staged copy and preimage must be regular files read without
-following a link, and its `mode` must be the mode the destination had before publication. And
-the install-layout rows state the payload the manager actually installed -- recorded by the
-manager -- before they assert the checker's own diagnostic, so an unrelated earlier failure
-cannot satisfy them.
+of the code under test with other outputs of the code under test, and the last round of that
+comparison was spelling. The fake manager parses its own argv the way a manager does -- options
+stop at `--`, `--opt VALUE` and `--opt=VALUE` are one option, the last occurrence wins, a trailing
+option with no value is refused rather than keeping the earlier one -- and records the store it
+would use. Which scratch is this invocation's is not a driver value either: the manager records
+every child the invocation created under the fixture root the suite owns, links included, and
+resolves it, so HOME and the store are each required to be inside that one child both as spelled
+and as resolved -- a `store` that is a symlink to a shared cache keeps its spelling and changes
+its meaning, and a decoy scratch link is refused by name rather than certified. The recovery a
+status-3 outcome retains is matched to its inputs rather than to itself: each entry is found by
+destination, its `source` must be that input's staged path and reached through real directories,
+its staged copy and preimage must be regular files read without following a link, and its `mode`
+must be the mode the destination had before publication. The install-layout rows state the payload
+the manager actually installed -- manifest, bin entries, bin link, private manager, recorded after
+it was planted -- and then the checker's own diagnostic naming that payload, so neither an
+unrelated earlier failure nor a different ENOENT can satisfy them.
 
 Everything real stays real: `project.py` and the shared module authorize and publish, the
 composed helper runs the policy and the staged graph's validation, the committed
 `check-runtime.mjs` owns the installed layout, and the status-3 row reaches an incomplete
 rollback through the real code path (a read-only prefix makes the forward write and the restore
 fail). The one fake is the package manager, confined to the fixture root, which keeps recording
-its argv, its environment and its store and stays a shell program because it is a child of
-`run-pnpm.sh` and the property under test is what the driver and the envelope do with a manager's
-argv, streams and status. `npm`/`pnpm`/`npx` on the child's PATH are still sentinels, so a PATH
-lookup or an npm fallback records itself in the case's manager log and fails. The suite carries a
-second knob the gate never sets: `AGENT_VM_DSHPREPARELOCK_WITNESS_STUB=1` replaces the composed
-helper with a program that exits 0, so every case whose subject is that helper must be red. A
-case that still passes there has no witness -- which is how two cases that only asserted "exit 0
-and write nothing" were found before either was run against the real helper -- and the five cases
-whose subject runs *before* the helper (the entry point's own prefix, source and contract-dir
-refusals) are witnessed by deleting that rule instead, as are the controls whose subject is this
-package's own assertions.
+its argv, its environment, the store it would use and the payload it installed, and stays a shell
+program because it is a child of `run-pnpm.sh` and the property under test is what the driver and
+the envelope do with a manager's argv, streams and status. `npm`/`pnpm`/`npx` on the child's PATH
+are still sentinels. The suite carries a second knob the gate never sets:
+`AGENT_VM_DSHPREPARELOCK_WITNESS_STUB=1` replaces the composed helper with a program that exits 0,
+so every case whose subject is that helper must be red. A case that still passes there has no
+witness -- which is how two cases that only asserted "exit 0 and write nothing" were found before
+either was run against the real helper -- and the five cases whose subject runs *before* the
+helper (the entry point's own prefix, source and contract-dir refusals) are witnessed by deleting
+that rule instead, as are the controls whose subject is this package's own assertions.
 
 `recipe-contract dsh-install`, `dsh-prepare-lock` and `dsh-verify` replace the
 policy in `images/tools/dsh/{install-dsh.sh,prepare-lock.sh,verify-dsh.sh}`, which

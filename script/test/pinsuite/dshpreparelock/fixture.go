@@ -88,7 +88,7 @@ const (
 // (refresh-noop, whose argv and assertions are equal); #226's option-looking prefix is the
 // 54th, and four harness controls are the last four: the package's no-skip scan, the control
 // over that scan, the store-recording control and the recovery-validation control.
-const caseFloor = 58
+const caseFloor = 59
 
 // roster is every case this package runs, alphabetical. A rotation -- one iteration of
 // the whole package -- must complete exactly this set, which is what makes a case that
@@ -104,6 +104,7 @@ var roster = []string{
 	"TestInstallLayouts/install-badmap",
 	"TestInstallLayouts/install-escape",
 	"TestInstallLayouts/install-missing",
+	"TestInstallLayouts/install-no-package",
 	"TestInstallLayouts/install-private",
 	"TestInstallSignals/install-signal",
 	"TestInstallSlots/install-missing-contract",
@@ -438,7 +439,9 @@ func (c *caseFixture) scratchDirs(t *testing.T) []string {
 	}
 	var found []string
 	for _, entry := range entries {
-		if entry.IsDir() && strings.HasPrefix(entry.Name(), "dsh-") {
+		// Any entry, a link included: this is the same set the manager records, so a
+		// shape one half can see and the other cannot is impossible.
+		if strings.HasPrefix(entry.Name(), "dsh-") {
 			found = append(found, filepath.Join(c.run.fixtureRoot, entry.Name()))
 		}
 	}
@@ -797,41 +800,60 @@ func (c *caseFixture) requireFrozenInstallFlags(t *testing.T) {
 }
 
 // requirePrivateStore asserts the store the *manager* says it would use is this
-// invocation's own, and "this invocation's scratch" is decided without asking the code under
-// test: the manager records the children the invocation created under the fixture root the
-// suite owns, so the one child *is* the scratch and HOME and the store are then required to be
-// inside it by path identity.
+// invocation's own, and both halves of that are facts the code under test does not produce.
 //
-// Round 3 compared the store with a sibling of the recorded HOME, and both of those are
-// outputs of the same driver call: setting both to one other directory satisfied it (review,
-// round 4). The identity is now filesystem observation, which no driver value can move.
+// The invocation's scratch is the child the invocation created under the fixture root the
+// suite owns; the manager records every such child (links included) and resolves it, so a
+// decoy link is visible to both halves and refused by name. HOME and the store must then be
+// inside that one child, as spelled and as resolved: a `work/store` that is a symlink to a
+// shared cache keeps its spelling and changes its meaning, which is exactly what comparing
+// spellings missed (review, round 5).
 func (c *caseFixture) requirePrivateStore(t *testing.T, call int) {
 	t.Helper()
-	scratches := c.recordedScratches(t)
-	if call >= len(scratches) {
-		t.Fatalf("the manager recorded %d calls, and the store-bearing one is %d: %s",
-			len(scratches), call+1, string(harness.ReadFile(t, c.envLog)))
-	}
-	stores := c.recordedEnvValues(t, "effective-store")
-	homes := c.recordedEnvValues(t, "HOME")
-	if call >= len(stores) || call >= len(homes) {
-		t.Fatalf("call %d recorded no store or HOME: %s", call+1, string(harness.ReadFile(t, c.envLog)))
-	}
-	if err := storeProblem(scratches[call], homes[call], stores[call], c.run.fixtureRoot); err != nil {
+	if err := storeProblem(c.storeFacts(t, call)); err != nil {
 		t.Fatalf("manager call %d: %v", call+1, err)
 	}
 }
 
-// recordedScratches is the scratch directories the manager observed for each call, in call
-// order.
-func (c *caseFixture) recordedScratches(t *testing.T) [][]string {
+// storeFacts is everything the store assertion is allowed to know, read from the manager's own
+// record of one call.
+type storeFacts struct {
+	scratches       []string // the entries the invocation created, as spelled
+	resolved        []string // the same entries resolved, or "<symlink>" for a link
+	home            string
+	homeReal        string
+	homeLink        string
+	store           string
+	storeLink       string
+	storeParentReal string
+	root            string
+}
+
+// storeFacts reads the facts for one call from the recorded environment.
+func (c *caseFixture) storeFacts(t *testing.T, call int) storeFacts {
 	t.Helper()
-	recorded := c.recordedEnvValues(t, "scratches")
-	scratches := make([][]string, 0, len(recorded))
-	for _, line := range recorded {
-		scratches = append(scratches, strings.Fields(line))
+	for _, key := range []string{"scratches", "scratch-reals", "effective-store", "HOME",
+		"home-link", "home-real", "store-link", "store-parent-real"} {
+		if values := c.recordedEnvValues(t, key); call >= len(values) {
+			t.Fatalf("the manager recorded %d calls with no %s for call %d: %s",
+				len(values), key, call+1, string(harness.ReadFile(t, c.envLog)))
+		}
 	}
-	return scratches
+	facts := storeFacts{
+		scratches:       strings.Fields(c.recordedEnvValues(t, "scratches")[call]),
+		resolved:        strings.Fields(c.recordedEnvValues(t, "scratch-reals")[call]),
+		home:            c.recordedEnvValues(t, "HOME")[call],
+		homeReal:        c.recordedEnvValues(t, "home-real")[call],
+		homeLink:        c.recordedEnvValues(t, "home-link")[call],
+		store:           c.recordedEnvValues(t, "effective-store")[call],
+		storeLink:       c.recordedEnvValues(t, "store-link")[call],
+		storeParentReal: c.recordedEnvValues(t, "store-parent-real")[call],
+		root:            c.run.fixtureRoot,
+	}
+	if len(facts.resolved) != len(facts.scratches) {
+		t.Fatalf("the manager recorded %d scratches and %d resolved forms", len(facts.scratches), len(facts.resolved))
+	}
+	return facts
 }
 
 // storeCall is the envelope call: the identity check runs first and takes no store, and the
@@ -842,38 +864,61 @@ const storeCall = 1
 // no value: a manager refuses that option rather than keeping the one before it.
 const missingStoreValue = "<missing --store-dir value>"
 
-// storeProblem is the whole of what "this invocation's own store" means, as a value: the
-// scratch the invocation created, the HOME and store the manager was given, and the root the
-// scratch lives under.
-func storeProblem(scratches []string, home, store, root string) error {
+// storeProblem is the whole of what "this invocation's own store" means, as a value: the one
+// scratch the invocation created, the HOME and store the manager was given both as spelled and
+// as resolved, and the root the scratch lives under.
+func storeProblem(facts storeFacts) error {
 	switch {
-	case len(scratches) == 0:
-		return fmt.Errorf("the invocation created no scratch under %s when the manager ran", root)
-	case len(scratches) > 1:
+	case len(facts.scratches) == 0:
+		return fmt.Errorf("the invocation created no scratch under %s when the manager ran", facts.root)
+	case len(facts.scratches) > 1:
 		return fmt.Errorf("the fixture root held %d invocation scratches when the manager ran, so this call's own scratch is ambiguous: %v",
-			len(scratches), scratches)
+			len(facts.scratches), facts.scratches)
 	}
-	invocation := scratches[0]
-	if !strings.HasPrefix(invocation+"/", root+"/dsh-") {
-		return fmt.Errorf("the invocation's scratch %s is not a scratch under %s", invocation, root)
+	spelling, resolved := facts.scratches[0], facts.resolved[0]
+	if resolved == "<symlink>" {
+		return fmt.Errorf("the invocation's scratch is a symlink, so the manager would work in a directory this invocation does not own: %s", spelling)
 	}
-	if filepath.Clean(home) != filepath.Join(invocation, "home") {
+	if !strings.HasPrefix(spelling+"/", facts.root+"/dsh-") {
+		return fmt.Errorf("the invocation's scratch %s is not a scratch under %s", spelling, facts.root)
+	}
+	if !strings.HasPrefix(resolved+"/", facts.root+"/dsh-") {
+		return fmt.Errorf("the invocation's scratch %s resolves to %s, which is not a scratch under %s", spelling, resolved, facts.root)
+	}
+	if filepath.Clean(facts.home) != filepath.Join(spelling, "home") {
 		return fmt.Errorf("the manager's HOME is %q, and this invocation's private HOME is %q",
-			home, filepath.Join(invocation, "home"))
+			facts.home, filepath.Join(spelling, "home"))
 	}
-	if store == missingStoreValue {
+	if facts.homeLink != "no" {
+		return fmt.Errorf("the manager's HOME is a symlink, so its private state is somewhere else: %s", facts.home)
+	}
+	if filepath.Clean(facts.homeReal) != filepath.Join(resolved, "home") {
+		return fmt.Errorf("the manager's HOME resolves to %q, and this invocation's private HOME is %q",
+			facts.homeReal, filepath.Join(resolved, "home"))
+	}
+	if facts.store == "" {
+		return fmt.Errorf("the manager saw no --store-dir, so it would use a caller or image cache")
+	}
+	if facts.store == missingStoreValue {
 		return fmt.Errorf("the manager was handed a --store-dir with no value, which a manager refuses")
 	}
-	if filepath.Clean(store) != filepath.Join(invocation, "store") {
+	if filepath.Clean(facts.store) != filepath.Join(spelling, "store") {
 		return fmt.Errorf("the manager would use the store %q, and this invocation's own store is %q",
-			store, filepath.Join(invocation, "store"))
+			facts.store, filepath.Join(spelling, "store"))
+	}
+	if facts.storeLink != "no" {
+		return fmt.Errorf("the manager's store is a symlink, so the bytes would land outside this invocation's scratch: %s", facts.store)
+	}
+	if filepath.Clean(facts.storeParentReal) != resolved {
+		return fmt.Errorf("the manager's store resolves to %q, and this invocation's own store is %q",
+			facts.storeParentReal, resolved)
 	}
 	return nil
 }
 
-// requirePrivateManagerState asserts every manager call ran with an invocation-owned
-// HOME, XDG and TMPDIR. Caller configuration cannot be discovered and caller caches
-// cannot be written only if the manager never sees the caller's own paths.
+// requirePrivateManagerState asserts every manager call ran with an invocation-owned HOME, XDG
+// and TMPDIR. Caller configuration cannot be discovered and caller caches cannot be written only
+// if the manager never sees the caller's own paths.
 func (c *caseFixture) requirePrivateManagerState(t *testing.T) {
 	t.Helper()
 	record := string(harness.ReadFile(t, c.envLog))
