@@ -10,10 +10,14 @@ package dshpreparelock
 // no case calls a gate function, so a case can only fail because the programs are wrong.
 
 import (
+	"bytes"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/printer"
+	"go/token"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"syscall"
@@ -595,24 +599,10 @@ func TestPreparePublication(t *testing.T) {
 		requireStatus(t, result, 3, "an incomplete rollback must exit 3")
 		requireContains(t, result, "rollback is incomplete")
 		c.requirePrefixUnchanged(t, before)
-		staged, inventory := false, false
-		for _, scratch := range c.scratchDirs(t) {
-			if info, err := os.Lstat(filepath.Join(scratch, "prefix")); err == nil && info.IsDir() {
-				staged = true
-			}
-			if _, err := os.Lstat(filepath.Join(scratch, "inventory.json")); err == nil {
-				inventory = true
-			}
-		}
-		if len(c.scratchDirs(t)) == 0 {
-			t.Fatalf("status 3 must retain the staged scratch")
-		}
-		if !staged {
-			t.Fatalf("status 3 must retain the staged project")
-		}
-		if !inventory {
-			t.Fatalf("status 3 must retain the publication recovery inventory")
-		}
+		// The retained material is the whole point of status 3, so it is read as a
+		// recovery: one inventory, one entry per input, each naming this prefix's
+		// destination, the committed bytes it kept and the bytes it was writing.
+		c.requireRecovery(t)
 		c.removeScratch(t)
 	})
 
@@ -817,11 +807,18 @@ func TestInstallFailures(t *testing.T) {
 		chmod(t, c.prefix, 0o755)
 		requireFailure(t, result, "an incomplete preparation rollback must fail the hook")
 		requireStatus(t, result, 1, "an incomplete preparation rollback must collapse to 1 in the install hook")
+		// The hook's status 1 is the collapse, so the preparation's own evidence is what
+		// says the failure was an incomplete publication and not a refusal before one:
+		// the refresh line proves it resolved and reached the comparison, the rollback
+		// line proves the transaction ran, and the retained recovery proves status 3.
+		// A hook that returned 1 before preparing leaves none of the three.
+		requireContains(t, result, "dsh lock update: refresh 0.1.5-rc.2 -> 0.1.5-rc.1")
+		requireContains(t, result, "prepare-lock.sh: publication rollback is incomplete; staged inputs and recovery retained")
+		c.requireRecovery(t)
 		requireAbsent(t, filepath.Join(c.prefix, "node_modules"), "a failed preparation created node_modules")
 		c.requirePrefixUnchanged(t, before)
-		// The preparation's status-3 material is retained by design, and the shell suite
-		// removed it here so the shared fixture root starts the next case clean; this case
-		// makes no claim about its own scratch beyond that.
+		// The preparation's status-3 material is retained by design; removing it here is
+		// what keeps the shared fixture root clean for the next case.
 		c.removeScratch(t)
 	})
 }
@@ -850,35 +847,100 @@ func TestInstallSignals(t *testing.T) {
 	})
 }
 
-// TestNoSkipCalls is the package-wide prohibition: this suite has no case that may skip, so
-// a skip nested at any depth is red.
+// TestPrivateStoreArgument is the control for the store assertion every manager-driven row
+// makes. `requirePrivateStore` decides whether a recorded argv proves the manager was handed
+// a store inside this invocation's scratch, and a row that asks it is only worth what the
+// decision is worth.
 //
-// It is a source scan because a nested skip is invisible to the case above it -- Go reports
+// The three argv lines are the same call with the one thing under test changed: the real
+// shape, the option renamed while its value stays behind it, and the option pair absent.
+// The first must be accepted and the other two refused with the option named, so a checker
+// that only looked for "some argument starting with the scratch path" fails here before it
+// can pass a row. The product mutations that redden the rows themselves -- renaming
+// `--store-dir` in `internal/dsh/manager.go`, and dropping it -- are recorded in the pull
+// request; this case is what keeps the checker honest without one.
+func TestPrivateStoreArgument(t *testing.T) {
+	runCase(t, func(t *testing.T) {
+		const root = "/fixture/root"
+		const private = root + "/dsh-abc123/store"
+		const line = "install --prod --frozen-lockfile --ignore-scripts --pm-on-fail=error" +
+			" --store-dir " + private + " --reporter=ndjson"
+		if value, err := storeArgument(line, root); err != nil || value != private {
+			t.Fatalf("the recorded shape must be accepted: value %q, error %v", value, err)
+		}
+		renamed := strings.Replace(line, "--store-dir", "--not-store-dir", 1)
+		if _, err := storeArgument(renamed, root); err == nil {
+			t.Fatalf("a renamed option must be refused, and no store option is left: %s", renamed)
+		}
+		absent := strings.Replace(line, " --store-dir "+private, "", 1)
+		if _, err := storeArgument(absent, root); err == nil {
+			t.Fatalf("a call with no store option must be refused: %s", absent)
+		}
+		// The value's shape matters too: a store outside the invocation scratch, or a path
+		// inside it that is not the store, is not a private store.
+		for _, value := range []string{"/elsewhere/dsh-abc123/store", root + "/dsh-abc123/cache"} {
+			if _, err := storeArgument(strings.Replace(line, private, value, 1), root); err == nil {
+				t.Fatalf("the store value %s must be refused", value)
+			}
+		}
+	})
+}
+
+// skipSelectors are the testing.T methods that stop a case without failing it. The scan
+// looks for the selector, not for a call: `skip := t.Skip; skip("probe")` skips the case
+// while the package scan that looks for `.Skip(` sees nothing, because the selector is in
+// the assignment.
+var skipSelectors = map[string]bool{"Skip": true, "Skipf": true, "SkipNow": true}
+
+// TestNoSkipCalls is the package-wide prohibition: this suite has no case that may skip, so
+// a skip at any depth, in any form, is red.
+//
+// It is a syntax scan because a nested skip is invisible to the case above it -- Go reports
 // SKIP on the subtest and PASS on its parent, and the outer case then counts itself as
 // having run -- and because a skip inside a helper would be invisible to every case but the
-// one that called it. The token is assembled from parts so this file cannot match itself.
+// one that called it. Reading the AST rather than the text is what makes a method value and
+// a selector spanning two lines visible; the scan's own table holds the names as strings,
+// so it cannot match itself.
 func TestNoSkipCalls(t *testing.T) {
 	runCase(t, func(t *testing.T) {
 		_, thisFile, _, ok := runtime.Caller(0)
 		if !ok {
 			t.Fatal("cannot locate this package's own source")
 		}
-		pattern := regexp.MustCompile(`\.` + "Skip" + `(f|Now)?\(`)
 		directory := filepath.Dir(thisFile)
 		entries, err := os.ReadDir(directory)
 		if err != nil {
 			t.Fatalf("cannot read this package: %v", err)
 		}
+		files := token.NewFileSet()
 		for _, entry := range entries {
 			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
 				continue
 			}
 			path := filepath.Join(directory, entry.Name())
-			for number, line := range strings.Split(string(harness.ReadFile(t, path)), "\n") {
-				if pattern.MatchString(line) {
-					t.Errorf("%s:%d calls Skip, and no case in this suite may skip: %s", path, number+1, strings.TrimSpace(line))
-				}
+			parsed, err := parser.ParseFile(files, path, harness.ReadFile(t, path), parser.SkipObjectResolution)
+			if err != nil {
+				t.Fatalf("cannot parse %s: %v", path, err)
 			}
+			ast.Inspect(parsed, func(node ast.Node) bool {
+				selector, isSelector := node.(*ast.SelectorExpr)
+				if !isSelector || !skipSelectors[selector.Sel.Name] {
+					return true
+				}
+				t.Errorf("%s: %s on %s stops a case without failing it, and no case in this suite may skip",
+					files.Position(selector.Sel.Pos()), selector.Sel.Name, renderExpression(selector.X))
+				return true
+			})
 		}
 	})
+}
+
+// renderExpression prints the receiver of a skip selector, so the diagnostic names the
+// value being skipped rather than only the method.
+func renderExpression(expression ast.Expr) string {
+	var printed bytes.Buffer
+	if err := printer.Fprint(&printed, token.NewFileSet(), expression); err != nil {
+		return "an unprintable expression"
+	}
+	return printed.String()
 }

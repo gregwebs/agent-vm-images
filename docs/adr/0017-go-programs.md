@@ -399,8 +399,12 @@ the `sandbox-error` row is a named case citing the issue, never a skip.
 `script/test/pinsuite/dshpreparelock`, over `pinsuite/harness` and importing nothing under
 `internal`; the 54th (`refresh-noop`) repeats another's argv and assertions exactly and is
 dropped rather than ported, #226's option-looking prefix is a case that freezes today's
-defect instead of fixing it, and the package's own skip scan is the last one -- 55 in all,
-graded against that roster every rotation. Everything real stays real: `project.py` and the
+defect instead of fixing it, and two harness controls are the last: the package's own skip
+scan, which reads the syntax tree so a skip cannot hide in a method value, and the
+store-argument control, which keeps the row that proves a private store able to tell
+`--store-dir DIR` from a renamed or absent option. 56 in all, graded against that roster
+every rotation, and a run that grades no rotation at all is a failure rather than an empty
+pass. Everything real stays real: `project.py` and the
 shared module authorize and publish, the composed helper runs the policy and the staged
 graph's validation, the committed `check-runtime.mjs` owns the installed layout, and the
 status-3 row reaches an incomplete rollback through the real code path (a read-only

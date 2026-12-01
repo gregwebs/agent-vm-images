@@ -26,13 +26,16 @@
 // Two census rules are stated here because both are whole-run properties and both are
 // easy to get wrong in a way that looks green. The case floor compares *executed* cases
 // and nothing else: a case counts when its body returns normally, never when it is
-// registered, so a skip cannot pay for a case. A `-run` selection is not a gate: it
-// fails unless AGENT_VM_DSHPREPARELOCK_ALLOW_PARTIAL_RUN acknowledges it, because a
-// filtered run cannot report the floor and must not look like one that did.
+// registered, so a skip cannot pay for a case. A filter is not a gate: `-run`, `-skip` and
+// `-list` are detected and fail unless AGENT_VM_DSHPREPARELOCK_ALLOW_PARTIAL_RUN
+// acknowledges the run is not a gate, because a filtered run cannot report the floor and
+// must not look like one that did; and a run that grades no rotation fails outright, which
+// is what closes every filter shape this suite does not detect.
 package dshpreparelock
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -81,9 +84,10 @@ const (
 // lets a renamed case pass, and a set alone would be a set that defines its own pass if it
 // quietly shrank, so a rotation must complete exactly the roster *and* reach this number.
 // The shell suite's 54 cases are ported one to one except one duplicate it carried
-// (refresh-noop, whose argv and assertions are equal), #226's option-looking prefix is
-// the 54th, and the package's no-skip scan is the 55th.
-const caseFloor = 55
+// (refresh-noop, whose argv and assertions are equal); #226's option-looking prefix is the
+// 54th, and two harness controls are the last two: the package's no-skip scan and the
+// store-argument control.
+const caseFloor = 56
 
 // roster is every case this package runs, alphabetical. A rotation -- one iteration of
 // the whole package -- must complete exactly this set, which is what makes a case that
@@ -105,6 +109,7 @@ var roster = []string{
 	"TestInstallSlots/install-no-source",
 	"TestInstallSlots/install-pnpm-mismatch",
 	"TestNoSkipCalls",
+	"TestPrivateStoreArgument",
 	"TestPrepareAuthorization/no-fixture-root",
 	"TestPrepareAuthorization/prefix-escape",
 	"TestPrepareBaseOwnership/base-pin-missing",
@@ -217,11 +222,20 @@ func (c *census) gradeLocked() {
 
 // finish grades the last rotation and returns what this process executed, how many
 // rotations it saw, and every failure.
+//
+// A process that graded no rotation at all is a failure, not an empty pass: `-skip '.*'`,
+// a renamed test function and any other way to empty the run leave the floor unmeasured,
+// and a run that reports `executed 0 cases (floor 55) in 0 rotations` has to be red. The
+// floor is only ever a property of a whole rotation, so there is no "nothing to check".
 func (c *census) finish() (int, int, []error) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 	if len(c.registered) > 0 {
 		c.gradeLocked()
+	}
+	if c.rotations == 0 {
+		c.failures = append(c.failures, fmt.Errorf(
+			"no rotation ran: nothing graded %d %s, so the floor was never measured", caseFloor, caseWord(caseFloor)))
 	}
 	return c.graded, c.rotations, c.failures
 }
@@ -422,6 +436,127 @@ func (c *caseFixture) scratchDirs(t *testing.T) []string {
 	return found
 }
 
+// reviewedInputs are the four files the publication transaction owns, in its order.
+var reviewedInputs = []string{"package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "pnpm-inputs.sha256"}
+
+// recoveryInventory is one entry of the inventory a failed publication leaves behind: the
+// destination it was writing, the preimage it kept, the bytes it was publishing and the
+// digest of what was there before.
+type recoveryInventory struct {
+	Destination string  `json:"destination"`
+	Source      string  `json:"source"`
+	Backup      string  `json:"backup"`
+	Staged      string  `json:"staged"`
+	Existed     bool    `json:"existed"`
+	Mode        *int    `json:"mode"`
+	SHA256      *string `json:"sha256"`
+}
+
+// recoveryScratch is the one retained scratch directory that carries a recovery inventory,
+// read as a regular non-empty file. A status-3 outcome that keeps a directory called
+// `inventory.json`, or a readable file with nothing in it, is not a recovery: the point of
+// retaining the scratch is that a reader can restore from it.
+func (c *caseFixture) recoveryScratch(t *testing.T) (string, []recoveryInventory) {
+	t.Helper()
+	var found []string
+	for _, scratch := range c.scratchDirs(t) {
+		if _, err := os.Lstat(filepath.Join(scratch, "inventory.json")); err == nil {
+			found = append(found, scratch)
+		}
+	}
+	if len(found) == 0 {
+		t.Fatalf("status 3 must retain the publication recovery inventory; the retained scratch was %v",
+			c.scratchDirs(t))
+	}
+	if len(found) > 1 {
+		t.Fatalf("status 3 retained %d recovery inventories, and one publication leaves one: %v", len(found), found)
+	}
+	scratch := found[0]
+	path := filepath.Join(scratch, "inventory.json")
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("cannot stat %s: %v", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("the recovery inventory is not a regular file: %s is %s", path, info.Mode())
+	}
+	body := harness.ReadFile(t, path)
+	if len(body) == 0 {
+		t.Fatalf("the recovery inventory at %s is empty", path)
+	}
+	var inventory []recoveryInventory
+	if err := json.Unmarshal(body, &inventory); err != nil {
+		t.Fatalf("the recovery inventory at %s is not an inventory: %v\n%s", path, err, body)
+	}
+	if len(inventory) != len(reviewedInputs) {
+		t.Fatalf("the recovery inventory holds %d entries, and one publication owns %d inputs:\n%s",
+			len(inventory), len(reviewedInputs), body)
+	}
+	return scratch, inventory
+}
+
+// requireRecovery asserts the retained material is enough to restore this prefix: the
+// staged project, and an inventory whose every entry names one of this prefix's inputs,
+// whose preimage is the committed bytes the case found and whose staged bytes are a
+// readable regular file. Existence alone is not the claim -- a recovery nobody could
+// restore from is the failure the status exists to prevent.
+func (c *caseFixture) requireRecovery(t *testing.T) {
+	t.Helper()
+	scratch, inventory := c.recoveryScratch(t)
+	// The recovery directory and the staged project are two invocation-owned scratch
+	// directories, and status 3 keeps both: the inventory names where the staged bytes
+	// came from, so a reader restores the prefix from them.
+	staged := ""
+	for _, directory := range c.scratchDirs(t) {
+		if info, err := os.Lstat(filepath.Join(directory, "prefix")); err == nil && info.IsDir() {
+			staged = filepath.Join(directory, "prefix")
+		}
+	}
+	if staged == "" {
+		t.Fatalf("status 3 must retain the staged project beside its recovery: the retained scratch was %v",
+			c.scratchDirs(t))
+	}
+	for index, entry := range inventory {
+		name := reviewedInputs[index]
+		destination := filepath.Join(c.prefix, name)
+		if entry.Destination != destination {
+			t.Fatalf("recovery entry %d names %s, and this publication was writing %s", index, entry.Destination, destination)
+		}
+		if !entry.Existed || entry.Mode == nil || entry.SHA256 == nil {
+			t.Fatalf("recovery entry %d for %s records no preimage: %+v", index, name, entry)
+		}
+		committed := harness.SHA256Hex(harness.ReadFile(t, destination))
+		if committed != *entry.SHA256 {
+			t.Fatalf("recovery entry %d records preimage %s, and %s holds %s", index, *entry.SHA256, destination, committed)
+		}
+		backup := harness.ReadFile(t, entry.Backup)
+		if filepath.Dir(entry.Backup) != scratch {
+			t.Fatalf("recovery entry %d keeps its preimage outside the recovery directory: %s", index, entry.Backup)
+		}
+		if harness.SHA256Hex(backup) != *entry.SHA256 {
+			t.Fatalf("recovery entry %d's preimage %s does not match the digest it recorded", index, entry.Backup)
+		}
+		stagedInfo, err := os.Lstat(entry.Staged)
+		if err != nil || !stagedInfo.Mode().IsRegular() || stagedInfo.Size() == 0 {
+			t.Fatalf("recovery entry %d's staged bytes are not a readable regular file: %s", index, entry.Staged)
+		}
+		if filepath.Dir(entry.Staged) != scratch {
+			t.Fatalf("recovery entry %d keeps its staged bytes outside the recovery directory: %s", index, entry.Staged)
+		}
+		sourceInfo, err := os.Lstat(entry.Source)
+		if err != nil || !sourceInfo.Mode().IsRegular() {
+			t.Fatalf("recovery entry %d names a staged source that is gone: %s", index, entry.Source)
+		}
+		if !strings.HasPrefix(entry.Source, staged+"/") {
+			t.Fatalf("recovery entry %d names a staged source outside the retained project %s: %s",
+				index, staged, entry.Source)
+		}
+		if harness.SHA256Hex(harness.ReadFile(t, entry.Source)) != harness.SHA256Hex(harness.ReadFile(t, entry.Staged)) {
+			t.Fatalf("recovery entry %d's staged copy is not the bytes it was publishing: %s", index, entry.Staged)
+		}
+	}
+}
+
 // removeScratch removes the scratch a status-3 case deliberately retained.
 func (c *caseFixture) removeScratch(t *testing.T) {
 	t.Helper()
@@ -537,20 +672,42 @@ func (c *caseFixture) requireFrozenInstallFlags(t *testing.T) {
 	c.requirePrivateStore(t, line)
 }
 
-// requirePrivateStore asserts the call carries a store inside this invocation's own
-// scratch, so a caller or image cache cannot satisfy it.
+// requirePrivateStore asserts the call carries `--store-dir` bound to a store inside this
+// invocation's own scratch, so a caller or image cache cannot satisfy it.
+//
+// The assertion is about the option and the value it introduces, not about "some argument
+// that starts with the scratch path": with only the latter, renaming the option to
+// `--not-store-dir` and leaving the path behind it satisfied this row while the manager
+// was handed no store at all (review, round 2).
 func (c *caseFixture) requirePrivateStore(t *testing.T, line string) {
 	t.Helper()
-	prefix := c.run.fixtureRoot + "/dsh-"
-	found := false
-	for _, word := range strings.Fields(line) {
-		if strings.HasPrefix(word, prefix) {
-			found = true
+	if _, err := storeArgument(line, c.run.fixtureRoot); err != nil {
+		t.Fatalf("%v", err)
+	}
+}
+
+// storeArgument is the single statement of what a private store looks like in a manager
+// argv: `--store-dir` followed by a value under an invocation scratch directory named
+// `dsh-*`, whose own leaf is `store`. TestPrivateStoreArgument is the control.
+func storeArgument(line, root string) (string, error) {
+	words := strings.Fields(line)
+	for index, word := range words {
+		if word != "--store-dir" {
+			continue
 		}
+		if index+1 >= len(words) {
+			return "", fmt.Errorf("--store-dir introduces no value: %s", line)
+		}
+		value := words[index+1]
+		if !strings.HasPrefix(value, root+"/dsh-") {
+			return "", fmt.Errorf("the store is not inside the invocation scratch %s/dsh-: %s", root, line)
+		}
+		if filepath.Base(value) != "store" {
+			return "", fmt.Errorf("the store is not a `store` directory: %s", line)
+		}
+		return value, nil
 	}
-	if !found {
-		t.Fatalf("manager call has no private store under %s: %s", prefix, line)
-	}
+	return "", fmt.Errorf("manager call has no --store-dir: %s", line)
 }
 
 // requirePrivateManagerState asserts every manager call ran with an invocation-owned

@@ -90,22 +90,25 @@ func TestMain(m *testing.M) {
 
 	// The floor is a property of the whole suite, so a filtered run cannot report it. It
 	// says so and fails unless this run acknowledged that it is not a gate.
+	//
+	// The detected filter forms are named rather than guessed: `-run`, `-skip` and `-list`
+	// can each empty or narrow the run, and `-skip '.*'` empties it completely while leaving
+	// `-run` empty. Everything else fails closed through the census: a run that grades no
+	// rotation is a failure, so a filter shape this block does not know is red rather than
+	// green.
 	flag.Parse()
-	filtered := false
-	if selected := flag.Lookup("test.run"); selected != nil {
-		filtered = selected.Value.String() != "" && selected.Value.String() != ".*"
-	}
+	filtered := selectedSubset()
 	status := m.Run()
 	// The report grades every rotation of this process: -count=2 runs the whole package
 	// twice, and each iteration answers for the cases it ran.
 	switch {
 	case filtered && os.Getenv(partialRunAcknowledgement) != "1":
 		fmt.Fprintf(os.Stderr,
-			"dshpreparelock: -run selected a subset, so the case floor was not measured; a filtered run is not a gate,"+
-				" set %s=1 to run one anyway\n", partialRunAcknowledgement)
+			"dshpreparelock: %s selected a subset, so the case floor was not measured; a filtered run is not a gate,"+
+				" set %s=1 to run one anyway\n", filteredBy(), partialRunAcknowledgement)
 		status = 1
 	case filtered:
-		fmt.Printf("dshpreparelock: -run selected a subset, so the case floor was not measured\n")
+		fmt.Printf("dshpreparelock: %s selected a subset, so the case floor was not measured\n", filteredBy())
 	default:
 		executed, rotations, failures := suite.census.finish()
 		for _, failure := range failures {
@@ -117,6 +120,44 @@ func TestMain(m *testing.M) {
 	}
 	_ = os.RemoveAll(suite.root)
 	os.Exit(status)
+}
+
+// selectedSubset reports whether this run narrowed or emptied the case set.
+func selectedSubset() bool {
+	for _, name := range subsetFlags {
+		if narrowedFlag(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// narrowedFlag reports whether one flag was given a value that selects less than everything.
+// `-run=.*` is the whole set spelled out, so it is not a filter.
+func narrowedFlag(name string) bool {
+	selected := flag.Lookup("test." + name)
+	if selected == nil {
+		return false
+	}
+	value := selected.Value.String()
+	if value == "" {
+		return false
+	}
+	return name != "run" || value != ".*"
+}
+
+// subsetFlags are the flag names, in the order the message prefers, that can narrow or
+// empty the run.
+var subsetFlags = []string{"run", "skip", "list"}
+
+// filteredBy names the flag that narrowed this run, so the message says which one.
+func filteredBy() string {
+	for _, name := range subsetFlags {
+		if narrowedFlag(name) {
+			return "-" + name
+		}
+	}
+	return "a filter"
 }
 
 // contractHelper is the composed helper every case executes. It is built once by the
