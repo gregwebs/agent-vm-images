@@ -886,14 +886,14 @@ func storeProblem(facts storeFacts) error {
 		return fmt.Errorf("the invocation's scratch %s resolves to %s, which is not a scratch under %s", spelling, resolved, facts.root)
 	}
 	if filepath.Clean(facts.home) != filepath.Join(spelling, "home") {
-		return fmt.Errorf("the manager's HOME is %q, and this invocation's private HOME is %q",
+		return fmt.Errorf("the manager's HOME is spelled %q, and this invocation's private HOME is spelled %q",
 			facts.home, filepath.Join(spelling, "home"))
 	}
 	if facts.homeLink != "no" {
 		return fmt.Errorf("the manager's HOME is a symlink, so its private state is somewhere else: %s", facts.home)
 	}
 	if filepath.Clean(facts.homeReal) != filepath.Join(resolved, "home") {
-		return fmt.Errorf("the manager's HOME resolves to %q, and this invocation's private HOME is %q",
+		return fmt.Errorf("the manager's HOME resolves to %q, which is not this invocation's private HOME %q",
 			facts.homeReal, filepath.Join(resolved, "home"))
 	}
 	if facts.store == "" {
@@ -903,32 +903,57 @@ func storeProblem(facts storeFacts) error {
 		return fmt.Errorf("the manager was handed a --store-dir with no value, which a manager refuses")
 	}
 	if filepath.Clean(facts.store) != filepath.Join(spelling, "store") {
-		return fmt.Errorf("the manager would use the store %q, and this invocation's own store is %q",
+		return fmt.Errorf("the manager's store is spelled %q, and this invocation's own store is spelled %q",
 			facts.store, filepath.Join(spelling, "store"))
 	}
 	if facts.storeLink != "no" {
 		return fmt.Errorf("the manager's store is a symlink, so the bytes would land outside this invocation's scratch: %s", facts.store)
 	}
 	if filepath.Clean(facts.storeParentReal) != resolved {
-		return fmt.Errorf("the manager's store resolves to %q, and this invocation's own store is %q",
-			facts.storeParentReal, resolved)
+		return fmt.Errorf("the manager's store resolves to %q, which is not this invocation's own store %q",
+			facts.storeParentReal, filepath.Join(resolved, "store"))
 	}
 	return nil
 }
 
-// requirePrivateManagerState asserts every manager call ran with an invocation-owned HOME, XDG
-// and TMPDIR. Caller configuration cannot be discovered and caller caches cannot be written only
-// if the manager never sees the caller's own paths.
+// managerStateDirs are the private directories every manager call must be handed, by the
+// variable the driver exports and the name of the directory inside the invocation's scratch.
+var managerStateDirs = []struct{ variable, directory string }{
+	{"HOME", "home"},
+	{"XDG_CONFIG_HOME", "config"},
+	{"XDG_CACHE_HOME", "cache"},
+	{"XDG_DATA_HOME", "data"},
+	{"XDG_STATE_HOME", "state"},
+	{"TMPDIR", "tmp"},
+}
+
+// requirePrivateManagerState asserts that **every** manager call was handed the private state of
+// its own invocation. Caller configuration cannot be discovered and caller caches cannot be
+// written only if the manager never sees the caller's own paths -- and the call that matters is
+// the resolution or the install, not the identity check that runs before it.
+//
+// Reading the first recorded value proved only the identity call: a mutation that sent the
+// resolution's four XDG directories and TMPDIR to the fixture's `outside` left this suite green
+// while the operation itself was the one that would have been unprivate (review, round 6).
 func (c *caseFixture) requirePrivateManagerState(t *testing.T) {
 	t.Helper()
-	record := string(harness.ReadFile(t, c.envLog))
-	for _, key := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "TMPDIR"} {
-		value := c.recordedEnv(t, key)
-		if value == "" {
-			t.Fatalf("manager environment recorded no %s:\n%s", key, record)
+	calls := len(c.recordedEnvValues(t, "HOME"))
+	if calls == 0 {
+		t.Fatalf("the manager recorded no call at all: %s", string(harness.ReadFile(t, c.envLog)))
+	}
+	for call := 0; call < calls; call++ {
+		facts := c.storeFacts(t, call)
+		if len(facts.scratches) != 1 {
+			t.Fatalf("call %d saw %d invocation scratches, and its private state is one invocation's: %v",
+				call+1, len(facts.scratches), facts.scratches)
 		}
-		if !strings.HasPrefix(value, c.run.fixtureRoot+"/dsh-") {
-			t.Fatalf("manager did not get an invocation-private %s: %s", key, value)
+		for _, state := range managerStateDirs {
+			value := c.recordedEnvValues(t, state.variable)[call]
+			expected := filepath.Join(facts.scratches[0], state.directory)
+			if filepath.Clean(value) != expected {
+				t.Fatalf("call %d: %s is %q, and this invocation's private %s is %q",
+					call+1, state.variable, value, state.variable, expected)
+			}
 		}
 	}
 }

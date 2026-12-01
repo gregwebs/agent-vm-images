@@ -964,8 +964,9 @@ func TestStoreRecording(t *testing.T) {
 		root := suite.fixtureRoot
 		scratch := func(name string) string {
 			directory := filepath.Join(root, "dsh-control-"+name)
-			mkdir(t, filepath.Join(directory, "home"))
-			mkdir(t, filepath.Join(directory, "store"))
+			for _, child := range []string{"home", "store", "state", "cache"} {
+				mkdir(t, filepath.Join(directory, child))
+			}
 			t.Cleanup(func() { removeTree(t, directory) })
 			return directory
 		}
@@ -1023,17 +1024,24 @@ func TestStoreRecording(t *testing.T) {
 			{"last-wins", []string{"--store-dir", elsewhere, "--store-dir", filepath.Join(first, "store")},
 				filepath.Join(first, "home"), filepath.Join(first, "store"), false, ""},
 			{"duplicate-outside", []string{"--store-dir", filepath.Join(first, "store"), "--store-dir", elsewhere},
-				filepath.Join(first, "home"), elsewhere, true, "this invocation's own store"},
+				filepath.Join(first, "home"), elsewhere, true, "store is spelled"},
 			{"after-separator", []string{"--", "--store-dir", filepath.Join(first, "store")},
 				filepath.Join(first, "home"), "", true, "saw no --store-dir"},
 			{"traversal", []string{"--store-dir", filepath.Join(first, "store") + "/../../outside/store"},
 				filepath.Join(first, "home"), filepath.Join(first, "store") + "/../../outside/store", true,
-				"this invocation's own store"},
+				"store is spelled"},
 			{"missing-value", []string{"--store-dir", filepath.Join(first, "store"), "--store-dir"},
 				filepath.Join(first, "home"), missingStoreValue, true, "with no value"},
 			{"home-elsewhere", []string{"--store-dir", filepath.Join(first, "store")},
 				filepath.Join(suite.outside, "home"), filepath.Join(first, "store"), true,
-				"private HOME is"},
+				"HOME is spelled"},
+			// The wrong sibling: right scratch, wrong leaf. Only the spelling rule can see it,
+			// because the parent resolves to the scratch either way -- which is why these rows
+			// exist and why each spelling rule has its own message.
+			{"home-wrong-sibling", []string{"--store-dir", filepath.Join(first, "store")},
+				filepath.Join(first, "state"), filepath.Join(first, "store"), true, "HOME is spelled"},
+			{"store-wrong-sibling", []string{"--store-dir", filepath.Join(first, "cache")},
+				filepath.Join(first, "home"), filepath.Join(first, "cache"), true, "store is spelled"},
 		} {
 			recorded, facts := run(row.name, row.argv, row.home)
 			if recorded != row.want {

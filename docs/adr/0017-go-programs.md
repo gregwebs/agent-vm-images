@@ -412,32 +412,37 @@ stop at `--`, `--opt VALUE` and `--opt=VALUE` are one option, the last occurrenc
 option with no value is refused rather than keeping the earlier one -- and records the store it
 would use. Which scratch is this invocation's is not a driver value either: the manager records
 every child the invocation created under the fixture root the suite owns, links included, and
-resolves it, so HOME and the store are each required to be inside that one child both as spelled
-and as resolved -- a `store` that is a symlink to a shared cache keeps its spelling and changes
-its meaning, and a decoy scratch link is refused by name rather than certified. The recovery a
-status-3 outcome retains is matched to its inputs rather than to itself: each entry is found by
-destination, its `source` must be that input's staged path and reached through real directories,
-its staged copy and preimage must be regular files read without following a link, and its `mode`
-must be the mode the destination had before publication. The install-layout rows state the payload
-the manager actually installed -- manifest, bin entries, bin link, private manager, recorded after
-it was planted -- and then the checker's own diagnostic naming that payload, so neither an
-unrelated earlier failure nor a different ENOENT can satisfy them.
+resolves it, so HOME, the four XDG roots, TMPDIR and the store are each required, on **every**
+recorded call, to be inside that one child both as spelled and as resolved -- a `store` that is a
+symlink to a shared cache keeps its spelling and changes its meaning, and a decoy scratch link is
+refused by name rather than certified. Spelling and resolution are separate statements with
+separate diagnostics, which is what makes a wrong sibling inside the right scratch visible to one
+rule and not the other: reading only the first recorded call proved only the identity check, and a
+resolution whose state had moved somewhere else stayed green (review, round 6).
 
-Everything real stays real: `project.py` and the shared module authorize and publish, the
-composed helper runs the policy and the staged graph's validation, the committed
-`check-runtime.mjs` owns the installed layout, and the status-3 row reaches an incomplete
-rollback through the real code path (a read-only prefix makes the forward write and the restore
-fail). The one fake is the package manager, confined to the fixture root, which keeps recording
-its argv, its environment, the store it would use and the payload it installed, and stays a shell
-program because it is a child of `run-pnpm.sh` and the property under test is what the driver and
-the envelope do with a manager's argv, streams and status. `npm`/`pnpm`/`npx` on the child's PATH
-are still sentinels. The suite carries a second knob the gate never sets:
-`AGENT_VM_DSHPREPARELOCK_WITNESS_STUB=1` replaces the composed helper with a program that exits 0,
-so every case whose subject is that helper must be red. A case that still passes there has no
-witness -- which is how two cases that only asserted "exit 0 and write nothing" were found before
-either was run against the real helper -- and the five cases whose subject runs *before* the
-helper (the entry point's own prefix, source and contract-dir refusals) are witnessed by deleting
-that rule instead, as are the controls whose subject is this package's own assertions.
+The recovery a status-3 outcome retains is matched to its inputs rather than to itself: each entry
+is found by destination, its `source` must be that input's staged path and reached through real
+directories, its staged copy and preimage must be regular files read without following a link, and
+its `mode` must be the mode the destination had before publication. The install-layout rows state
+the payload the manager actually installed -- manifest, bin entries, bin link, private manager,
+recorded after it was planted -- and then the checker's own diagnostic naming that payload, so
+neither an unrelated earlier failure nor a different ENOENT can satisfy them.
+
+Everything real stays real: `project.py` and the shared module authorize and publish, the composed
+helper runs the policy and the staged graph's validation, the committed `check-runtime.mjs` owns
+the installed layout, and the status-3 row reaches an incomplete rollback through the real code
+path (a read-only prefix makes the forward write and the restore fail). The one fake is the
+package manager, confined to the fixture root, which keeps recording its argv, its environment,
+the store it would use and the payload it installed, and stays a shell program because it is a
+child of `run-pnpm.sh` and the property under test is what the driver and the envelope do with a
+manager's argv, streams and status. `npm`/`pnpm`/`npx` on the child's PATH are still sentinels.
+The suite carries a second knob the gate never sets: `AGENT_VM_DSHPREPARELOCK_WITNESS_STUB=1`
+replaces the composed helper with a program that exits 0, so every case whose subject is that
+helper must be red. A case that still passes there has no witness -- which is how two cases that
+only asserted "exit 0 and write nothing" were found before either was run against the real helper
+-- and the five cases whose subject runs *before* the helper (the entry point's own prefix, source
+and contract-dir refusals) are witnessed by deleting that rule instead, as are the controls whose
+subject is this package's own assertions.
 
 `recipe-contract dsh-install`, `dsh-prepare-lock` and `dsh-verify` replace the
 policy in `images/tools/dsh/{install-dsh.sh,prepare-lock.sh,verify-dsh.sh}`, which
