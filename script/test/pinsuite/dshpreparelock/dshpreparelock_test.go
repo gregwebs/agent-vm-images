@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -669,7 +670,6 @@ func TestPrepareSignals(t *testing.T) {
 		waitForFile(t, process, c.run.pidFile, 10*time.Second)
 		process.Signal(syscall.SIGTERM)
 		result := process.Wait(t)
-		c.checkManagerState(t)
 		requireStatus(t, result, 143, "a signal during the resolution must exit 143")
 		c.requirePrefixUnchanged(t, before)
 		c.requireNoScratch(t)
@@ -800,18 +800,18 @@ func TestInstallLayouts(t *testing.T) {
 			// The row's premise: the manager really installed the malformed payload this row
 			// is about, before the checker ran. Without it a failure from anywhere upstream
 			// would satisfy the row.
-			manifest := c.lastRecordedEnv(t, "payload-manifest")
+			manifest := c.callFacts(t, c.installCall(t), "payload-manifest")
 			if !strings.Contains(manifest, row.manifest) {
 				t.Fatalf("the manager recorded the installed manifest %q, and the %s defect is %s",
 					manifest, row.layout, row.manifest)
 			}
-			if bins := c.lastRecordedEnv(t, "payload-bin-entries"); bins != row.bins {
+			if bins := c.callFacts(t, c.installCall(t), "payload-bin-entries"); bins != row.bins {
 				t.Fatalf("the manager recorded the installed bin entries %q, and the %s defect is %q",
 					bins, row.layout, row.bins)
 			}
 			// A bin target that is a link is absolute, so the row names the suffix it must
 			// carry; every other layout has a real file there.
-			symlink := c.lastRecordedEnv(t, "payload-bin-symlink")
+			symlink := c.callFacts(t, c.installCall(t), "payload-bin-symlink")
 			if row.symlink == "" && symlink != "" {
 				t.Fatalf("the manager recorded a linked bin target %q, and the %s defect has none", symlink, row.layout)
 			}
@@ -821,7 +821,7 @@ func TestInstallLayouts(t *testing.T) {
 			}
 			// The private manager is recorded *after* it is planted, so the row names the one
 			// this invocation actually put there.
-			planted := c.lastRecordedEnv(t, "private-manager")
+			planted := c.callFacts(t, c.installCall(t), "private-manager")
 			switch {
 			case row.private == "" && planted != "":
 				t.Fatalf("the manager planted a private manager %q, and the %s defect has none", planted, row.layout)
@@ -835,7 +835,7 @@ func TestInstallLayouts(t *testing.T) {
 			requireContains(t, result, row.diagnostic)
 			switch {
 			case row.names != "":
-				payload := c.lastRecordedEnv(t, "payload-dir")
+				payload := c.callFacts(t, c.installCall(t), "payload-dir")
 				named := strings.NewReplacer("{payload}", payload, "{prefix}", c.prefix).Replace(row.names)
 				if !strings.Contains(result.Stdout+result.Stderr, named) {
 					t.Fatalf("the %s diagnostic does not name %s\n%s", row.layout, named, result.Report())
@@ -945,7 +945,6 @@ func TestInstallSignals(t *testing.T) {
 		waitForFile(t, process, filepath.Join(c.prefix, "node_modules"), 10*time.Second)
 		process.Signal(syscall.SIGTERM)
 		result := process.Wait(t)
-		c.checkManagerState(t)
 		requireStatus(t, result, 143, "a signal during the install must exit 143")
 		requireAbsent(t, filepath.Join(c.prefix, "node_modules"), "a signal left a partial node_modules")
 		c.requirePrefixUnchanged(t, before)
@@ -967,7 +966,8 @@ func TestInstallSignals(t *testing.T) {
 // scratch from a symlink to someone else's.
 func TestStoreRecording(t *testing.T) {
 	runCase(t, func(t *testing.T) {
-		root := suite.fixtureRoot
+		c := newCase(t, "store-recording")
+		root := c.run.fixtureRoot
 		scratch := func(name string) string {
 			directory := filepath.Join(root, "dsh-control-"+name)
 			for _, child := range []string{"home", "store", "state", "cache"} {
@@ -983,7 +983,7 @@ func TestStoreRecording(t *testing.T) {
 		elsewhere := filepath.Join(suite.outside, "dsh-other", "store")
 		run := func(name string, argv []string, home string) (string, storeFacts) {
 			record := filepath.Join(t.TempDir(), "env.log")
-			harness.Run(t, harness.Spec{
+			c.runFixture(t, harness.Spec{
 				Argv:  append([]string{filepath.Join(root, "pnpm-fake")}, argv...),
 				Dir:   t.TempDir(),
 				Clean: true,
@@ -1220,6 +1220,156 @@ func fileMode(t *testing.T, path string) os.FileMode {
 		t.Fatalf("cannot stat %s: %v", path, err)
 	}
 	return info.Mode()
+}
+
+// entryPointRunners are the only functions that may call into the harness: the two that start a
+// shipped entry point (and check the manager calls the run made), the one that drives the fake
+// manager for the store controls, and the two that run a fixture tool.
+var entryPointRunners = map[string]bool{
+	"runEntry":   true,
+	"startEntry": true,
+	"runFixture": true,
+	"digest":     true,
+	"jqValue":    true,
+	"jqFilter":   true,
+}
+
+// TestEntryPointIsChecked is the control over the choke point: a shipped entry point is only ever
+// run through runEntry or startEntry, and both check every manager call the run made.
+//
+// It is a syntax scan because trusting each row to call the checker is the seam that came back
+// three times: `prepareWithPrefix`, `startPrepare` and `startInstall` returned results nobody had
+// checked, so a leaked private state stayed green (review, rounds 7 and 8). A row cannot reach the
+// harness itself, so it cannot skip the check.
+func TestEntryPointIsChecked(t *testing.T) {
+	runCase(t, func(t *testing.T) {
+		_, thisFile, _, ok := runtime.Caller(0)
+		if !ok {
+			t.Fatal("cannot locate this package's own source")
+		}
+		directory := filepath.Dir(thisFile)
+		entries, err := os.ReadDir(directory)
+		if err != nil {
+			t.Fatalf("cannot read this package: %v", err)
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
+				continue
+			}
+			path := filepath.Join(directory, entry.Name())
+			calls, err := harnessCalls(path, harness.ReadFile(t, path))
+			if err != nil {
+				t.Fatalf("cannot parse %s: %v", path, err)
+			}
+			for _, call := range calls {
+				if entryPointRunners[call.function] {
+					continue
+				}
+				t.Errorf("%s: %s runs the harness from %s, and only %v may: a row that starts an entry point itself can forget the check",
+					call.position, call.what, call.function, allowedRunners())
+			}
+		}
+	})
+}
+
+// harnessCall is one call into the harness, with the function it lives in.
+type harnessCall struct {
+	function string
+	what     string
+	position string
+}
+
+// harnessCalls lists every harness.Run and harness.Start in one source file.
+func harnessCalls(path string, source []byte) ([]harnessCall, error) {
+	files := token.NewFileSet()
+	parsed, err := parser.ParseFile(files, path, source, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	var calls []harnessCall
+	for _, declaration := range parsed.Decls {
+		function, isFunction := declaration.(*ast.FuncDecl)
+		if !isFunction || function.Body == nil {
+			continue
+		}
+		ast.Inspect(function.Body, func(node ast.Node) bool {
+			selector, isSelector := node.(*ast.SelectorExpr)
+			if !isSelector {
+				return true
+			}
+			receiver, isName := selector.X.(*ast.Ident)
+			if !isName || receiver.Name != "harness" || (selector.Sel.Name != "Run" && selector.Sel.Name != "Start") {
+				return true
+			}
+			calls = append(calls, harnessCall{
+				function: function.Name.Name,
+				what:     "harness." + selector.Sel.Name,
+				position: files.Position(selector.Sel.Pos()).String(),
+			})
+			return true
+		})
+	}
+	return calls, nil
+}
+
+// allowedRunners names the allowlist in a diagnostic.
+func allowedRunners() []string {
+	names := make([]string, 0, len(entryPointRunners))
+	for name := range entryPointRunners {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// TestFactBinding is the control over payload-fact ownership: a fact belongs to the call that
+// produced it, and a fact block that names another call is refused.
+//
+// Binding a fact to "whatever block closed last" is what let an install's payload facts land on the
+// identity call while the install call had none (review, round 8). The three records below are that
+// shape, its inverse, and a fact that names a call nobody ran.
+func TestFactBinding(t *testing.T) {
+	runCase(t, func(t *testing.T) {
+		c := newCase(t, "fact-binding")
+		block := func(index int, extra string) string {
+			return fmt.Sprintf("call=%d\nscratches=%s\nscratch-reals=%s\ncall-end=%d\n%s",
+				index, c.prefix, c.prefix, index, extra)
+		}
+		fact := func(call int, key, value string) string {
+			return fmt.Sprintf("fact-call=%d\n%s=%s\nfact-end=%d\n", call, key, value, call)
+		}
+		// The call that produced the fact owns it.
+		harness.WriteFile(t, c.envLog, []byte(block(1, "")+block(2, fact(2, "payload-manifest", "own"))))
+		blocks, err := parseCallBlocks(c.envLog)
+		if err != nil {
+			t.Fatalf("the honest record must parse: %v", err)
+		}
+		if len(blocks) != 2 || blocks[1].facts["payload-manifest"] != "own" || blocks[0].facts["payload-manifest"] != "" {
+			t.Fatalf("a fact must belong to its own call: %+v", blocks)
+		}
+		// The same fact on the identity call: the install call has none, and the reader must not
+		// borrow it.
+		harness.WriteFile(t, c.envLog, []byte(block(1, fact(1, "payload-manifest", "borrowed"))+block(2, "")))
+		blocks, err = parseCallBlocks(c.envLog)
+		if err != nil {
+			t.Fatalf("the record must parse: %v", err)
+		}
+		if blocks[1].facts["payload-manifest"] != "" {
+			t.Fatalf("a fact on call 1 must not be readable as call 2's: %+v", blocks[1])
+		}
+		// A fact that names a call nobody ran is a record defect, not a fact.
+		harness.WriteFile(t, c.envLog, []byte(block(1, fact(9, "payload-manifest", "x"))))
+		if _, err := parseCallBlocks(c.envLog); err == nil {
+			t.Fatalf("a fact block naming a call that was never recorded must be refused")
+		}
+		// The shortfall diagnostic counts in words, never as a negative number.
+		if short := blockShortfall(2, 1); !strings.Contains(short, "1 call(s) were never checked") {
+			t.Fatalf("a missing block must be reported as a shortfall, and it read %q", short)
+		}
+		if surplus := blockShortfall(1, 2); !strings.Contains(surplus, "surplus") || strings.Contains(surplus, "-") {
+			t.Fatalf("a surplus block must be reported as a surplus and never as a negative count: %q", surplus)
+		}
+	})
 }
 
 // skipSelectors are the testing.T methods that stop a case without failing it. The scan looks

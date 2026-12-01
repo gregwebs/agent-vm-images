@@ -415,26 +415,33 @@ every child the invocation created under the fixture root the suite owns, links 
 resolves it, so HOME, the four XDG roots, TMPDIR and the store are each required to be inside that
 one child as spelled, as resolved *and* free of a link -- a `store` or a `cache` that is a symlink
 to a shared directory keeps its spelling and changes where the bytes go, and a decoy scratch link
-is refused by name rather than certified. Spelling and resolution are separate statements with
-separate diagnostics, which is what makes a wrong sibling inside the right scratch visible to the
-spelling rule and invisible to the resolution one: `TestStoreRecording`'s `home-normalised` row
-(`<scratch>/./home`) is the one only the spelling rule can refuse, and `home-wrong-sibling` and
-`store-wrong-sibling` are the same test for the other rule. The walk is one place,
-`checkManagerState`, and every invocation calls it rather than the rows: a case cannot opt out by
-omission and a row added later inherits it. It reads each call's terminated block -- the block
-count must equal the number of invocations, so a call whose environment was never recorded fails
-there instead of passing unchecked -- and the block is the only thing it trusts, which is why the
-first recorded call being the identity check no longer hides anything. Reading the first value of
-each variable was exactly that mistake: a resolution or an install whose state had moved somewhere
-else stayed green (review, rounds 6 and 7).
+is refused by name rather than certified.
 
-The recovery a status-3 outcome retains is matched to its inputs rather than to itself: each entry
-is found by destination, its `source` must be that input's staged path and reached through real
-directories, its staged copy and preimage must be regular files read without following a link, and
-its `mode` must be the mode the destination had before publication. The install-layout rows state
-the payload the manager actually installed -- manifest, bin entries, bin link, private manager,
-recorded after it was planted -- and then the checker's own diagnostic naming that payload, so
-neither an unrelated earlier failure nor a different ENOENT can satisfy them.
+Each rule has the row that only it can refuse, and the pull request's table says so.
+`TestStoreRecording`'s `home-normalised` (`<scratch>/./home`) and `store-wrong-sibling`
+(`<scratch>/cache`) are the two spelling witnesses: their resolution is this invocation's own, so
+deleting a spelling comparison accepts them. `home-wrong-sibling` and `home-elsewhere` are refused
+by the resolution and link rules instead. `TestRecoveryValidation` is the recovery rule,
+`TestFactBinding` the payload-fact ownership rule, `TestSkipScan` the no-skip scan, and
+`TestEntryPointIsChecked` the choke point below.
+
+That choke point is the lesson of three rounds. `checkManagerState` is the only statement of the
+private-state rule, and no row calls it: `runEntry` and `startEntry` run a shipped entry point and
+check every manager call it made, an asynchronous entry hands back a `Wait` that checks before the
+row can see a result, and `TestEntryPointIsChecked` refuses a `harness.Run`/`harness.Start` from any
+function outside that short allowlist. A row that never mentions the checker is covered because it
+cannot reach the harness; `prepareWithPrefix` returning an unchecked result, and then
+`startPrepare` and `startInstall` doing the same, is exactly how the same seam appeared three times.
+
+The record each call leaves is a terminated block, written before the work so a killed call still
+has one, and the block count must equal the number of invocations: a call whose environment was
+never recorded fails there instead of passing unchecked, and the shortfall is reported in words
+rather than as a negative count. The facts a call learns later (what it installed) are recorded in
+their own `fact-call`/`fact-end` block, so a fact belongs to the call that produced it and cannot be
+read from a neighbour: the layout rows read `payload-manifest`, `payload-bin-entries`,
+`payload-bin-symlink`, `payload-dir` and `private-manager` from the install call's block, which is
+the coupling a rename in the fake manager has to keep, and `TestFactBinding` is the control over
+that binding.
 
 Everything real stays real: `project.py` and the shared module authorize and publish, the composed
 helper runs the policy and the staged graph's validation, the committed `check-runtime.mjs` owns

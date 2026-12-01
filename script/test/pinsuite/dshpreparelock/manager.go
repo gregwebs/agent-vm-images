@@ -187,18 +187,14 @@ case $verb in
                 ;;
             *) echo "stub pnpm: unknown layout ${STUB_LAYOUT}" >&2; exit 5 ;;
         esac
-        # What this manager actually installed, so a layout row can state the payload the
-        # checker was handed instead of assuming it.
-        printf 'payload-manifest=%s\n' "$(cat "$dir/package.json")" >>"${STUB_ENV_LOG:-/dev/null}"
-        printf 'payload-bin-entries=%s\n' "$(ls -1 "$dir/lib" 2>/dev/null | tr '\n' ' ')" >>"${STUB_ENV_LOG:-/dev/null}"
-        if [ -L "$dir/lib/bin.js" ]; then
-            printf 'payload-bin-symlink=%s\n' "$(readlink "$dir/lib/bin.js")" >>"${STUB_ENV_LOG:-/dev/null}"
-        else
-            printf 'payload-bin-symlink=\n' >>"${STUB_ENV_LOG:-/dev/null}"
-        fi
+        # Captured before any layout removal, so a row can state what was staged even when the
+        # package is gone by the time the checker runs.
+        payload_manifest=$(cat "$dir/package.json")
+        payload_bins=$(ls -1 "$dir/lib" 2>/dev/null | tr '\n' ' ')
+        payload_symlink=''
+        [ -L "$dir/lib/bin.js" ] && payload_symlink=$(readlink "$dir/lib/bin.js")
         ln -s "$PWD/$dir" "node_modules/@deepseek-ai/dsh"
         printf 'hoistPattern:\n' >node_modules/.modules.yaml
-        printf 'payload-dir=%s\n' "$dir" >>"${STUB_ENV_LOG:-/dev/null}"
         # The package is gone by the time the checker runs, and the manifest that was staged
         # is recorded: that is the shape where the ENOENT names package.json, not a bin target.
         if [ "${STUB_LAYOUT:-ok}" = no-package ]; then
@@ -207,10 +203,24 @@ case $verb in
         if [ "${STUB_LAYOUT:-ok}" = private ]; then
             mkdir -p node_modules/pnpm
             printf '{"name":"pnpm","version":"11.11.0"}\n' >node_modules/pnpm/package.json
-            printf 'private-manager=%s\n' "$PWD/node_modules/pnpm" >>"${STUB_ENV_LOG:-/dev/null}"
-        else
-            printf 'private-manager=\n' >>"${STUB_ENV_LOG:-/dev/null}"
         fi
+        # What this manager actually installed, so a layout row can state the payload the
+        # checker was handed instead of assuming it. The facts name the call that produced
+        # them: binding them to "whatever block closed last" let a fact land on the identity
+        # call while the install call had none (review, round 8).
+        {
+            printf 'fact-call=%s\n' "$call"
+            printf 'payload-manifest=%s\n' "$payload_manifest"
+            printf 'payload-bin-entries=%s\n' "$payload_bins"
+            printf 'payload-bin-symlink=%s\n' "$payload_symlink"
+            printf 'payload-dir=%s\n' "$dir"
+            if [ "${STUB_LAYOUT:-ok}" = private ]; then
+                printf 'private-manager=%s\n' "$PWD/node_modules/pnpm"
+            else
+                printf 'private-manager=\n'
+            fi
+            printf 'fact-end=%s\n' "$call"
+        } >>"${STUB_ENV_LOG:-/dev/null}"
         if [ "${STUB_FAIL_INSTALL:-0}" = 1 ]; then
             mkdir -p node_modules/partial-payload
             echo 'stub pnpm: install failed' >&2

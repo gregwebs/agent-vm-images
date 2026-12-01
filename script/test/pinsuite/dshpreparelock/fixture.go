@@ -87,9 +87,10 @@ const (
 // quietly shrank, so a rotation must complete exactly the roster *and* reach this number.
 // The shell suite's 54 cases are ported one to one except one duplicate it carried
 // (refresh-noop, whose argv and assertions are equal); #226's option-looking prefix is the
-// 54th, and four harness controls are the last four: the package's no-skip scan, the control
-// over that scan, the store-recording control and the recovery-validation control.
-const caseFloor = 59
+// 54th, and six harness controls are the last six: the package's no-skip scan, the control over
+// that scan, the control over the entry-point choke point, the control over payload-fact
+// ownership, the store-recording control and the recovery-validation control.
+const caseFloor = 61
 
 // roster is every case this package runs, alphabetical. A rotation -- one iteration of
 // the whole package -- must complete exactly this set, which is what makes a case that
@@ -151,6 +152,8 @@ var roster = []string{
 	"TestPrepareUsage/argv-version-slot",
 	"TestPrepareUsage/bad-version",
 	"TestPrepareUsage/usage",
+	"TestEntryPointIsChecked",
+	"TestFactBinding",
 	"TestRecoveryValidation",
 	"TestSkipScan",
 	"TestStoreRecording",
@@ -898,34 +901,81 @@ func storeProblem(facts storeFacts) error {
 type callBlock struct {
 	index  int
 	values map[string]string
+	facts  map[string]string
 }
 
 // callBlocks reads every recorded block and refuses a record that is incomplete, out of order,
 // unterminated or shorter than the argv text the same manager wrote.
 func (c *caseFixture) callBlocks(t *testing.T) []callBlock {
 	t.Helper()
+	blocks, err := parseCallBlocks(c.envLog)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	return blocks
+}
+
+// parseCallBlocks is the reader as a value, so a control can stage a defective record and observe
+// the refusal (TestFactBinding).
+func parseCallBlocks(path string) ([]callBlock, error) {
+	body, readErr := os.ReadFile(path)
+	if readErr != nil {
+		return nil, readErr
+	}
 	var blocks []callBlock
 	var current *callBlock
-	for _, line := range strings.Split(string(harness.ReadFile(t, c.envLog)), "\n") {
+	var facts *callBlock
+	for _, line := range strings.Split(string(body), "\n") {
 		if line == "" {
 			continue
 		}
 		name, value, found := strings.Cut(line, "=")
 		if !found {
-			t.Fatalf("the manager recorded a line with no value: %q", line)
+			return nil, fmt.Errorf("the manager recorded a line with no value: %q", line)
 		}
 		switch name {
 		case "call":
 			if current != nil {
-				t.Fatalf("call %d started before call %d ended", mustIndex(t, value), current.index)
+				return nil, fmt.Errorf("call %s started before call %d ended", value, current.index)
 			}
-			current = &callBlock{index: mustIndex(t, value), values: map[string]string{}}
+			index, err := recordIndex(value)
+			if err != nil {
+				return nil, err
+			}
+			current = &callBlock{index: index, values: map[string]string{}}
+		case "fact-call":
+			if facts != nil {
+				return nil, fmt.Errorf("a fact block started before the one for call %d ended", facts.index)
+			}
+			owner, err := recordIndex(value)
+			if err != nil {
+				return nil, err
+			}
+			for index := range blocks {
+				if blocks[index].index == owner {
+					facts = &blocks[index]
+				}
+			}
+			if facts == nil {
+				return nil, fmt.Errorf("a fact block names call %d, and no such call was recorded", owner)
+			}
+			if facts.facts == nil {
+				facts.facts = map[string]string{}
+			}
+		case "fact-end":
+			if facts == nil {
+				return nil, fmt.Errorf("a fact-end marker with no fact block started: %q", line)
+			}
+			if end, err := recordIndex(value); err != nil || end != facts.index {
+				return nil, fmt.Errorf("the fact block for call %d ended as call %s", facts.index, value)
+			}
+			facts = nil
 		case "call-end":
 			if current == nil {
-				t.Fatalf("a call-end marker with no call started: %q", line)
+				return nil, fmt.Errorf("a call-end marker with no call started: %q", line)
 			}
-			if mustIndex(t, value) != current.index {
-				t.Fatalf("call %d ended as call %s", current.index, value)
+			if end, err := recordIndex(value); err != nil || end != current.index {
+				return nil, fmt.Errorf("call %d ended as call %s", current.index, value)
 			}
 			blocks = append(blocks, *current)
 			current = nil
@@ -933,45 +983,34 @@ func (c *caseFixture) callBlocks(t *testing.T) []callBlock {
 			switch {
 			case current != nil:
 				current.values[name] = value
-			case postCallFacts[name] && len(blocks) > 0:
-				// A fact the manager learns later in the same call -- what it installed --
-				// arrives after the call's terminator and belongs to the call that just
-				// closed.
-				blocks[len(blocks)-1].values[name] = value
+			case facts != nil:
+				facts.facts[name] = value
 			default:
-				t.Fatalf("the manager recorded %q outside any call block", line)
+				return nil, fmt.Errorf("the manager recorded %q outside any call block", line)
 			}
 		}
 	}
 	if current != nil {
-		t.Fatalf("call %d was never terminated, so its environment is incomplete", current.index)
+		return nil, fmt.Errorf("call %d was never terminated, so its environment is incomplete", current.index)
+	}
+	if facts != nil {
+		return nil, fmt.Errorf("the fact block for call %d was never terminated", facts.index)
 	}
 	for index, block := range blocks {
 		if block.index != index+1 {
-			t.Fatalf("the recorded call blocks are not contiguous: block %d says call %d", index+1, block.index)
+			return nil, fmt.Errorf("the recorded call blocks are not contiguous: block %d says call %d", index+1, block.index)
 		}
 	}
-	return blocks
+	return blocks, nil
 }
 
-// postCallFacts are the facts the manager records after its environment block has been closed:
-// the payload the install branch planted, which only exists after it has run.
-var postCallFacts = map[string]bool{
-	"payload-manifest":    true,
-	"payload-bin-entries": true,
-	"payload-bin-symlink": true,
-	"payload-dir":         true,
-	"private-manager":     true,
-}
-
-// mustIndex reads one call marker.
-func mustIndex(t *testing.T, value string) int {
-	t.Helper()
+// recordIndex reads one call marker.
+func recordIndex(value string) (int, error) {
 	index, err := strconv.Atoi(value)
 	if err != nil {
-		t.Fatalf("the manager recorded a marker that is not a call index: %q", value)
+		return 0, fmt.Errorf("the manager recorded a marker that is not a call index: %q", value)
 	}
-	return index
+	return index, nil
 }
 
 // managerStateDirs are the six private-state directories every manager call is handed, by the
@@ -1003,8 +1042,8 @@ func (c *caseFixture) checkManagerState(t *testing.T) {
 	blocks := c.callBlocks(t)
 	invocations := len(c.managerLines(t))
 	if invocations != len(blocks) {
-		t.Fatalf("the manager ran %d times and recorded %d environment blocks, so %d call(s) would never be checked",
-			invocations, len(blocks), invocations-len(blocks))
+		t.Fatalf("the manager ran %d time(s) and recorded %d environment block(s): %s",
+			invocations, len(blocks), blockShortfall(invocations, len(blocks)))
 	}
 	for _, block := range blocks {
 		facts := blockFacts(block, c.run.fixtureRoot)
@@ -1037,6 +1076,19 @@ func (c *caseFixture) checkManagerState(t *testing.T) {
 				t.Fatalf("call %d: %v", block.index, err)
 			}
 		}
+	}
+}
+
+// blockShortfall names how a record and its invocations disagree, in words: a diagnostic that
+// says "-1 call(s) would never be checked" is a defect of its own.
+func blockShortfall(invocations, recorded int) string {
+	switch {
+	case recorded < invocations:
+		return fmt.Sprintf("%d call(s) were never checked", invocations-recorded)
+	case recorded > invocations:
+		return fmt.Sprintf("%d surplus block(s), and the manager records one block per invocation", recorded-invocations)
+	default:
+		return "the counts agree"
 	}
 }
 
@@ -1082,15 +1134,32 @@ func (c *caseFixture) recordedEnv(t *testing.T, key string) string {
 	return values[0]
 }
 
-// lastRecordedEnv is the last value of one key: a fact the manager records at most once per
-// invocation (what it installed), read from the call that produced it.
-func (c *caseFixture) lastRecordedEnv(t *testing.T, key string) string {
+// installCall is the index of the call that ran the frozen install: the argv log has one line per
+// call, so the block whose argv names `install --prod` is the one whose facts the layout rows read.
+func (c *caseFixture) installCall(t *testing.T) int {
 	t.Helper()
-	values := c.recordedEnvValues(t, key)
-	if len(values) == 0 {
-		t.Fatalf("the manager recorded no %s: %s", key, string(harness.ReadFile(t, c.envLog)))
+	for index, line := range c.managerLines(t) {
+		if strings.HasPrefix(line, "install --prod ") {
+			return index
+		}
 	}
-	return values[len(values)-1]
+	t.Fatalf("no manager call was a frozen install: %s", c.managerCalls(t))
+	return 0
+}
+
+// callFacts is one fact the given call recorded, read from that call's own fact block: a fact
+// cannot be read from a neighbouring call, which is what "the last line in the log" allowed.
+func (c *caseFixture) callFacts(t *testing.T, call int, key string) string {
+	t.Helper()
+	blocks := c.callBlocks(t)
+	if call >= len(blocks) {
+		t.Fatalf("the manager recorded %d calls, and fact %s belongs to call %d", len(blocks), key, call+1)
+	}
+	value, recorded := blocks[call].facts[key]
+	if !recorded {
+		t.Fatalf("call %d recorded no %s", call+1, key)
+	}
+	return value
 }
 
 // recordedEnvValues is every recorded value of one key, one per manager call: the fake
@@ -1293,41 +1362,76 @@ func (c *caseFixture) installSpec() harness.Spec {
 	}
 }
 
-// prepare drives the preparation entry point as a child process and then checks every manager
-// call it made.
-func (c *caseFixture) prepare(t *testing.T, words ...string) harness.Result {
+// entry is a shipped entry point that is still running. Its Wait is the only way to collect its
+// result, and that is where the manager calls it made are checked: a row cannot see a success it
+// never had checked, and a killed or failed call is checked on the way out too.
+type entry struct {
+	*harness.Process
+	fixture *caseFixture
+}
+
+// Wait collects the child's result and checks every manager call it made.
+func (e *entry) Wait(t *testing.T) harness.Result {
 	t.Helper()
-	result := harness.Run(t, c.prepareSpec(words...))
+	result := e.Process.Wait(t)
+	e.fixture.checkManagerState(t)
+	return result
+}
+
+// runEntry runs a shipped entry point and checks every manager call it made.
+//
+// This is the only way this package runs an entry point: the check is part of the act, not a step
+// a caller remembers, because forgetting it is not visible from a green run (review, round 7 and
+// again in round 8). TestEntryPointIsChecked enforces the choke point over the syntax tree.
+func (c *caseFixture) runEntry(t *testing.T, spec harness.Spec) harness.Result {
+	t.Helper()
+	result := harness.Run(t, spec)
 	c.checkManagerState(t)
 	return result
+}
+
+// startEntry starts a shipped entry point and returns it still running; its Wait checks.
+func (c *caseFixture) startEntry(t *testing.T, spec harness.Spec) *entry {
+	t.Helper()
+	return &entry{Process: harness.Start(t, spec), fixture: c}
+}
+
+// runFixture drives the fake manager itself, for the controls over the store rules. It is not a
+// product invocation, so there is no product state to check: the states it is handed are the
+// subject.
+func (c *caseFixture) runFixture(t *testing.T, spec harness.Spec) harness.Result {
+	t.Helper()
+	return harness.Run(t, spec)
+}
+
+// prepare drives the preparation entry point as a child process.
+func (c *caseFixture) prepare(t *testing.T, words ...string) harness.Result {
+	t.Helper()
+	return c.runEntry(t, c.prepareSpec(words...))
 }
 
 // prepareWithPrefix drives the entry point with an explicit prefix argument.
 func (c *caseFixture) prepareWithPrefix(t *testing.T, prefix string, words ...string) harness.Result {
 	t.Helper()
-	return harness.Run(t, c.prepareSpecFor(prefix, words...))
+	return c.runEntry(t, c.prepareSpecFor(prefix, words...))
 }
 
-// startPrepare starts the preparation entry point and returns it still running: a case
-// about a signal needs the process before it exits.
-func (c *caseFixture) startPrepare(t *testing.T, words ...string) *harness.Process {
+// startPrepare starts the preparation entry point and returns it still running.
+func (c *caseFixture) startPrepare(t *testing.T, words ...string) *entry {
 	t.Helper()
-	return harness.Start(t, c.prepareSpec(words...))
+	return c.startEntry(t, c.prepareSpec(words...))
 }
 
-// install drives the owning install hook as a child process and then checks every manager call
-// it made.
+// install drives the owning install hook as a child process.
 func (c *caseFixture) install(t *testing.T) harness.Result {
 	t.Helper()
-	result := harness.Run(t, c.installSpec())
-	c.checkManagerState(t)
-	return result
+	return c.runEntry(t, c.installSpec())
 }
 
 // startInstall starts the install hook and returns it still running.
-func (c *caseFixture) startInstall(t *testing.T) *harness.Process {
+func (c *caseFixture) startInstall(t *testing.T) *entry {
 	t.Helper()
-	return harness.Start(t, c.installSpec())
+	return c.startEntry(t, c.installSpec())
 }
 
 // requireAbsent asserts the path itself is absent. Reading a file cannot tell a missing
@@ -1362,7 +1466,7 @@ func requireNoOutputContains(t *testing.T, result harness.Result, needle, why st
 
 // waitForFile waits for one record a running child is supposed to produce, and fails when
 // the child finishes first: the absence is then a statement about the child, not the wait.
-func waitForFile(t *testing.T, process *harness.Process, path string, bound time.Duration) {
+func waitForFile(t *testing.T, process *entry, path string, bound time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(bound)
 	for time.Now().Before(deadline) {
