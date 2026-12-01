@@ -1410,8 +1410,13 @@ func readerBinary(r harness.Reporter) string {
 	}
 	root := harness.Repository(r)
 	result := harness.Run(r, harness.Spec{
-		Argv: []string{"bash", filepath.Join(root, "script", "build", "recipe-contract.sh"), "--native"},
-		Dir:  root,
+		// A private copy, taken under the publication lock: resolving the canonical
+		// directory while another suite (or an image build) publishes to it can see it
+		// absent between the two renames, and this suite execs the reader for the rest of
+		// the run.
+		Argv: []string{"bash", filepath.Join(root, "script", "build", "recipe-contract.sh"), "--native",
+			"--copy-to", filepath.Join(root, "target", "pin-suite", "claude-contract")},
+		Dir: root,
 	})
 	if result.Status != 0 {
 		r.Fatalf("cannot build recipe-contract\n%s", result.Report())

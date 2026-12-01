@@ -1081,6 +1081,11 @@ bash images/build.sh standard
 bash script/test/tool-access.sh
 ```
 
+The composed directory is published by two renames, so a reader that resolves it in that
+window sees it absent. Anything that keeps running the helper adds `--copy-to DIR`: the
+private copy is taken under the publication lock, so a concurrent build — another suite, an
+image build — cannot move the binary out from under a reader. The pin suites pass it.
+
 The committed process goldens run in the module tests. For a compatibility
 change, run them on Linux as an unprivileged uid and record exact commands,
 statuses and any discrepancy under the ADR's evidence policy. The spike's

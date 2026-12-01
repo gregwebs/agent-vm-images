@@ -1,15 +1,17 @@
 package dshverify
 
 // The cases, in the order the shell suite ran them. Each subtest keeps the shell case's
-// name, so the pull request's disposition table maps one row to one Go case and a
-// reader can run one case with `go test -run 'TestGate/name'`.
+// name, so the pull request's disposition table maps one row to one Go case. One case can
+// be run on its own, but a filtered selection is not a gate: it needs
+// AGENT_VM_DSH_VERIFY_ALLOW_PARTIAL_RUN=1, because the case floor is only measurable over
+// the whole suite.
 //
 // Every case stages its own payload and drives the shipped entry point as a child: no
 // case calls a gate function, so a case can only fail because the programs are wrong.
 
 import (
-	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -412,15 +414,20 @@ func TestRuntimeProbeRows(t *testing.T) {
 	}
 }
 
-// webRowSet is the executed web-row set, written out rather than inferred from the loop
+// runCases is the executed web-row set, written out rather than inferred from the loop
 // above it: this slice keeps the count unchanged, so losing or adding a row has to be an
-// edit here too.
+// edit here too, and webRowSet is the same set spelled as the assertion compares it.
+var runCases = []string{"hmr-error", "sandbox-error", "early-exit", "bare-200", "wrong-body"}
+
+// webRowSet is runCases as one string, because the assertion is about the set and its
+// order.
 const webRowSet = "hmr-error sandbox-error early-exit bare-200 wrong-body"
 
 // TestWebStartupFailures covers a web startup failure blocking `installed` even when the
 // version reports are exact.
 func TestWebStartupFailures(t *testing.T) {
-	for _, webCase := range strings.Fields(webRowSet) {
+	rows := make([]string, 0, len(runCases))
+	for _, webCase := range runCases {
 		t.Run("web-"+webCase, func(t *testing.T) {
 			c := newCase(t, "web-"+webCase)
 			c.stage(t, "healthy")
@@ -434,22 +441,18 @@ func TestWebStartupFailures(t *testing.T) {
 			if !hasEnvEntry(record, "DSH_WEB_FIXTURE_CASE="+webCase) {
 				t.Fatalf("web fixture %s must reach the probe as a flag; the child recorded:\n%s", webCase, record)
 			}
-			executedWebRows = append(executedWebRows, webCase)
+			rows = append(rows, webCase)
 		})
 	}
-}
-
-// executedWebRows is the web-row set this run executed, in order.
-var executedWebRows []string
-
-// checkWebRowSet holds the executed set to the one the suite names. It is a whole-run
-// property, so the report checks it: an assertion in the rows' parent would fail every
-// `-run` of a single row for a reason that row cannot see.
-func checkWebRowSet() error {
-	if executed := strings.Join(executedWebRows, " "); executed != webRowSet {
-		return fmt.Errorf("web rows executed were %q; the required set is %q", executed, webRowSet)
+	// This parent's job is only that all of its own rows ran, which is per-invocation: a
+	// global set would break `-count=2` (the second iteration would see ten names), and a
+	// `-run` of one row legitimately selects one. The floor is what catches a row deleted
+	// from the suite.
+	if !suite.partial {
+		if executed := strings.Join(rows, " "); executed != webRowSet {
+			t.Fatalf("web rows executed were %q; the required set is %q", executed, webRowSet)
+		}
 	}
-	return nil
 }
 
 // TestWebEnvironmentIsAFlag is the contract #264 established: the flag is the only
@@ -810,7 +813,7 @@ func TestProbeRows(t *testing.T) {
 // show from outside: the production defaults, and the authorized contract directory it
 // executes from. The shell suite asserted these as bare greps at the end of its run.
 func TestEntryPointSourceShape(t *testing.T) {
-	suite.census.grad()
+	graded(t)
 	source := string(harness.ReadFile(t, filepath.Join(harness.Repository(t), "images", "tools", "dsh", "verify-dsh.sh")))
 	for _, required := range []string{
 		"AGENT_VM_DSH_PREFIX:-/opt/agent-vm/dsh}",
@@ -825,4 +828,84 @@ func TestEntryPointSourceShape(t *testing.T) {
 	if strings.Contains(source, "/tmp/recipe-contract") {
 		t.Fatalf("the gate names the build-mount contract path")
 	}
+}
+
+// failureControl marks the process this control re-executes the package as.
+const failureControl = "DSHVERIFY_FAILURE_CONTROL"
+
+// TestMarkerWaitLeavesNoDriver is the harness's own control for the interruption rows: a
+// marker wait that fails must fail for its own reason and leave neither the driver it was
+// watching nor the child that driver started.
+//
+// The failure has to happen in another process -- a case that failed here would end this
+// one -- so this test re-executes the package with the control variable set. That child
+// starts a driver whose readiness never completes, waits for a marker that never appears
+// and fails there; this process then asserts the child failed for that reason and that
+// nothing the child started is still running.
+func TestMarkerWaitLeavesNoDriver(t *testing.T) {
+	graded(t)
+	if os.Getenv(failureControl) == "1" {
+		controlFailsForItsOwnReason(t)
+		return
+	}
+	work := harness.TempDir(t, "dsh-verify-control.")
+	command := exec.Command(os.Args[0], "-test.run=^TestMarkerWaitLeavesNoDriver$", "-test.v")
+	command.Env = append(os.Environ(),
+		failureControl+"=1",
+		partialRunAcknowledgement+"=1",
+		"TMPDIR="+work,
+	)
+	output, err := command.CombinedOutput()
+	if err == nil {
+		t.Fatalf("the control's own case must fail, and it passed\n%s", output)
+	}
+	if !strings.Contains(string(output), "never appeared") {
+		t.Fatalf("the control must fail on the marker it waits for, not on something else\n%s", output)
+	}
+	// Two things a stopped case could leave behind: the driver, whose argv names the
+	// scratch root under this temp tree, and the web fixture, which is a binary this
+	// repository compiled and whose argv cannot name the tree.
+	requireNoProcess(t, work, "the driver outlived the case that failed while it ran")
+	requireNoProcess(t, webFixtureBinary(t), "the web fixture outlived the driver that started it")
+}
+
+// controlFailsForItsOwnReason is the child half of the control: a driver that never
+// becomes ready, and a marker wait that gives up while that driver is still alive.
+func controlFailsForItsOwnReason(t *testing.T) {
+	c := newCase(t, "marker-wait-control")
+	c.stagePrefix(t, "healthy")
+	process := c.startProbe(t, probeRow{webCase: "hang", readiness: "10"})
+	waitForMarkerWithin(t, process, c.readyRecord(), 500*time.Millisecond)
+}
+
+// requireNoProcess asserts no command line mentions marker, at this instant and without
+// waiting. Waiting would be the wrong test: a child the harness failed to end can die a
+// moment later because its case's directories are gone, so a poll would report clean for
+// exactly the leak this control exists to catch. The harness's cleanup ends the child
+// before the case's own cleanup removes anything, so with the cleanup in place there is
+// nothing to wait for.
+func requireNoProcess(t *testing.T, marker, why string) {
+	t.Helper()
+	leftovers, err := processesMentioning(marker)
+	if err != nil {
+		t.Fatalf("cannot read the process table: %v", err)
+	}
+	if len(leftovers) != 0 {
+		t.Fatalf("%s: %s", why, strings.Join(leftovers, " | "))
+	}
+}
+
+// processesMentioning lists the command lines that mention marker.
+func processesMentioning(marker string) ([]string, error) {
+	output, err := exec.Command("ps", "-Ao", "pid=,command=").Output()
+	if err != nil {
+		return nil, err
+	}
+	var found []string
+	for _, line := range strings.Split(string(output), "\n") {
+		if strings.Contains(line, marker) {
+			found = append(found, strings.TrimSpace(line))
+		}
+	}
+	return found, nil
 }

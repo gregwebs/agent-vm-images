@@ -50,9 +50,10 @@ import (
 // named in the disposition table the pull request carries. The shell suite printed a
 // count that only covered its web rows, so a dropped case of any other kind left no
 // trace; here the counter is the whole set and a total below the floor is red. The shell
-// suite's 77 cases are ported one to one, and the entry-point source assertions it ran as
-// bare greps outside any case are the 78th.
-const caseFloor = 78
+// suite's 77 cases are ported one to one, the entry-point source assertions it ran as bare
+// greps outside any case are the 78th, and the harness's own failure-path control is the
+// 79th.
+const caseFloor = 79
 
 // suite is the shared temporary root, the prerequisites PATH, and the case census. It
 // is built in TestMain because it outlives every case.
@@ -61,6 +62,9 @@ var suite = struct {
 	prerequisites string
 	tmp           string
 	census        census
+	// partial is set by TestMain when -run selected a subset: a row that collects its own
+	// siblings must not hold a filtered selection to the full set.
+	partial bool
 }{}
 
 // census counts the cases that ran. A case that stops running is not a smaller number to
@@ -72,10 +76,29 @@ type census struct {
 	executed int
 }
 
-func (c *census) grad() {
+func (c *census) done() {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 	c.executed++
+}
+
+// graded counts a case when it completes, not when its fixture is created: a counter that
+// increments at registration counts registrations, so `t.Skip` after the first line would
+// still report a full floor. The same cleanup makes any skip red, because this suite has
+// no case that may skip -- a case that should run cannot skip, and a skip must not be able
+// to pay for a case that stopped running.
+func graded(t *testing.T) {
+	t.Helper()
+	t.Cleanup(func() {
+		if t.Skipped() {
+			t.Errorf("a case in this suite cannot skip: a skip is a case that stopped running")
+			return
+		}
+		if t.Failed() {
+			return
+		}
+		suite.census.done()
+	})
 }
 
 // count is the number of cases this run executed.
@@ -117,9 +140,14 @@ type gateRun struct {
 // with a marker, and the exec temp parent the probe rows hand their driver.
 func newCase(t *testing.T, name string) *caseFixture {
 	t.Helper()
-	suite.census.grad()
+	graded(t)
 	repository := harness.Repository(t)
 	root := filepath.Join(suite.root, name)
+	// A repeated run in one process (-count=2) reuses the name, so the case starts from an
+	// empty directory rather than the previous iteration's leftovers.
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatalf("cannot clear %s: %v", root, err)
+	}
 	for _, directory := range []string{
 		root,
 		filepath.Join(root, "bin"),
@@ -141,7 +169,7 @@ func newCase(t *testing.T, name string) *caseFixture {
 		sourceDir:  filepath.Join(repository, "images", "tools", "dsh"),
 		statusDir:  filepath.Join(root, "status"),
 		run:        gateRun{webCase: "valid"},
-		fixtureBin: harness.Compile(t, "dsh-web-fixture", "./script/test/pinsuite/dshverify/webfixture"),
+		fixtureBin: webFixtureBinary(t),
 	}
 	t.Cleanup(func() {
 		// The escaping-descendant row deliberately leaves a process outside the probe's
@@ -164,6 +192,15 @@ func killLeaked(pidfile string) {
 		return
 	}
 	_ = syscall.Kill(pid, syscall.SIGKILL)
+}
+
+// webFixturePackage is the native web server this suite compiles once for the whole run.
+const webFixturePackage = "./script/test/pinsuite/dshverify/webfixture"
+
+// webFixtureBinary compiles the web fixture once and returns where it was built.
+func webFixtureBinary(t *testing.T) string {
+	t.Helper()
+	return harness.Compile(t, "dsh-web-fixture", webFixturePackage)
 }
 
 // fixtureDSHReader is the committed Node fixture command. It stays JavaScript: the
@@ -370,8 +407,9 @@ type interruptRow struct {
 	alive string
 }
 
-// probe runs the bounded readiness driver directly, as the shell's run_probe did.
-func (c *caseFixture) probe(t *testing.T, row probeRow) harness.Result {
+// probeSpec is the argv and environment of one direct `dsh-probe` invocation: the probe
+// has no environment seam of its own, so every fixture input is a flag.
+func (c *caseFixture) probeSpec(t *testing.T, row probeRow) harness.Spec {
 	t.Helper()
 	contract := filepath.Join(c.root, "recipe-contract")
 	if _, err := os.Stat(contract); err != nil {
@@ -403,19 +441,35 @@ func (c *caseFixture) probe(t *testing.T, row probeRow) harness.Result {
 	if row.escalation != "" {
 		argv = append(argv, "--escalation-seconds", row.escalation)
 	}
-	spec := harness.Spec{Argv: argv, Dir: c.repo, Clean: true, Env: map[string]string{
+	return harness.Spec{Argv: argv, Dir: c.repo, Clean: true, Env: map[string]string{
 		"PATH":                  suite.prerequisites + ":/usr/bin:/bin",
 		"HOME":                  filepath.Join(c.root, "home"),
 		"AGENT_VM_FIXTURE_ROOT": c.root,
 		"AGENT_VM_CONTRACT_DIR": contract,
 	}}
+}
+
+// startProbe starts the driver and returns it still running, for a case whose subject is
+// what happens while it runs.
+func (c *caseFixture) startProbe(t *testing.T, row probeRow) *harness.Process {
+	t.Helper()
+	return harness.Start(t, c.probeSpec(t, row))
+}
+
+// probe runs the bounded readiness driver directly, as the shell's run_probe did.
+func (c *caseFixture) probe(t *testing.T, row probeRow) harness.Result {
+	t.Helper()
+	execTmp := row.execTmp
+	if execTmp == "" {
+		execTmp = filepath.Join(c.root, "exec-temp")
+	}
 	var result harness.Result
 	if row.interrupt == nil {
-		result = harness.Run(t, spec)
+		result = harness.Run(t, c.probeSpec(t, row))
 	} else {
 		// An interruption is the case: the driver has to report the signal's status and
 		// still leave no scratch behind.
-		process := harness.Start(t, spec)
+		process := c.startProbe(t, row)
 		if len(row.interrupt.waitOn) == 0 {
 			time.Sleep(row.interrupt.after)
 		}
@@ -457,7 +511,14 @@ const interruptBound = 15 * time.Second
 // wait.
 func waitForMarker(t *testing.T, process *harness.Process, path string) {
 	t.Helper()
-	deadline := time.Now().Add(interruptBound)
+	waitForMarkerWithin(t, process, path, interruptBound)
+}
+
+// waitForMarkerWithin is waitForMarker with the bound named, so the harness's failure-path
+// control can fail in a fraction of a second instead of waiting out a deadline.
+func waitForMarkerWithin(t *testing.T, process *harness.Process, path string, bound time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(bound)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(path); err == nil {
 			return
@@ -467,7 +528,7 @@ func waitForMarker(t *testing.T, process *harness.Process, path string) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("%s never appeared within %s, so the driver never reached the state this case interrupts", path, interruptBound)
+	t.Fatalf("%s never appeared within %s, so the driver never reached the state this case interrupts", path, bound)
 }
 
 // requireAlive asserts the process a pid record names is still running.
@@ -639,7 +700,11 @@ func buildHelper(root string) (string, error) {
 	if built.path != "" {
 		return built.path, nil
 	}
-	command := exec.Command("bash", filepath.Join(root, "script", "build", "recipe-contract.sh"), "--native")
+	// A private copy, taken under the publication lock: the canonical directory is
+	// swapped by every publisher -- this suite's neighbours included -- and a reader that
+	// resolves it in the rename window sees it absent.
+	command := exec.Command("bash", filepath.Join(root, "script", "build", "recipe-contract.sh"), "--native",
+		"--copy-to", filepath.Join(root, "target", "pin-suite", "dshverify-contract"))
 	command.Dir = root
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr

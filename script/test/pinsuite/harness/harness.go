@@ -30,6 +30,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/ulikunitz/xz"
@@ -50,6 +51,7 @@ type Reporter interface {
 	Cleanup(func())
 	Fatalf(format string, args ...any)
 	Skipf(format string, args ...any)
+	Errorf(format string, args ...any)
 }
 
 // Command runs a fixture builder outside a test and returns its first failure,
@@ -92,6 +94,14 @@ func (c *commandReporter) Fatalf(format string, args ...any) {
 		c.err = fmt.Errorf(format, args...)
 	}
 	runtime.Goexit()
+}
+
+// Errorf records the first failure and lets the builder continue: a fixture builder that
+// reports and carries on is what Command does with Fatalf, minus the exit.
+func (c *commandReporter) Errorf(format string, args ...any) {
+	if c.err == nil {
+		c.err = fmt.Errorf(format, args...)
+	}
 }
 
 // Compile builds one program in this checkout, once per test process, and returns
@@ -363,6 +373,14 @@ type Process struct {
 }
 
 // Start launches a child and returns it while it is still running.
+//
+// The child gets its own process group, and Start registers a cleanup that ends that group
+// if the case stopped before Wait. Both exist for the same reason: a case that fails while
+// its child is alive has no other way back, and a case about signals can stop at the
+// moment the child is running by design. The cleanup is strict -- a child still running
+// when the case ends is reported as a failure, not quietly killed -- because a child that
+// outlives its case is exactly the leak the case failed to rule out. TERM comes first so a
+// child that owns a group of its own can empty it; the group kill is the last resort.
 func Start(r Reporter, spec Spec) *Process {
 	r.Helper()
 	if len(spec.Argv) == 0 {
@@ -373,6 +391,7 @@ func Start(r Reporter, spec Spec) *Process {
 		r.Fatalf("cannot find %s: %v", spec.Argv[0], err)
 	}
 	process := &Process{command: exec.Command(path, spec.Argv[1:]...), argv: spec.Argv, dir: spec.Dir}
+	process.command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	process.command.Dir = spec.Dir
 	process.command.Env = environment(spec)
 	if spec.Stdin != "" {
@@ -388,7 +407,42 @@ func Start(r Reporter, spec Spec) *Process {
 		process.done <- process.command.Wait()
 		close(process.ended)
 	}()
+	r.Cleanup(func() { process.stop(r) })
 	return process
+}
+
+// stopGrace bounds each step of the cleanup's escalation.
+const stopGrace = 5 * time.Second
+
+// stop ends a child a case left running. It runs as a test cleanup, so its failure lands
+// on the case that leaked the child, and it always finishes: a cleanup that stopped early
+// would leave the group it exists to end.
+func (p *Process) stop(r Reporter) {
+	r.Helper()
+	if !p.Running() {
+		return
+	}
+	r.Errorf("%s was still running when the case ended", strings.Join(p.argv, " "))
+	_ = p.command.Process.Signal(syscall.SIGTERM)
+	if p.await() {
+		return
+	}
+	// A child that ignored TERM: end its group. Start put it in one, so a process it
+	// started in that group dies with it.
+	if err := syscall.Kill(-p.command.Process.Pid, syscall.SIGKILL); err != nil {
+		_ = p.command.Process.Kill()
+	}
+	_ = p.await()
+}
+
+// await waits up to stopGrace for the child to end, and reports whether it did.
+func (p *Process) await() bool {
+	select {
+	case <-p.ended:
+		return true
+	case <-time.After(stopGrace):
+		return false
+	}
 }
 
 // Running reports whether the child is still running. A case that waits for a marker a

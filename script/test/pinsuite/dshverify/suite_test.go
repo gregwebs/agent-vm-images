@@ -84,12 +84,13 @@ func TestMain(m *testing.M) {
 	if selected := flag.Lookup("test.run"); selected != nil {
 		filtered = selected.Value.String() != "" && selected.Value.String() != ".*"
 	}
+	suite.partial = filtered
 	status := m.Run()
 	// The counter is executed cases and nothing else: a skip must not pay for a missing
 	// case, which is why no case in this suite skips at all.
 	executed := suite.census.count()
 	switch {
-	case filtered && os.Getenv(partialRunAcknowledgement) == "":
+	case filtered && os.Getenv(partialRunAcknowledgement) != "1":
 		fmt.Fprintf(os.Stderr,
 			"dshverify: -run selected a subset, so the case floor was not measured; a filtered run is not a gate,"+
 				" set %s=1 to run one anyway\n", partialRunAcknowledgement)
@@ -100,12 +101,6 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "dshverify: executed %d %s (floor %d): a case stopped running\n", executed, caseWord(executed), caseFloor)
 		status = 1
 	default:
-		// The web-row set is a whole-run property too, so the report checks it here
-		// rather than in the rows' parent, which would fail every single-row `-run`.
-		if err := checkWebRowSet(); err != nil {
-			fmt.Fprintf(os.Stderr, "dshverify: %v\n", err)
-			status = 1
-		}
 		fmt.Printf("dshverify: executed %d %s (floor %d)\n", executed, caseWord(executed), caseFloor)
 	}
 	_ = os.RemoveAll(root)

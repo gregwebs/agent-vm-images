@@ -9,12 +9,13 @@
 set -euo pipefail
 
 usage() {
-    echo 'usage: bash images/recipe-contract/build.sh ABSOLUTE_COMPOSED_DIRECTORY' >&2
+    echo 'usage: bash images/recipe-contract/build.sh ABSOLUTE_COMPOSED_DIRECTORY [ABSOLUTE_COPY_CONTEXT_ROOT]' >&2
     exit 2
 }
 
-[ "$#" -eq 1 ] || usage
+[ "$#" -eq 1 ] || [ "$#" -eq 2 ] || usage
 output=$1
+copy_root=${2:-}
 case "$output" in
     /*) ;;
     *) usage ;;
@@ -24,6 +25,15 @@ main=./images/recipe-contract/cmd/recipe-contract
 case "$root" in
     "$output" | "$output"/*) echo "composed directory must not contain the repository: $output" >&2; exit 2 ;;
 esac
+if [ -n "$copy_root" ]; then
+    case "$copy_root" in
+        /*) ;;
+        *) echo "copy destination must be absolute: $copy_root" >&2; exit 2 ;;
+    esac
+    case "$root" in
+        "$copy_root" | "$copy_root"/*) echo "copy destination must not contain the repository: $copy_root" >&2; exit 2 ;;
+    esac
+fi
 
 # The publish step replaces only a directory this recipe wrote, so the marker is
 # the ownership proof: deleting or renaming over anything else would destroy a
@@ -130,4 +140,16 @@ if [ -e "$output" ]; then
     rm -rf "$previous"
 else
     mv "$stage" "$output"
+fi
+
+# A caller that keeps running the helper cannot use a path another publisher swaps: the two
+# renames above leave a window in which $output is absent, which is why this recipe
+# serializes publication at all. The copy is taken here, with the lock still held and
+# $output in place, and it is what a suite runs instead -- so a concurrent build can never
+# pull the binary out from under a reader. The copy root is a context root like the one
+# holding $output: it carries `out/`.
+if [ -n "$copy_root" ]; then
+    rm -rf "$copy_root/out"
+    mkdir -p "$copy_root"
+    cp -R "$output" "$copy_root/out"
 fi

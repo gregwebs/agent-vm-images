@@ -372,11 +372,16 @@ fixtures (`install.py`, `web.py`, `dsh-verify-mutate-manager.py`) are deleted. T
 cases keep their names as Go cases in `script/test/pinsuite/dshverify`, over
 `pinsuite/harness` and importing nothing under `internal`: the payload builder and the
 web server are Go, and the committed `bin.js`, `oracle.mjs` and
-`strip-cordis-overrides.mjs` stay JavaScript because the image build uses them too. Three
+`strip-cordis-overrides.mjs` stay JavaScript because the image build uses them too. A
+suite that keeps executing the composed helper resolves a private copy
+(`script/build/recipe-contract.sh --copy-to DIR`), taken under the publication lock
+`images/recipe-contract/build.sh` already holds: with three suites publishing concurrently
+under one `go test`, a reader that resolved the canonical directory could land in the
+window between the two renames and find it absent. Three
 rules the shell could not express are now structural: the case counter covers the whole
-set (the shell counted only its web rows), it counts **executed** cases and nothing else --
-the suite has no skip a missing case could hide behind -- and a count below the floor is
-red; a `-run` selection fails unless it is acknowledged, because a filtered run cannot
+set (the shell counted only its web rows), it counts a case when that case *completes and
+passes* -- a registration is not a case -- any skip fails the package, and a count below
+the floor is red; a `-run` selection fails unless it is acknowledged, because a filtered run cannot
 report the floor and must not look like one that did; and every absence is asserted at a
 path through `os.Lstat` rather than by reading a file, since a missing record and an empty
 one are different artefacts, while a record a row requires is read through an accessor
