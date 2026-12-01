@@ -1404,8 +1404,8 @@ func pythonIntList(values []int) string {
 }
 
 // appendJSON writes the report with the spacing `json.dumps(sort_keys=True)`
-// produced, because `script/test/dsh-verify.sh` matches `"status": 200` and friends
-// as literal bytes.
+// produced, because the pin suite `script/test/pinsuite/dshverify` matches
+// `"status": 200` and friends as literal bytes.
 func (r probeReport) appendJSON(dst []byte) []byte {
 	dst = append(dst, '{')
 	dst = appendField(dst, "attempts", true)

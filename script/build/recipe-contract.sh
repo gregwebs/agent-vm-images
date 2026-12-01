@@ -9,7 +9,7 @@ set -euo pipefail
 
 usage() {
     cat <<'HELP'
-usage: script/build/recipe-contract.sh [--fresh] [--native | --platform linux/ARCH[/v8] | --os linux|darwin --arch amd64|arm64]
+usage: script/build/recipe-contract.sh [--fresh] [--copy-to DIR] [--native | --platform linux/ARCH[/v8] | --os linux|darwin --arch amd64|arm64]
 
 Builds the recipe-contract helper with the host Go toolchain and prints the
 absolute context root containing out/recipe-contract. Defaults: --os linux, host
@@ -27,6 +27,7 @@ arch=
 selection=explicit
 platform=
 fresh=false
+copy_to=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --fresh)
@@ -42,6 +43,16 @@ while [ "$#" -gt 0 ]; do
         --native)
             [ "$selection" = explicit ] && [ -z "$arch" ] && [ "$os" = linux ] || invalid
             selection=native
+            shift
+            ;;
+        --copy-to)
+            [ "$#" -ge 2 ] && [ -z "$copy_to" ] || invalid
+            copy_to=$2
+            shift 2
+            ;;
+        --copy-to=*)
+            [ -z "$copy_to" ] || invalid
+            copy_to=${1#--copy-to=}
             shift
             ;;
         --platform)
@@ -85,6 +96,10 @@ case "$selection" in
         esac
         ;;
 esac
+case "$copy_to" in
+    '' | /*) ;;
+    *) echo "unsupported --copy-to: $copy_to" >&2; invalid ;;
+esac
 case "$os" in
     linux|darwin) ;;
     *) echo "unsupported --os: $os" >&2; usage >&2; exit 2 ;;
@@ -126,7 +141,17 @@ if [ -n "$supplied" ] && [ -f "$supplied/out/recipe-contract" ]; then
     [ ! -f "$supplied/out/.recipe-contract-platform" ] ||
         recorded=$(cat "$supplied/out/.recipe-contract-platform" 2>/dev/null || :)
     if [ -z "$recorded" ] || [ "$recorded" = "$os-$arch" ]; then
-        printf '%s\n' "$supplied"
+        if [ -z "$copy_to" ]; then
+            printf '%s\n' "$supplied"
+            exit 0
+        fi
+        # The copy goes through the recipe, which takes the publication lock of the
+        # directory it copies: a supplied context is often the canonical published
+        # directory (contracts.sh exports exactly that), and a concurrent build can move it
+        # while a copy reads it. The recipe also owns the destination rule: it creates the
+        # destination it was given, and refuses one that already exists.
+        bash "$root/images/recipe-contract/build.sh" --copy-only "$supplied/out" "$copy_to" >&2
+        printf '%s\n' "$copy_to"
         exit 0
     fi
 fi
@@ -136,6 +161,6 @@ fi
 env -u GOOS -u GOARCH -u GOAMD64 -u GOARM64 -u GOEXPERIMENT -u GOFLAGS -u CGO_ENABLED -u GOWORK \
     GOTOOLCHAIN=auto \
     GOOS="$os" GOARCH="$arch" GOAMD64=v1 GOARM64=v8.0 \
-    bash "$root/images/recipe-contract/build.sh" "$context/out" >&2
+    bash "$root/images/recipe-contract/build.sh" "$context/out" ${copy_to:+"$copy_to"} >&2
 
-printf '%s\n' "$context"
+printf '%s\n' "${copy_to:-$context}"

@@ -30,6 +30,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/ulikunitz/xz"
@@ -50,6 +51,7 @@ type Reporter interface {
 	Cleanup(func())
 	Fatalf(format string, args ...any)
 	Skipf(format string, args ...any)
+	Errorf(format string, args ...any)
 }
 
 // Command runs a fixture builder outside a test and returns its first failure,
@@ -92,6 +94,14 @@ func (c *commandReporter) Fatalf(format string, args ...any) {
 		c.err = fmt.Errorf(format, args...)
 	}
 	runtime.Goexit()
+}
+
+// Errorf records the first failure and lets the builder continue: a fixture builder that
+// reports and carries on is what Command does with Fatalf, minus the exit.
+func (c *commandReporter) Errorf(format string, args ...any) {
+	if c.err == nil {
+		c.err = fmt.Errorf(format, args...)
+	}
 }
 
 // Compile builds one program in this checkout, once per test process, and returns
@@ -182,6 +192,23 @@ func TempDir(r Reporter, prefix string) string {
 	return resolved
 }
 
+// PrivateContext returns the destination a suite hands to the build recipe for a private
+// copy of the composed helper: a unique path under the operating system's temporary
+// directory, whose leaf the recipe creates.
+//
+// It is per invocation, not per checkout. A fixed path under the checkout would be one more
+// thing a reader has to know to ignore, two concurrent runs would share it, and the copy
+// is not a build output anyone keeps. It is deliberately not TempDir: the copy must outlive
+// the first test that asks for it, so the operating system's temporary directory owns it.
+func PrivateContext(r Reporter, name string) string {
+	r.Helper()
+	dir, err := os.MkdirTemp("", name+"-contract.")
+	if err != nil {
+		r.Fatalf("cannot create a private context root: %v", err)
+	}
+	return filepath.Join(dir, "context")
+}
+
 // Scratch is a named directory inside a case's temporary tree.
 func Scratch(r Reporter, parent, name string) string {
 	r.Helper()
@@ -255,6 +282,11 @@ type Spec struct {
 	Unset []string
 	// Stdin is fed to the child. Empty means /dev/null.
 	Stdin string
+	// Clean starts the child with only Env, as `env -i` did. A suite that asserts
+	// the program reads no variable of its own cannot make that claim while the
+	// developer's shell arrives with the child, so the absence cases name a clean
+	// environment instead of listing what they hope is unset.
+	Clean bool
 }
 
 // Result is everything a case asserts on: the status and the two streams.
@@ -325,20 +357,155 @@ func environment(spec Spec) []string {
 		unset[name] = true
 	}
 	environment := make([]string, 0, len(os.Environ())+len(spec.Env))
-	for _, entry := range os.Environ() {
-		name, _, _ := strings.Cut(entry, "=")
-		if unset[name] {
-			continue
+	if !spec.Clean {
+		for _, entry := range os.Environ() {
+			name, _, _ := strings.Cut(entry, "=")
+			if unset[name] {
+				continue
+			}
+			if _, replaced := spec.Env[name]; replaced {
+				continue
+			}
+			environment = append(environment, entry)
 		}
-		if _, replaced := spec.Env[name]; replaced {
-			continue
-		}
-		environment = append(environment, entry)
 	}
 	for name, value := range spec.Env {
 		environment = append(environment, name+"="+value)
 	}
 	return environment
+}
+
+// Process is a child still running, for the cases that must interrupt it. Run is
+// the whole of a case that only waits for an exit status; a case about a signal
+// needs the process before it exits, and one place that builds the environment
+// keeps the two from drifting apart.
+type Process struct {
+	command *exec.Cmd
+	argv    []string
+	dir     string
+	stdout  bytes.Buffer
+	stderr  bytes.Buffer
+	done    chan error
+	ended   chan struct{}
+}
+
+// Start launches a child and returns it while it is still running.
+//
+// The child gets its own process group, and Start registers a cleanup that ends that group
+// if the case stopped before Wait. Both exist for the same reason: a case that fails while
+// its child is alive has no other way back, and a case about signals can stop at the
+// moment the child is running by design. The cleanup is strict -- a child still running
+// when the case ends is reported as a failure, not quietly killed -- because a child that
+// outlives its case is exactly the leak the case failed to rule out. TERM comes first so a
+// child that owns a group of its own can empty it; the group kill is the last resort.
+func Start(r Reporter, spec Spec) *Process {
+	r.Helper()
+	if len(spec.Argv) == 0 {
+		r.Fatalf("cannot run an empty command")
+	}
+	path, err := exec.LookPath(spec.Argv[0])
+	if err != nil {
+		r.Fatalf("cannot find %s: %v", spec.Argv[0], err)
+	}
+	process := &Process{command: exec.Command(path, spec.Argv[1:]...), argv: spec.Argv, dir: spec.Dir}
+	process.command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	process.command.Dir = spec.Dir
+	process.command.Env = environment(spec)
+	if spec.Stdin != "" {
+		process.command.Stdin = strings.NewReader(spec.Stdin)
+	}
+	process.command.Stdout, process.command.Stderr = &process.stdout, &process.stderr
+	if err := process.command.Start(); err != nil {
+		r.Fatalf("cannot start %s: %v", strings.Join(spec.Argv, " "), err)
+	}
+	process.done = make(chan error, 1)
+	process.ended = make(chan struct{})
+	go func() {
+		process.done <- process.command.Wait()
+		close(process.ended)
+	}()
+	r.Cleanup(func() { process.stop(r) })
+	return process
+}
+
+// stopGrace bounds each step of the cleanup's escalation.
+const stopGrace = 5 * time.Second
+
+// stop ends a child a case left running. It runs as a test cleanup, so its failure lands
+// on the case that leaked the child, and it always finishes: a cleanup that stopped early
+// would leave the group it exists to end.
+func (p *Process) stop(r Reporter) {
+	r.Helper()
+	if !p.Running() {
+		return
+	}
+	r.Errorf("%s was still running when the case ended", strings.Join(p.argv, " "))
+	_ = p.command.Process.Signal(syscall.SIGTERM)
+	if p.await() {
+		return
+	}
+	// A child that ignored TERM: end its group. Start put it in one, so a process it
+	// started in that group dies with it.
+	if err := syscall.Kill(-p.command.Process.Pid, syscall.SIGKILL); err != nil {
+		_ = p.command.Process.Kill()
+	}
+	_ = p.await()
+}
+
+// await waits up to stopGrace for the child to end, and reports whether it did.
+func (p *Process) await() bool {
+	select {
+	case <-p.ended:
+		return true
+	case <-time.After(stopGrace):
+		return false
+	}
+}
+
+// Pid is the child's process id, so a case can say which process it watched.
+func (p *Process) Pid() int { return p.command.Process.Pid }
+
+// Running reports whether the child is still running. A case that waits for a marker a
+// live child is supposed to produce reads this to tell "not yet" from "it will never
+// come": a finished child is a different failure from a slow one.
+func (p *Process) Running() bool {
+	select {
+	case <-p.ended:
+		return false
+	default:
+		return true
+	}
+}
+
+// Signal sends one signal to the child. A child that has already exited cannot be
+// signalled, which is not a fixture failure: the case's own assertion on the exit
+// status is what proves the signal was the one that ended it.
+func (p *Process) Signal(signal os.Signal) {
+	_ = p.command.Process.Signal(signal)
+}
+
+// Wait returns the child's streams and status, bounded like Run.
+func (p *Process) Wait(r Reporter) Result {
+	r.Helper()
+	result := Result{Argv: p.argv, Dir: p.dir}
+	select {
+	case err := <-p.done:
+		result.Stdout, result.Stderr = p.stdout.String(), p.stderr.String()
+		if err == nil {
+			return result
+		}
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
+			r.Fatalf("%s: %v", strings.Join(p.argv, " "), err)
+		}
+		result.Status = exit.ExitCode()
+		return result
+	case <-time.After(Timeout):
+		_ = p.command.Process.Kill()
+		<-p.done
+		r.Fatalf("%s did not finish in %s", strings.Join(p.argv, " "), Timeout)
+		return Result{}
+	}
 }
 
 // Report renders the command and its streams for a failure message.

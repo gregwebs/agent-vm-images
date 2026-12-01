@@ -754,7 +754,7 @@ which re-verifies the emitted lock.
 
 ```bash
 bash script/test/dsh-prepare-lock.sh
-bash script/test/dsh-verify.sh
+go test ./script/test/pinsuite/dshverify          # the installed-payload gate
 python3 script/test/dsh-project.py
 /bin/bash script/test/upgrade-scripts.sh
 python3 script/test/standard-node-layout.py --self-test
@@ -1080,6 +1080,11 @@ bash images/build.sh base
 bash images/build.sh standard
 bash script/test/tool-access.sh
 ```
+
+The composed directory is published by two renames, so a reader that resolves it in that
+window sees it absent. Anything that keeps running the helper adds `--copy-to DIR`: the
+private copy is taken under the publication lock, so a concurrent build — another suite, an
+image build — cannot move the binary out from under a reader. The pin suites pass it.
 
 The committed process goldens run in the module tests. For a compatibility
 change, run them on Linux as an unprivileged uid and record exact commands,

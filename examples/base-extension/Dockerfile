@@ -3,7 +3,7 @@
 # copied extension keeps the default of the checkout it came from. Overriding it
 # is an explicit acceptance of another base, not authentication of it.
 ARG BASE_IMAGE=agent-vm-base:local
-ARG AGENT_VM_BASE_IDENTITY=sha256:dae8da1e9a2cd575c8f64a3d99d9c8bc8f60ec8236fe8463201250907c408a94
+ARG AGENT_VM_BASE_IDENTITY=sha256:11d020d148da14afb92346d64b06e8cdd5425b11e447c58e5bb3f45179cc6290
 FROM ${BASE_IMAGE}
 ARG AGENT_VM_BASE_IDENTITY
 RUN --mount=type=bind,source=check-base-identity.sh,target=/tmp/check-base-identity.sh,ro \
