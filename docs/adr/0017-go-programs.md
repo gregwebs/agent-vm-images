@@ -394,6 +394,29 @@ one are different artefacts, while a record a row requires is read through an ac
 that fails on a missing, unreadable or empty one instead of reading as "". #194's intermittent `EPERM` in
 the `sandbox-error` row is a named case citing the issue, never a skip.
 
+**The dsh preparation and install harness is Go (#266).**
+`script/test/dsh-prepare-lock.sh` is deleted and 53 of its 54 cases keep their names in
+`script/test/pinsuite/dshpreparelock`, over `pinsuite/harness` and importing nothing under
+`internal`; the 54th (`refresh-noop`) repeats another's argv and assertions exactly and is
+dropped rather than ported, #226's option-looking prefix is a case that freezes today's
+defect instead of fixing it, and the package's own skip scan is the last one -- 55 in all,
+graded against that roster every rotation. Everything real stays real: `project.py` and the
+shared module authorize and publish, the composed helper runs the policy and the staged
+graph's validation, the committed `check-runtime.mjs` owns the installed layout, and the
+status-3 row reaches an incomplete rollback through the real code path (a read-only
+prefix makes the forward write and the restore fail). The one fake is the package
+manager, confined to the fixture root, which keeps recording its argv, its environment and
+its store and stays a shell program because it is a child of `run-pnpm.sh` and the property
+under test is what the driver and the envelope do with a manager's argv, streams and
+status. `npm`/`pnpm`/`npx` on the child's PATH are still sentinels, so a PATH lookup or an
+npm fallback records itself in the case's manager log and fails. The suite carries a
+second knob the gate never sets: `AGENT_VM_DSHPREPARELOCK_WITNESS_STUB=1` replaces the
+composed helper with a program that exits 0, so every case whose subject is that helper
+must be red. A case that still passes there has no witness -- which is how two cases that
+only asserted "exit 0 and write nothing" were found before either was run against the real
+helper -- and the five cases whose subject runs *before* the helper (the entry point's own
+prefix, source and contract-dir refusals) are witnessed by deleting that rule instead.
+
 `recipe-contract dsh-install`, `dsh-prepare-lock` and `dsh-verify` replace the
 policy in `images/tools/dsh/{install-dsh.sh,prepare-lock.sh,verify-dsh.sh}`, which
 remain as entry points that resolve the composed helper through the shared

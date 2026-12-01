@@ -259,7 +259,7 @@ Other mapping decisions:
 | `script/build/macos.sh` | excluded; launcher packaging |
 | `script/build/{agent-versions,avm-pin,dockerfile-label,npm-pin,publication-handover,transactional-publish}.sh` | same paths; `avm-pin.sh` is the one owner of the writer's build line and of the PATH rule for a tree without `cmd/avm-pin`, and `publication-handover.sh` is the marker/token proof that lets `avm-pin publish --owner` remove only the scratch an invocation created; the shell engine keeps five consumers (base inputs, parent-pin refresh, chrome-devtools-mcp, gopls, rust-toolchain) and its own inclusive rollback repair |
 | `images/tools/{dsh,pi}/upgrade-*.sh`, `images/tools/pi/bridge/upgrade-bridge.sh`, `images/tools/pi/antigravity/upgrade-antigravity.sh`, `images/tools/opencode/plugins/upgrade-plugins.sh` | same paths; stage in shell, then `exec avm-pin publish` so the shared Go owner (#262) owns every publication window, its report and its statuses |
-| `script/test/{agent-versions,claude-installer,codex-installer,copilot-installer,copilot-verify,opencode-installer,dsh-prepare-lock,dsh-verify,pi-install,pi-prepare-lock,pi-verify,pi-wrapper,shipped-installer-contracts,tool-access,vendored-installers,upgrade-scripts,install-zellij}.sh` | same paths; canonical-helper and central-Dockerfile adaptations |
+| `script/test/{agent-versions,claude-installer,codex-installer,copilot-installer,copilot-verify,opencode-installer,pi-install,pi-prepare-lock,pi-verify,pi-wrapper,shipped-installer-contracts,tool-access,vendored-installers,upgrade-scripts,install-zellij}.sh` | same paths; canonical-helper and central-Dockerfile adaptations |
 | `script/test/shipped-tool-recipes.sh` | `script/test/standard-image.sh`, finished-image numeric-UID/report oracle, not recipe builds |
 | `script/test/pi-layer-runtime.sh` | `script/test/pi-runtime.sh`, accepts BASE_IMAGE STANDARD_IMAGE |
 | `script/test/shipped-installer-network.sh` | same path; migrated/adapted strict restricted-egress audit with canonical mounts and standard defaults (interface and native gating evidence from #263) |
@@ -751,7 +751,9 @@ dsh is now an image-owned pnpm project. Its owning sources are:
 - Maintenance: `images/tools/dsh/upgrade-dsh.sh` (a locator; `avm-pin dsh-upgrade`
   stages, gates and publishes four inputs and the central Dockerfile in one in-process
   publication, with the Cordis proposal/approval route).
-- Tests: `script/test/{dsh-prepare-lock.sh,dsh-project.py,pnpm-project.py,dsh-upgrade.py,upgrade-scripts.sh,standard-node-layout.py,standard-node-policy.sh,standard-node-policy.py,standard-node-policy-self-test.py,standard-node-consumers.sh,standard-node-consumers.py,standard-node-dsh.py}`,
+- Tests: `script/test/{dsh-project.py,pnpm-project.py,dsh-upgrade.py,upgrade-scripts.sh,standard-node-layout.py,standard-node-policy.sh,standard-node-policy.py,standard-node-policy-self-test.py,standard-node-consumers.sh,standard-node-consumers.py,standard-node-dsh.py}`,
+  the preparation and owning-install suite as `go test ./script/test/pinsuite/dshpreparelock`
+  (`script/test/dsh-prepare-lock.sh` is deleted, #266),
   the installed-payload gate as `go test ./script/test/pinsuite/dshverify`
   (`script/test/dsh-verify.sh` and its `install.py`, `web.py` and
   `dsh-verify-mutate-manager.py` fixtures are deleted, #265),

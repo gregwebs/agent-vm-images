@@ -1,0 +1,117 @@
+package dshpreparelock
+
+// fakeManager is the fixture-confined package manager: the one fake this suite carries.
+//
+// It is the shell suite's own fake, kept verbatim, because every case's expectation about
+// what a resolution is is expressed in what this program does. It records the argv, the
+// environment and the staged lock's dsh selection, and it simulates `--version`, the
+// lockfile-only resolution and the frozen install separately, so a case can make any one
+// of them fail or leave a bad payload behind.
+//
+// It stays a shell program rather than a Go fixture program because the manager is a
+// child of `run-pnpm.sh`, and the property under test is what the driver and the envelope
+// do with a manager's argv, streams and exit status. A Go fake would have to answer the
+// same questions with more machinery and would prove nothing extra.
+const fakeManager = `#!/usr/bin/env bash
+set -u
+printf '%s\n' "$*" >>"${STUB_LOG:-/dev/null}"
+{
+    printf 'cwd=%s\n' "$PWD"
+    printf 'HOME=%s\n' "${HOME-}"
+    printf 'XDG_CONFIG_HOME=%s\n' "${XDG_CONFIG_HOME-}"
+    printf 'XDG_CACHE_HOME=%s\n' "${XDG_CACHE_HOME-}"
+    printf 'XDG_DATA_HOME=%s\n' "${XDG_DATA_HOME-}"
+    printf 'XDG_STATE_HOME=%s\n' "${XDG_STATE_HOME-}"
+    printf 'TMPDIR=%s\n' "${TMPDIR-}"
+    for key in PNPM_CONFIG_MINIMUM_RELEASE_AGE PNPM_CONFIG_MINIMUM_RELEASE_AGE_STRICT \
+        PNPM_CONFIG_MINIMUM_RELEASE_AGE_IGNORE_MISSING_TIME PNPM_CONFIG_TRUST_POLICY \
+        PNPM_CONFIG_IGNORE_SCRIPTS; do
+        printf '%s=%s\n' "$key" "${!key-}"
+    done
+} >>"${STUB_ENV_LOG:-/dev/null}"
+verb=other
+for arg in "$@"; do
+    case $arg in
+        --version) verb=version ;;
+        --lockfile-only) verb=lock ;;
+        --prod) verb=install ;;
+    esac
+done
+case $verb in
+    version)
+        if [ "${STUB_FAIL_VERSION:-0}" = 1 ]; then
+            echo 'stub pnpm: version failed' >&2
+            exit 7
+        fi
+        printf '%s\n' "${STUB_VERSION:-11.11.0}"
+        ;;
+    lock)
+        if [ -n "${STUB_SLEEP_LOCK:-}" ]; then
+            [ -z "${STUB_PID_FILE:-}" ] || printf '%s' "$$" >"$STUB_PID_FILE"
+            printf 'stub pnpm: resolving\n' >&2
+            sleep "$STUB_SLEEP_LOCK"
+        fi
+        if [ "${STUB_FAIL_LOCK:-0}" = 1 ]; then
+            echo 'stub pnpm: resolution failed' >&2
+            exit 7
+        fi
+        if [ -f pnpm-lock.yaml ]; then
+            printf 'seed=%s\n' "$(jq -r '.importers["."].dependencies["@deepseek-ai/dsh"].version // empty' pnpm-lock.yaml)" >>"${STUB_STAGE_LOG:-/dev/null}"
+        else
+            printf 'seed=none\n' >>"${STUB_STAGE_LOG:-/dev/null}"
+        fi
+        [ -n "${STUB_RESULT:-}" ] || { echo 'stub pnpm: STUB_RESULT unset' >&2; exit 4; }
+        cp "$STUB_RESULT/package.json" "$STUB_RESULT/pnpm-lock.yaml" .
+        if [ "${STUB_MUTATE_PREFIX:-0}" = 1 ]; then
+            ln -s "$STUB_OUTSIDE" "$STUB_PREFIX/node_modules"
+        fi
+        ;;
+    install)
+        selection=$(jq -r '.dependencies["@deepseek-ai/dsh"]' package.json)
+        selection=${STUB_INSTALLED_VERSION:-$selection}
+        dir="node_modules/.pnpm/@deepseek-ai+dsh@$selection/node_modules/@deepseek-ai/dsh"
+        mkdir -p "$dir/lib" "node_modules/@deepseek-ai" node_modules/.pnpm
+        manifest() {
+            printf '{"name":"@deepseek-ai/dsh","version":"%s","bin":%s}\n' "$selection" "$1" >"$dir/package.json"
+        }
+        case ${STUB_LAYOUT:-ok} in
+            ok | private)
+                manifest '{"dsh":"lib/bin.js"}'
+                printf '#!/usr/bin/env node\nconsole.log("stub dsh")\n' >"$dir/lib/bin.js"
+                ;;
+            badmap)
+                manifest '{"dsh":"lib/other.js"}'
+                printf '#!/usr/bin/env node\n' >"$dir/lib/other.js"
+                ;;
+            missing)
+                manifest '{"dsh":"lib/bin.js"}'
+                ;;
+            escape)
+                manifest '{"dsh":"lib/bin.js"}'
+                ln -s "$STUB_OUTSIDE/sentinel" "$dir/lib/bin.js"
+                ;;
+            *) echo "stub pnpm: unknown layout ${STUB_LAYOUT}" >&2; exit 5 ;;
+        esac
+        ln -s "$PWD/$dir" "node_modules/@deepseek-ai/dsh"
+        printf 'hoistPattern:\n' >node_modules/.modules.yaml
+        if [ "${STUB_LAYOUT:-ok}" = private ]; then
+            mkdir -p node_modules/pnpm
+            printf '{"name":"pnpm","version":"11.11.0"}\n' >node_modules/pnpm/package.json
+        fi
+        if [ "${STUB_FAIL_INSTALL:-0}" = 1 ]; then
+            mkdir -p node_modules/partial-payload
+            echo 'stub pnpm: install failed' >&2
+            exit 7
+        fi
+        if [ -n "${STUB_SLEEP:-}" ]; then
+            sleep "$STUB_SLEEP"
+            echo 'stub pnpm: install failed after tree creation' >&2
+            exit 7
+        fi
+        ;;
+    *)
+        echo "stub pnpm: unhandled invocation: $*" >&2
+        exit 9
+        ;;
+esac
+`

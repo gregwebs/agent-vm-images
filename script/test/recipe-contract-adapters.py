@@ -15,8 +15,11 @@ def main():
         (root / 'script/test').mkdir(parents=True)
         (root / 'script/build').mkdir()
         (root / 'bin').mkdir()
-        entry = root / 'script/test/dsh-prepare-lock.sh'
-        shutil.copyfile(ROOT / 'script/test/dsh-prepare-lock.sh', entry)
+        # The subject is any shell adapter that builds the helper as its first action;
+        # the dsh preparation adapter that used to stand here is a Go pin suite now
+        # (#266), so Pi's preparation adapter is the closest surviving sibling.
+        entry = root / 'script/test/pi-prepare-lock.sh'
+        shutil.copyfile(ROOT / 'script/test/pi-prepare-lock.sh', entry)
         shutil.copyfile(ROOT / 'script/test/fixtures/recipe-contract/build-failure.sh',
                         root / 'script/build/recipe-contract.sh')
         # Only command discovery runs before the injected adapter fails.
