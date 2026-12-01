@@ -12,11 +12,36 @@ package dshpreparelock
 // child of `run-pnpm.sh`, and the property under test is what the driver and the envelope
 // do with a manager's argv, streams and exit status. A Go fake would have to answer the
 // same questions with more machinery and would prove nothing extra.
+//
+// It also *reads* its own argv, once, the way a manager does: options stop at `--`,
+// `--opt VALUE` and `--opt=VALUE` are one option, and the last occurrence wins. It records
+// the store it would therefore use, so the suite never re-derives that from a joined command
+// line -- a second reader of the same grammar is how a row came to accept a later
+// `--store-dir /outside/store` (review, round 3).
 const fakeManager = `#!/usr/bin/env bash
 set -u
 printf '%s\n' "$*" >>"${STUB_LOG:-/dev/null}"
+store=''
+store_pending=0
+options_open=1
+for arg in "$@"; do
+    if [ "$options_open" = 0 ]; then
+        continue
+    fi
+    if [ "$store_pending" = 1 ]; then
+        store=$arg
+        store_pending=0
+        continue
+    fi
+    case $arg in
+        --) options_open=0 ;;
+        --store-dir) store_pending=1 ;;
+        --store-dir=*) store=${arg#--store-dir=} ;;
+    esac
+done
 {
     printf 'cwd=%s\n' "$PWD"
+    printf 'effective-store=%s\n' "$store"
     printf 'HOME=%s\n' "${HOME-}"
     printf 'XDG_CONFIG_HOME=%s\n' "${XDG_CONFIG_HOME-}"
     printf 'XDG_CACHE_HOME=%s\n' "${XDG_CACHE_HOME-}"

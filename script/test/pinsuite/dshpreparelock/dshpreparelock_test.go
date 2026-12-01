@@ -11,6 +11,7 @@ package dshpreparelock
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -563,23 +564,43 @@ func TestPrepareRefresh(t *testing.T) {
 	})
 }
 
-// TestPrepareHostCheckout covers a developer upgrade of a host checkout: a checkout is not
-// a fixture. The caller names only the scratch root that authorizes its staged prefix, no
-// fixture root is exported, and an unchanged map must still reach publication.
+// TestPrepareHostCheckout covers a developer upgrade of a host checkout: a checkout is not a
+// fixture. The caller names only the scratch root that authorizes its staged prefix and no
+// fixture root is exported.
+//
+// The row's subject is that this ordinary path still *publishes*, so the fixture's resolution
+// moves the graph -- a retained leaf archive the committed lock does not have -- and the case
+// reads the published bytes, the published pins and the disposed manifest. A run that
+// compared and printed but never reached the transaction leaves the committed lock in place
+// and has nothing to match.
 func TestPrepareHostCheckout(t *testing.T) {
 	run(t, "host-checkout", func(t *testing.T) {
 		c := newCase(t, "host-checkout")
-		c.writeResult(t, "tiny-dsh", ".")
+		c.writeResult(t, "tiny-dsh", leafRecord("1.0.0")+"\n    | "+dshLeafEdge("@deepseek-ai/dsh@0.1.5-rc.2", "1.0.0"))
 		c.run.hostCheckout = true
 		if _, exported := c.prepareEnv()["AGENT_VM_FIXTURE_ROOT"]; exported {
 			t.Fatalf("the host-checkout case must not export a fixture root")
 		}
+		before := c.prefixDigest(t)
 		result := c.prepare(t, "", "", "--refresh-lock")
 		requireSuccess(t, result, "an unchanged map must reach publication from a host checkout")
 		requireContains(t, result, "refresh 0.1.5-rc.2 -> 0.1.5-rc.2")
 		c.requireSeed(t, "seed=none")
 		if c.managerCalls(t) == "" {
 			t.Fatalf("the host-checkout refresh started no manager")
+		}
+		// The resolution's own change is what publication must have written: the committed
+		// lock has no leaf archive, so its presence is the transaction's result and nothing
+		// else's.
+		if recorded := lockValue(t, c.prefix, `.packages["leaf@1.0.0"]`); recorded == "" {
+			t.Fatalf("the host-checkout refresh did not publish the resolved graph")
+		}
+		if now := c.prefixDigest(t); now == before {
+			t.Fatalf("the host-checkout refresh published no bytes")
+		}
+		if published, expected := string(harness.ReadFile(t, filepath.Join(c.prefix, "pnpm-inputs.sha256"))),
+			c.digest(t, c.prefix, []string{"package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"}); published != expected {
+			t.Fatalf("the published pins do not describe the published bytes:\n%s\n%s", published, expected)
 		}
 	})
 }
@@ -593,6 +614,7 @@ func TestPreparePublication(t *testing.T) {
 		c := newCase(t, "publication-rollback")
 		c.writeResult(t, "tiny-dsh-previous", ".")
 		before := c.prefixDigest(t)
+		modes := c.prefixModes(t)
 		chmod(t, c.prefix, 0o555)
 		result := c.prepare(t, "0.1.5-rc.1", "")
 		chmod(t, c.prefix, 0o755)
@@ -601,8 +623,8 @@ func TestPreparePublication(t *testing.T) {
 		c.requirePrefixUnchanged(t, before)
 		// The retained material is the whole point of status 3, so it is read as a
 		// recovery: one inventory, one entry per input, each naming this prefix's
-		// destination, the committed bytes it kept and the bytes it was writing.
-		c.requireRecovery(t)
+		// destination, the committed bytes and mode it kept and the bytes it was writing.
+		c.requireRecovery(t, modes)
 		c.removeScratch(t)
 	})
 
@@ -802,6 +824,7 @@ func TestInstallFailures(t *testing.T) {
 		c.writeResult(t, "tiny-dsh-previous", ".")
 		c.run.dshSlot = "0.1.5-rc.1"
 		before := c.prefixDigest(t)
+		modes := c.prefixModes(t)
 		chmod(t, c.prefix, 0o555)
 		result := c.install(t)
 		chmod(t, c.prefix, 0o755)
@@ -814,7 +837,7 @@ func TestInstallFailures(t *testing.T) {
 		// A hook that returned 1 before preparing leaves none of the three.
 		requireContains(t, result, "dsh lock update: refresh 0.1.5-rc.2 -> 0.1.5-rc.1")
 		requireContains(t, result, "prepare-lock.sh: publication rollback is incomplete; staged inputs and recovery retained")
-		c.requireRecovery(t)
+		c.requireRecovery(t, modes)
 		requireAbsent(t, filepath.Join(c.prefix, "node_modules"), "a failed preparation created node_modules")
 		c.requirePrefixUnchanged(t, before)
 		// The preparation's status-3 material is retained by design; removing it here is
@@ -847,43 +870,160 @@ func TestInstallSignals(t *testing.T) {
 	})
 }
 
-// TestPrivateStoreArgument is the control for the store assertion every manager-driven row
-// makes. `requirePrivateStore` decides whether a recorded argv proves the manager was handed
-// a store inside this invocation's scratch, and a row that asks it is only worth what the
-// decision is worth.
+// TestStoreRecording is the control for the store assertion every manager-driven row makes.
 //
-// The three argv lines are the same call with the one thing under test changed: the real
-// shape, the option renamed while its value stays behind it, and the option pair absent.
-// The first must be accepted and the other two refused with the option named, so a checker
-// that only looked for "some argument starting with the scratch path" fails here before it
-// can pass a row. The product mutations that redden the rows themselves -- renaming
-// `--store-dir` in `internal/dsh/manager.go`, and dropping it -- are recorded in the pull
-// request; this case is what keeps the checker honest without one.
-func TestPrivateStoreArgument(t *testing.T) {
+// It drives the fake manager with the argv shapes a manager's own parser distinguishes and
+// asserts what the manager *records* it would use, then asserts the checker's verdict on that
+// record. Nothing here re-reads a joined command line: the grammar has one reader (the fake),
+// and the checker's whole input is the recorded field. A duplicate later `--store-dir`, an
+// option after `--`, a traversal out of the scratch and another invocation's directory must
+// each be refused or recorded as themselves; the `=` form must be accepted, because a checker
+// that only understands two tokens would fail a legitimate manager call.
+func TestStoreRecording(t *testing.T) {
 	runCase(t, func(t *testing.T) {
-		const root = "/fixture/root"
-		const private = root + "/dsh-abc123/store"
-		const line = "install --prod --frozen-lockfile --ignore-scripts --pm-on-fail=error" +
-			" --store-dir " + private + " --reporter=ndjson"
-		if value, err := storeArgument(line, root); err != nil || value != private {
-			t.Fatalf("the recorded shape must be accepted: value %q, error %v", value, err)
-		}
-		renamed := strings.Replace(line, "--store-dir", "--not-store-dir", 1)
-		if _, err := storeArgument(renamed, root); err == nil {
-			t.Fatalf("a renamed option must be refused, and no store option is left: %s", renamed)
-		}
-		absent := strings.Replace(line, " --store-dir "+private, "", 1)
-		if _, err := storeArgument(absent, root); err == nil {
-			t.Fatalf("a call with no store option must be refused: %s", absent)
-		}
-		// The value's shape matters too: a store outside the invocation scratch, or a path
-		// inside it that is not the store, is not a private store.
-		for _, value := range []string{"/elsewhere/dsh-abc123/store", root + "/dsh-abc123/cache"} {
-			if _, err := storeArgument(strings.Replace(line, private, value, 1), root); err == nil {
-				t.Fatalf("the store value %s must be refused", value)
+		work := filepath.Join(suite.fixtureRoot, "dsh-control")
+		home := filepath.Join(work, "home")
+		private := filepath.Join(work, "store")
+		elsewhere := filepath.Join(suite.outside, "dsh-other", "store")
+		for _, row := range []struct {
+			name     string
+			argv     []string
+			recorded string
+			refused  bool
+			why      string
+		}{
+			{"two-token", []string{"--store-dir", private}, private, false, "the two-token form is the one the product emits"},
+			{"equals", []string{"--store-dir=" + private}, private, false, "a one-token `--opt=value` is the same option"},
+			{"last-wins", []string{"--store-dir", elsewhere, "--store-dir", private}, private, false, "the last occurrence wins"},
+			{"duplicate-outside", []string{"--store-dir", private, "--store-dir", elsewhere}, elsewhere, true,
+				"a later conflicting store is the one the manager would use"},
+			{"after-separator", []string{"--", "--store-dir", private}, "", true, "`--` ends option parsing"},
+			{"traversal", []string{"--store-dir", private + "/../../outside/store"}, private + "/../../outside/store", true,
+				"a value that walks out of the scratch is not the store"},
+			{"other-invocation", []string{"--store-dir", elsewhere}, elsewhere, true,
+				"another invocation's directory is not this invocation's scratch"},
+		} {
+			record := filepath.Join(t.TempDir(), "env.log")
+			result := harness.Run(t, harness.Spec{
+				Argv:  append([]string{filepath.Join(suite.fixtureRoot, "pnpm-fake")}, row.argv...),
+				Dir:   t.TempDir(),
+				Clean: true,
+				Env:   map[string]string{"PATH": suite.tools + ":/usr/bin:/bin", "STUB_ENV_LOG": record},
+			})
+			// The fake refuses an invocation it does not implement, and that is not this
+			// case's subject: only its recording is.
+			_ = result
+			recorded := recordedValue(t, record, "effective-store")
+			if recorded != row.recorded {
+				t.Fatalf("%s: the manager recorded %q, and the %s: %v", row.name, recorded, row.why, row.argv)
+			}
+			err := storeProblem(recorded, home, suite.fixtureRoot)
+			switch {
+			case row.refused && err == nil:
+				t.Fatalf("%s: the store %q must be refused (%s), and the checker accepted it", row.name, recorded, row.why)
+			case !row.refused && err != nil:
+				t.Fatalf("%s: the store %q must be accepted (%s), and the checker refused it: %v",
+					row.name, recorded, row.why, err)
 			}
 		}
 	})
+}
+
+// recordedValue is one key of one recorded environment file, read the way the suite reads a
+// manager call's environment.
+func recordedValue(t *testing.T, path, key string) string {
+	t.Helper()
+	for _, line := range strings.Split(string(harness.ReadFile(t, path)), "\n") {
+		if value, found := strings.CutPrefix(line, key+"="); found {
+			return value
+		}
+	}
+	t.Fatalf("%s recorded no %s", path, key)
+	return ""
+}
+
+// TestRecoveryValidation is the control for the recovery check the two status-3 rows make. It
+// stages the recovery those rows read, byte for byte, and then asserts that the two corruptions
+// a reader can name are refused: entries whose staged halves are swapped wholesale, and a mode
+// that was never the destination's. A check that only proved presence would accept both.
+func TestRecoveryValidation(t *testing.T) {
+	runCase(t, func(t *testing.T) {
+		c := newCase(t, "recovery-validation")
+		// The validator finds the recovery by the inventory at the top of one retained
+		// scratch, and the staged project by the `prefix` directory of another, so the
+		// control stages them where a status-3 publication would leave them.
+		recovery := filepath.Join(suite.fixtureRoot, "dsh-validation-recovery")
+		staged := filepath.Join(suite.fixtureRoot, "dsh-validation-staged", "prefix")
+		modes := make(map[string]os.FileMode, len(reviewedInputs))
+		for index, name := range reviewedInputs {
+			destination := filepath.Join(c.prefix, name)
+			modes[name] = fileMode(t, destination)
+			harness.WriteFile(t, filepath.Join(staged, name), []byte("staged "+name+"\n"))
+			harness.WriteFile(t, filepath.Join(recovery, "backup-"+fmt.Sprint(index)),
+				harness.ReadFile(t, destination))
+			harness.WriteFile(t, filepath.Join(recovery, "staged-"+fmt.Sprint(index)),
+				[]byte("staged "+name+"\n"))
+		}
+		honest := make([]recoveryInventory, 0, len(reviewedInputs))
+		for index, name := range reviewedInputs {
+			destination := filepath.Join(c.prefix, name)
+			digest := harness.SHA256Hex(harness.ReadFile(t, destination))
+			mode := int(modes[name].Perm())
+			honest = append(honest, recoveryInventory{
+				Destination: destination,
+				Source:      filepath.Join(staged, name),
+				Backup:      filepath.Join(recovery, "backup-"+fmt.Sprint(index)),
+				Staged:      filepath.Join(recovery, "staged-"+fmt.Sprint(index)),
+				Existed:     true,
+				Mode:        &mode,
+				SHA256:      &digest,
+			})
+		}
+		writeInventory(t, filepath.Join(recovery, "inventory.json"), honest)
+		if err := c.recoveryProblem(t, modes); err != nil {
+			t.Fatalf("the honest recovery must be accepted: %v", err)
+		}
+
+		// Entries 0 and 1 with their staged halves swapped wholesale: each entry still
+		// agrees with itself, and only a check that matches an entry to its input sees it.
+		swapped := append([]recoveryInventory{}, honest...)
+		swapped[0].Source, swapped[1].Source = swapped[1].Source, swapped[0].Source
+		swapped[0].Staged, swapped[1].Staged = swapped[1].Staged, swapped[0].Staged
+		writeInventory(t, filepath.Join(recovery, "inventory.json"), swapped)
+		if err := c.recoveryProblem(t, modes); err == nil {
+			t.Fatalf("a recovery whose entries are swapped between inputs must be refused")
+		}
+
+		// A mode that was never the destination's: restoring it would publish the wrong
+		// permissions, which is the failure the retained recovery exists to prevent.
+		invented := append([]recoveryInventory{}, honest...)
+		zero := 0
+		invented[0].Mode = &zero
+		writeInventory(t, filepath.Join(recovery, "inventory.json"), invented)
+		if err := c.recoveryProblem(t, modes); err == nil {
+			t.Fatalf("a recovery that records a mode the destination never had must be refused")
+		}
+	})
+}
+
+// writeInventory writes one recovery inventory.
+func writeInventory(t *testing.T, path string, inventory []recoveryInventory) {
+	t.Helper()
+	body, err := json.MarshalIndent(inventory, "", "  ")
+	if err != nil {
+		t.Fatalf("cannot render the recovery inventory: %v", err)
+	}
+	harness.WriteFile(t, path, append(body, '\n'))
+}
+
+// fileMode is one path's mode.
+func fileMode(t *testing.T, path string) os.FileMode {
+	t.Helper()
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("cannot stat %s: %v", path, err)
+	}
+	return info.Mode()
 }
 
 // skipSelectors are the testing.T methods that stop a case without failing it. The scan
@@ -893,7 +1033,8 @@ func TestPrivateStoreArgument(t *testing.T) {
 var skipSelectors = map[string]bool{"Skip": true, "Skipf": true, "SkipNow": true}
 
 // TestNoSkipCalls is the package-wide prohibition: this suite has no case that may skip, so
-// a skip at any depth, in any form, is red.
+// a skip at any depth is red, whether it is written as a call, as a method value, or reached
+// through reflection (which is refused as an import).
 //
 // It is a syntax scan because a nested skip is invisible to the case above it -- Go reports
 // SKIP on the subtest and PASS on its parent, and the outer case then counts itself as
@@ -921,6 +1062,20 @@ func TestNoSkipCalls(t *testing.T) {
 			parsed, err := parser.ParseFile(files, path, harness.ReadFile(t, path), parser.SkipObjectResolution)
 			if err != nil {
 				t.Fatalf("cannot parse %s: %v", path, err)
+			}
+			// A skip reached through `reflect` -- `reflect.ValueOf(t).MethodByName("Skip")`
+			// -- names neither the method nor a call this scan could see, and the parent of
+			// such a child still reports PASS and counts itself as having run. Go gives a
+			// parent no signal that a child skipped, so the only structural close is the
+			// import: this package must not reach for reflection at all. A case
+			// deliberately built to hide its own content is out of scope for a source scan;
+			// `reflect` is banned because it is the ordinary way to reach `Skip` without
+			// naming it.
+			for _, imported := range parsed.Imports {
+				if imported.Path.Value == `"reflect"` {
+					t.Errorf("%s imports reflect, which is the one way to call Skip without naming it, and no case in this suite may skip",
+						files.Position(imported.Pos()))
+				}
 			}
 			ast.Inspect(parsed, func(node ast.Node) bool {
 				selector, isSelector := node.(*ast.SelectorExpr)

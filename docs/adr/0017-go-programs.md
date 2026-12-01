@@ -394,32 +394,44 @@ one are different artefacts, while a record a row requires is read through an ac
 that fails on a missing, unreadable or empty one instead of reading as "". #194's intermittent `EPERM` in
 the `sandbox-error` row is a named case citing the issue, never a skip.
 
-**The dsh preparation and install harness is Go (#266).**
-`script/test/dsh-prepare-lock.sh` is deleted and 53 of its 54 cases keep their names in
-`script/test/pinsuite/dshpreparelock`, over `pinsuite/harness` and importing nothing under
-`internal`; the 54th (`refresh-noop`) repeats another's argv and assertions exactly and is
-dropped rather than ported, #226's option-looking prefix is a case that freezes today's
-defect instead of fixing it, and two harness controls are the last: the package's own skip
-scan, which reads the syntax tree so a skip cannot hide in a method value, and the
-store-argument control, which keeps the row that proves a private store able to tell
-`--store-dir DIR` from a renamed or absent option. 56 in all, graded against that roster
-every rotation, and a run that grades no rotation at all is a failure rather than an empty
-pass. Everything real stays real: `project.py` and the
-shared module authorize and publish, the composed helper runs the policy and the staged
-graph's validation, the committed `check-runtime.mjs` owns the installed layout, and the
-status-3 row reaches an incomplete rollback through the real code path (a read-only
-prefix makes the forward write and the restore fail). The one fake is the package
-manager, confined to the fixture root, which keeps recording its argv, its environment and
-its store and stays a shell program because it is a child of `run-pnpm.sh` and the property
-under test is what the driver and the envelope do with a manager's argv, streams and
-status. `npm`/`pnpm`/`npx` on the child's PATH are still sentinels, so a PATH lookup or an
-npm fallback records itself in the case's manager log and fails. The suite carries a
-second knob the gate never sets: `AGENT_VM_DSHPREPARELOCK_WITNESS_STUB=1` replaces the
-composed helper with a program that exits 0, so every case whose subject is that helper
-must be red. A case that still passes there has no witness -- which is how two cases that
-only asserted "exit 0 and write nothing" were found before either was run against the real
-helper -- and the five cases whose subject runs *before* the helper (the entry point's own
-prefix, source and contract-dir refusals) are witnessed by deleting that rule instead.
+**The dsh preparation and install harness is Go (#266).** `script/test/dsh-prepare-lock.sh` is
+deleted and 53 of its 54 cases keep their names in `script/test/pinsuite/dshpreparelock`, over
+`pinsuite/harness` and importing nothing under `internal`; the 54th (`refresh-noop`) repeats
+another's argv and assertions exactly and is dropped rather than ported, #226's option-looking
+prefix is a case that freezes today's defect instead of fixing it, and three harness controls
+are the last: the package's own skip scan, which reads the syntax tree so a skip cannot hide in
+a method value and refuses `reflect` as an import (the one ordinary way to reach `Skip` without
+naming it); the store-recording control; and the recovery-validation control. 57 in all, graded
+against that roster every rotation, and a run that grades no rotation at all is a failure
+rather than an empty pass.
+
+Two of those controls exist because the first two attempts at the same two assertions read
+their own subject twice. The fake manager now parses its own argv the way a manager does --
+options stop at `--`, `--opt VALUE` and `--opt=VALUE` are one option, the last occurrence wins
+-- and records the store it would therefore use; the suite reads that field, so a later
+`--store-dir`, an option after `--`, a traversal out of the scratch or another invocation's
+directory all change the record and redden the row, while a one-token `--store-dir=VALUE` stays
+green because it is the same option. And the recovery a status-3 outcome retains is matched to
+its inputs rather than to itself: each entry is found by destination, its `source` must be that
+input's staged path, its staged copy must carry that input's bytes, and its `mode` must be the
+mode the destination had before publication.
+
+Everything real stays real: `project.py` and the shared module authorize and publish, the
+composed helper runs the policy and the staged graph's validation, the committed
+`check-runtime.mjs` owns the installed layout, and the status-3 row reaches an incomplete rollback
+through the real code path (a read-only prefix makes the forward write and the restore fail).
+The one fake is the package manager, confined to the fixture root, which keeps recording its
+argv, its environment and its store and stays a shell program because it is a child of
+`run-pnpm.sh` and the property under test is what the driver and the envelope do with a manager's
+argv, streams and status. `npm`/`pnpm`/`npx` on the child's PATH are still sentinels, so a PATH
+lookup or an npm fallback records itself in the case's manager log and fails. The suite carries
+a second knob the gate never sets: `AGENT_VM_DSHPREPARELOCK_WITNESS_STUB=1` replaces the
+composed helper with a program that exits 0, so every case whose subject is that helper must be
+red. A case that still passes there has no witness -- which is how two cases that only asserted
+"exit 0 and write nothing" were found before either was run against the real helper -- and the
+five cases whose subject runs *before* the helper (the entry point's own prefix, source and
+contract-dir refusals) are witnessed by deleting that rule instead, as are the three controls
+whose subject is this package's own assertions.
 
 `recipe-contract dsh-install`, `dsh-prepare-lock` and `dsh-verify` replace the
 policy in `images/tools/dsh/{install-dsh.sh,prepare-lock.sh,verify-dsh.sh}`, which

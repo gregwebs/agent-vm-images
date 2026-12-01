@@ -85,9 +85,9 @@ const (
 // quietly shrank, so a rotation must complete exactly the roster *and* reach this number.
 // The shell suite's 54 cases are ported one to one except one duplicate it carried
 // (refresh-noop, whose argv and assertions are equal); #226's option-looking prefix is the
-// 54th, and two harness controls are the last two: the package's no-skip scan and the
-// store-argument control.
-const caseFloor = 56
+// 54th, and three harness controls are the last three: the package's no-skip scan, the
+// store-recording control and the recovery-validation control.
+const caseFloor = 57
 
 // roster is every case this package runs, alphabetical. A rotation -- one iteration of
 // the whole package -- must complete exactly this set, which is what makes a case that
@@ -109,7 +109,6 @@ var roster = []string{
 	"TestInstallSlots/install-no-source",
 	"TestInstallSlots/install-pnpm-mismatch",
 	"TestNoSkipCalls",
-	"TestPrivateStoreArgument",
 	"TestPrepareAuthorization/no-fixture-root",
 	"TestPrepareAuthorization/prefix-escape",
 	"TestPrepareBaseOwnership/base-pin-missing",
@@ -149,6 +148,8 @@ var roster = []string{
 	"TestPrepareUsage/argv-version-slot",
 	"TestPrepareUsage/bad-version",
 	"TestPrepareUsage/usage",
+	"TestRecoveryValidation",
+	"TestStoreRecording",
 }
 
 // suite is the shared fixture tree and the case census. It is built in TestMain because
@@ -452,60 +453,107 @@ type recoveryInventory struct {
 	SHA256      *string `json:"sha256"`
 }
 
-// recoveryScratch is the one retained scratch directory that carries a recovery inventory,
-// read as a regular non-empty file. A status-3 outcome that keeps a directory called
-// `inventory.json`, or a readable file with nothing in it, is not a recovery: the point of
-// retaining the scratch is that a reader can restore from it.
-func (c *caseFixture) recoveryScratch(t *testing.T) (string, []recoveryInventory) {
+// requireRecovery asserts the retained material is enough to restore this prefix: the staged
+// project, and an inventory whose every entry names one of this prefix's inputs, whose
+// preimage is the committed bytes the case found and whose staged bytes are the bytes that
+// input was going to be published as.
+//
+// Each entry is looked up by destination and matched to the input it names, so entries cannot
+// pass by agreeing with themselves: `source` must be the staged path for *that* input, the
+// `staged-<i>` copy must carry that input's staged bytes, and `mode` must be the mode the
+// destination had before publication -- a recovery that recorded the wrong mode restores the
+// wrong permissions, which is a failure this status exists to prevent.
+func (c *caseFixture) requireRecovery(t *testing.T, modes map[string]os.FileMode) {
 	t.Helper()
-	var found []string
-	for _, scratch := range c.scratchDirs(t) {
-		if _, err := os.Lstat(filepath.Join(scratch, "inventory.json")); err == nil {
-			found = append(found, scratch)
-		}
+	if err := c.recoveryProblem(t, modes); err != nil {
+		t.Fatalf("%v", err)
 	}
-	if len(found) == 0 {
-		t.Fatalf("status 3 must retain the publication recovery inventory; the retained scratch was %v",
-			c.scratchDirs(t))
-	}
-	if len(found) > 1 {
-		t.Fatalf("status 3 retained %d recovery inventories, and one publication leaves one: %v", len(found), found)
-	}
-	scratch := found[0]
-	path := filepath.Join(scratch, "inventory.json")
-	info, err := os.Lstat(path)
-	if err != nil {
-		t.Fatalf("cannot stat %s: %v", path, err)
-	}
-	if !info.Mode().IsRegular() {
-		t.Fatalf("the recovery inventory is not a regular file: %s is %s", path, info.Mode())
-	}
-	body := harness.ReadFile(t, path)
-	if len(body) == 0 {
-		t.Fatalf("the recovery inventory at %s is empty", path)
-	}
-	var inventory []recoveryInventory
-	if err := json.Unmarshal(body, &inventory); err != nil {
-		t.Fatalf("the recovery inventory at %s is not an inventory: %v\n%s", path, err, body)
-	}
-	if len(inventory) != len(reviewedInputs) {
-		t.Fatalf("the recovery inventory holds %d entries, and one publication owns %d inputs:\n%s",
-			len(inventory), len(reviewedInputs), body)
-	}
-	return scratch, inventory
 }
 
-// requireRecovery asserts the retained material is enough to restore this prefix: the
-// staged project, and an inventory whose every entry names one of this prefix's inputs,
-// whose preimage is the committed bytes the case found and whose staged bytes are a
-// readable regular file. Existence alone is not the claim -- a recovery nobody could
-// restore from is the failure the status exists to prevent.
-func (c *caseFixture) requireRecovery(t *testing.T) {
+// recoveryProblem is requireRecovery as a value, so the corruptions a reviewer can name --
+// swapped entries, an invented mode, an empty preimage -- can be staged as a permanent
+// control instead of trusted (TestRecoveryValidation).
+func (c *caseFixture) recoveryProblem(t *testing.T, modes map[string]os.FileMode) error {
 	t.Helper()
-	scratch, inventory := c.recoveryScratch(t)
-	// The recovery directory and the staged project are two invocation-owned scratch
-	// directories, and status 3 keeps both: the inventory names where the staged bytes
-	// came from, so a reader restores the prefix from them.
+	recovery, staged, inventory, err := c.readRecovery(t)
+	if err != nil {
+		return err
+	}
+	byDestination := make(map[string]recoveryInventory, len(inventory))
+	for _, entry := range inventory {
+		if _, twice := byDestination[entry.Destination]; twice {
+			return fmt.Errorf("the recovery inventory names %s twice", entry.Destination)
+		}
+		byDestination[entry.Destination] = entry
+	}
+	for _, name := range reviewedInputs {
+		destination := filepath.Join(c.prefix, name)
+		entry, present := byDestination[destination]
+		if !present {
+			return fmt.Errorf("the recovery inventory names no entry for %s", destination)
+		}
+		mode, expected := modes[name]
+		if !expected {
+			return fmt.Errorf("the case recorded no pre-publication mode for %s", name)
+		}
+		if entry.Mode == nil || os.FileMode(*entry.Mode) != mode.Perm() {
+			return fmt.Errorf("recovery entry for %s records mode %v, and it was %v before publication",
+				name, entry.Mode, mode.Perm())
+		}
+		if !entry.Existed || entry.SHA256 == nil {
+			return fmt.Errorf("recovery entry for %s records no preimage", name)
+		}
+		committed := harness.SHA256Hex(harness.ReadFile(t, destination))
+		if committed != *entry.SHA256 {
+			return fmt.Errorf("recovery entry for %s records preimage %s, and %s holds %s",
+				name, *entry.SHA256, destination, committed)
+		}
+		if filepath.Dir(entry.Backup) != recovery {
+			return fmt.Errorf("recovery entry for %s keeps its preimage outside %s: %s", name, recovery, entry.Backup)
+		}
+		if harness.SHA256Hex(harness.ReadFile(t, entry.Backup)) != *entry.SHA256 {
+			return fmt.Errorf("recovery entry for %s's preimage %s does not match the digest it recorded", name, entry.Backup)
+		}
+		// The staged half is matched against the input, not against the entry: a pair of
+		// entries swapped wholesale still agrees with itself.
+		proposed := filepath.Join(staged, name)
+		if entry.Source != proposed {
+			return fmt.Errorf("recovery entry for %s names the staged source %s, and its staged path is %s",
+				name, entry.Source, proposed)
+		}
+		if filepath.Dir(entry.Staged) != recovery {
+			return fmt.Errorf("recovery entry for %s keeps its staged bytes outside %s: %s", name, recovery, entry.Staged)
+		}
+		stagedInfo, err := os.Lstat(entry.Staged)
+		if err != nil || !stagedInfo.Mode().IsRegular() || stagedInfo.Size() == 0 {
+			return fmt.Errorf("recovery entry for %s's staged bytes are not a readable regular file: %s", name, entry.Staged)
+		}
+		if harness.SHA256Hex(harness.ReadFile(t, entry.Staged)) != harness.SHA256Hex(harness.ReadFile(t, proposed)) {
+			return fmt.Errorf("recovery entry for %s's staged copy %s is not the bytes %s was going to publish",
+				name, entry.Staged, proposed)
+		}
+	}
+	return nil
+}
+
+// recoveryScratch finds the one retained scratch directory that carries a recovery inventory,
+// and the staged project beside it.
+func (c *caseFixture) readRecovery(t *testing.T) (string, string, []recoveryInventory, error) {
+	t.Helper()
+	var recovery []string
+	for _, scratch := range c.scratchDirs(t) {
+		if _, err := os.Lstat(filepath.Join(scratch, "inventory.json")); err == nil {
+			recovery = append(recovery, scratch)
+		}
+	}
+	if len(recovery) == 0 {
+		return "", "", nil, fmt.Errorf("status 3 must retain the publication recovery inventory; the retained scratch was %v",
+			c.scratchDirs(t))
+	}
+	if len(recovery) > 1 {
+		return "", "", nil, fmt.Errorf("status 3 retained %d recovery inventories, and one publication leaves one: %v",
+			len(recovery), recovery)
+	}
 	staged := ""
 	for _, directory := range c.scratchDirs(t) {
 		if info, err := os.Lstat(filepath.Join(directory, "prefix")); err == nil && info.IsDir() {
@@ -513,48 +561,55 @@ func (c *caseFixture) requireRecovery(t *testing.T) {
 		}
 	}
 	if staged == "" {
-		t.Fatalf("status 3 must retain the staged project beside its recovery: the retained scratch was %v",
+		return "", "", nil, fmt.Errorf("status 3 must retain the staged project beside its recovery: the retained scratch was %v",
 			c.scratchDirs(t))
 	}
-	for index, entry := range inventory {
-		name := reviewedInputs[index]
-		destination := filepath.Join(c.prefix, name)
-		if entry.Destination != destination {
-			t.Fatalf("recovery entry %d names %s, and this publication was writing %s", index, entry.Destination, destination)
-		}
-		if !entry.Existed || entry.Mode == nil || entry.SHA256 == nil {
-			t.Fatalf("recovery entry %d for %s records no preimage: %+v", index, name, entry)
-		}
-		committed := harness.SHA256Hex(harness.ReadFile(t, destination))
-		if committed != *entry.SHA256 {
-			t.Fatalf("recovery entry %d records preimage %s, and %s holds %s", index, *entry.SHA256, destination, committed)
-		}
-		backup := harness.ReadFile(t, entry.Backup)
-		if filepath.Dir(entry.Backup) != scratch {
-			t.Fatalf("recovery entry %d keeps its preimage outside the recovery directory: %s", index, entry.Backup)
-		}
-		if harness.SHA256Hex(backup) != *entry.SHA256 {
-			t.Fatalf("recovery entry %d's preimage %s does not match the digest it recorded", index, entry.Backup)
-		}
-		stagedInfo, err := os.Lstat(entry.Staged)
-		if err != nil || !stagedInfo.Mode().IsRegular() || stagedInfo.Size() == 0 {
-			t.Fatalf("recovery entry %d's staged bytes are not a readable regular file: %s", index, entry.Staged)
-		}
-		if filepath.Dir(entry.Staged) != scratch {
-			t.Fatalf("recovery entry %d keeps its staged bytes outside the recovery directory: %s", index, entry.Staged)
-		}
-		sourceInfo, err := os.Lstat(entry.Source)
-		if err != nil || !sourceInfo.Mode().IsRegular() {
-			t.Fatalf("recovery entry %d names a staged source that is gone: %s", index, entry.Source)
-		}
-		if !strings.HasPrefix(entry.Source, staged+"/") {
-			t.Fatalf("recovery entry %d names a staged source outside the retained project %s: %s",
-				index, staged, entry.Source)
-		}
-		if harness.SHA256Hex(harness.ReadFile(t, entry.Source)) != harness.SHA256Hex(harness.ReadFile(t, entry.Staged)) {
-			t.Fatalf("recovery entry %d's staged copy is not the bytes it was publishing: %s", index, entry.Staged)
-		}
+	inventory, err := readInventory(t, filepath.Join(recovery[0], "inventory.json"))
+	if err != nil {
+		return "", "", nil, err
 	}
+	return recovery[0], staged, inventory, nil
+}
+
+// readInventory is the inventory as a file: a regular, non-empty file holding one entry per
+// reviewed input.
+func readInventory(t *testing.T, path string) ([]recoveryInventory, error) {
+	t.Helper()
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, fmt.Errorf("cannot stat %s: %v", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("the recovery inventory is not a regular file: %s is %s", path, info.Mode())
+	}
+	body := harness.ReadFile(t, path)
+	if len(body) == 0 {
+		return nil, fmt.Errorf("the recovery inventory at %s is empty", path)
+	}
+	var inventory []recoveryInventory
+	if err := json.Unmarshal(body, &inventory); err != nil {
+		return nil, fmt.Errorf("the recovery inventory at %s is not an inventory: %v\n%s", path, err, body)
+	}
+	if len(inventory) != len(reviewedInputs) {
+		return nil, fmt.Errorf("the recovery inventory holds %d entries, and one publication owns %d inputs",
+			len(inventory), len(reviewedInputs))
+	}
+	return inventory, nil
+}
+
+// prefixModes is the committed inputs' modes before a case publishes anything, which is what
+// the recovery must be able to restore.
+func (c *caseFixture) prefixModes(t *testing.T) map[string]os.FileMode {
+	t.Helper()
+	modes := make(map[string]os.FileMode, len(reviewedInputs))
+	for _, name := range reviewedInputs {
+		info, err := os.Lstat(filepath.Join(c.prefix, name))
+		if err != nil {
+			t.Fatalf("cannot stat %s: %v", name, err)
+		}
+		modes[name] = info.Mode()
+	}
+	return modes
 }
 
 // removeScratch removes the scratch a status-3 case deliberately retained.
@@ -651,7 +706,7 @@ func (c *caseFixture) requireResolutionFlags(t *testing.T) {
 	if strings.Contains(line, "--prod ") {
 		t.Fatalf("the resolution must not be a production install: %s", line)
 	}
-	c.requirePrivateStore(t, line)
+	c.requirePrivateStore(t, storeCall)
 }
 
 // requireFrozenInstallFlags asserts the second call is the frozen production install.
@@ -669,45 +724,54 @@ func (c *caseFixture) requireFrozenInstallFlags(t *testing.T) {
 	if strings.Contains(line, "--no-optional") {
 		t.Fatalf("install must retain optionals: %s", line)
 	}
-	c.requirePrivateStore(t, line)
+	c.requirePrivateStore(t, storeCall)
 }
 
-// requirePrivateStore asserts the call carries `--store-dir` bound to a store inside this
-// invocation's own scratch, so a caller or image cache cannot satisfy it.
-//
-// The assertion is about the option and the value it introduces, not about "some argument
-// that starts with the scratch path": with only the latter, renaming the option to
-// `--not-store-dir` and leaving the path behind it satisfied this row while the manager
-// was handed no store at all (review, round 2).
-func (c *caseFixture) requirePrivateStore(t *testing.T, line string) {
+// requirePrivateStore asserts the store the *manager* says it would use is this
+// invocation's own. The manager parses its own argv (see `fakeManager`), so this suite never
+// re-derives the option grammar from a joined command line: a later `--store-dir`, an option
+// after `--`, a traversal out of the scratch or another invocation's directory all change the
+// recorded value, and every recorded call is checked rather than the first one.
+func (c *caseFixture) requirePrivateStore(t *testing.T, call int) {
 	t.Helper()
-	if _, err := storeArgument(line, c.run.fixtureRoot); err != nil {
-		t.Fatalf("%v", err)
+	recorded := c.recordedEnvValues(t, "effective-store")
+	if call >= len(recorded) {
+		t.Fatalf("the manager recorded %d calls, and the store-bearing one is %d: %s",
+			len(recorded), call+1, string(harness.ReadFile(t, c.envLog)))
+	}
+	homes := c.recordedEnvValues(t, "HOME")
+	if call >= len(homes) || homes[call] == "" {
+		t.Fatalf("the manager recorded no HOME for call %d, so its store cannot be placed: %s",
+			call+1, string(harness.ReadFile(t, c.envLog)))
+	}
+	if err := storeProblem(recorded[call], homes[call], c.run.fixtureRoot); err != nil {
+		t.Fatalf("manager call %d: %v", call+1, err)
 	}
 }
 
-// storeArgument is the single statement of what a private store looks like in a manager
-// argv: `--store-dir` followed by a value under an invocation scratch directory named
-// `dsh-*`, whose own leaf is `store`. TestPrivateStoreArgument is the control.
-func storeArgument(line, root string) (string, error) {
-	words := strings.Fields(line)
-	for index, word := range words {
-		if word != "--store-dir" {
-			continue
-		}
-		if index+1 >= len(words) {
-			return "", fmt.Errorf("--store-dir introduces no value: %s", line)
-		}
-		value := words[index+1]
-		if !strings.HasPrefix(value, root+"/dsh-") {
-			return "", fmt.Errorf("the store is not inside the invocation scratch %s/dsh-: %s", root, line)
-		}
-		if filepath.Base(value) != "store" {
-			return "", fmt.Errorf("the store is not a `store` directory: %s", line)
-		}
-		return value, nil
+// storeCall is the envelope call: the identity check runs first and takes no store, and the
+// resolution or install after it is the call whose private store is the claim.
+const storeCall = 1
+
+// storeProblem is the whole of what "this invocation's own store" means, as a value: the
+// manager's recorded store, cleaned, must be the `store` directory beside the private HOME
+// it was given, and that directory must sit in an invocation scratch under the authorized
+// root. Cleaning is here and not in the fake because the fake is a shell program; the
+// option grammar is not, because the fake owns it.
+func storeProblem(recorded, home, root string) error {
+	if recorded == "" {
+		return fmt.Errorf("the manager saw no --store-dir, so it would use a caller or image cache")
 	}
-	return "", fmt.Errorf("manager call has no --store-dir: %s", line)
+	work := filepath.Dir(filepath.Clean(home))
+	if !strings.HasPrefix(work+"/", root+"/dsh-") {
+		return fmt.Errorf("the manager's private state %s is not an invocation scratch under %s/dsh-", work, root)
+	}
+	store := filepath.Clean(recorded)
+	if store != filepath.Join(work, "store") {
+		return fmt.Errorf("the manager would use the store %q, and this invocation's own store is %q",
+			recorded, filepath.Join(work, "store"))
+	}
+	return nil
 }
 
 // requirePrivateManagerState asserts every manager call ran with an invocation-owned
@@ -730,12 +794,25 @@ func (c *caseFixture) requirePrivateManagerState(t *testing.T) {
 // recordedEnv is the first recorded value of one manager environment key.
 func (c *caseFixture) recordedEnv(t *testing.T, key string) string {
 	t.Helper()
+	values := c.recordedEnvValues(t, key)
+	if len(values) == 0 {
+		return ""
+	}
+	return values[0]
+}
+
+// recordedEnvValues is every recorded value of one key, one per manager call: the fake
+// appends one block per invocation, so a call whose environment differs cannot hide behind
+// the first one.
+func (c *caseFixture) recordedEnvValues(t *testing.T, key string) []string {
+	t.Helper()
+	var values []string
 	for _, line := range strings.Split(string(harness.ReadFile(t, c.envLog)), "\n") {
 		if value, found := strings.CutPrefix(line, key+"="); found {
-			return value
+			values = append(values, value)
 		}
 	}
-	return ""
+	return values
 }
 
 // requirePrefixUnchanged asserts the four committed inputs are the bytes the case found.
