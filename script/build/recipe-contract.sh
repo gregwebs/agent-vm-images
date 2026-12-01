@@ -141,16 +141,16 @@ if [ -n "$supplied" ] && [ -f "$supplied/out/recipe-contract" ]; then
     [ ! -f "$supplied/out/.recipe-contract-platform" ] ||
         recorded=$(cat "$supplied/out/.recipe-contract-platform" 2>/dev/null || :)
     if [ -z "$recorded" ] || [ "$recorded" = "$os-$arch" ]; then
-        # A caller-supplied context is the caller's own and nothing publishes to it during
-        # the run, so this copy needs no publication lock. The canonical build below copies
-        # under the lock, because that is the directory every publisher swaps.
         if [ -z "$copy_to" ]; then
             printf '%s\n' "$supplied"
             exit 0
         fi
-        rm -rf "$copy_to/out"
-        mkdir -p "$copy_to"
-        cp -R "$supplied/out" "$copy_to/out"
+        # The copy goes through the recipe, which takes the publication lock of the
+        # directory it copies: a supplied context is often the canonical published
+        # directory (contracts.sh exports exactly that), and a concurrent build can move it
+        # while a copy reads it. The recipe also owns the destination rule: it creates the
+        # destination it was given, and refuses one that already exists.
+        bash "$root/images/recipe-contract/build.sh" --copy-only "$supplied/out" "$copy_to" >&2
         printf '%s\n' "$copy_to"
         exit 0
     fi

@@ -192,6 +192,23 @@ func TempDir(r Reporter, prefix string) string {
 	return resolved
 }
 
+// PrivateContext returns the destination a suite hands to the build recipe for a private
+// copy of the composed helper: a unique path under the operating system's temporary
+// directory, whose leaf the recipe creates.
+//
+// It is per invocation, not per checkout. A fixed path under the checkout would be one more
+// thing a reader has to know to ignore, two concurrent runs would share it, and the copy
+// is not a build output anyone keeps. It is deliberately not TempDir: the copy must outlive
+// the first test that asks for it, so the operating system's temporary directory owns it.
+func PrivateContext(r Reporter, name string) string {
+	r.Helper()
+	dir, err := os.MkdirTemp("", name+"-contract.")
+	if err != nil {
+		r.Fatalf("cannot create a private context root: %v", err)
+	}
+	return filepath.Join(dir, "context")
+}
+
 // Scratch is a named directory inside a case's temporary tree.
 func Scratch(r Reporter, parent, name string) string {
 	r.Helper()
@@ -444,6 +461,9 @@ func (p *Process) await() bool {
 		return false
 	}
 }
+
+// Pid is the child's process id, so a case can say which process it watched.
+func (p *Process) Pid() int { return p.command.Process.Pid }
 
 // Running reports whether the child is still running. A case that waits for a marker a
 // live child is supposed to produce reads this to tell "not yet" from "it will never

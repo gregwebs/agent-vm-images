@@ -1415,7 +1415,7 @@ func readerBinary(r harness.Reporter) string {
 		// absent between the two renames, and this suite execs the reader for the rest of
 		// the run.
 		Argv: []string{"bash", filepath.Join(root, "script", "build", "recipe-contract.sh"), "--native",
-			"--copy-to", filepath.Join(root, "target", "pin-suite", "claude-contract")},
+			"--copy-to", harness.PrivateContext(r, "claude")},
 		Dir: root,
 	})
 	if result.Status != 0 {

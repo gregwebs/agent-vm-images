@@ -377,12 +377,18 @@ suite that keeps executing the composed helper resolves a private copy
 (`script/build/recipe-contract.sh --copy-to DIR`), taken under the publication lock
 `images/recipe-contract/build.sh` already holds: with three suites publishing concurrently
 under one `go test`, a reader that resolved the canonical directory could land in the
-window between the two renames and find it absent. Three
+window between the two renames and find it absent. The destination is a flag with rules,
+not a grant: it must not exist (the recipe creates it, and a failed copy removes only what
+it created), it may be neither inside nor around the composed directory, and a
+caller-supplied context is copied through `build.sh --copy-only`, which takes that same
+lock on the directory being copied. Three
 rules the shell could not express are now structural: the case counter covers the whole
 set (the shell counted only its web rows), it counts a case when that case *completes and
 passes* -- a registration is not a case -- any skip fails the package, and a count below
-the floor is red; a `-run` selection fails unless it is acknowledged, because a filtered run cannot
-report the floor and must not look like one that did; and every absence is asserted at a
+the floor is red; a rotation (`-count=2` runs the package twice in one process) is graded on its own
+roster, so one iteration cannot pay for a case the other lost; a `-run` selection fails
+unless it is acknowledged, because a filtered run cannot report the floor and must not look
+like one that did; and every absence is asserted at a
 path through `os.Lstat` rather than by reading a file, since a missing record and an empty
 one are different artefacts, while a record a row requires is read through an accessor
 that fails on a missing, unreadable or empty one instead of reading as "". #194's intermittent `EPERM` in

@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
 )
 
 // partialRunAcknowledgement is the only way to run a subset of this suite: the floor is a
@@ -62,8 +64,16 @@ func TestMain(m *testing.M) {
 	// The probe's ownership proof must fail closed when procfs cannot be read, and that
 	// is a unit property of the driver rather than a fixture black box, so it is checked
 	// before any case runs -- first, where the shell suite ran it.
-	helper, err := buildHelper(repositoryRoot())
-	if err != nil {
+	// harness.Command is how a fixture builder runs outside a test and reports its first
+	// failure, which is exactly what this precondition is.
+	var helper string
+	if err := harness.Command(func(reporter harness.Reporter) {
+		var err error
+		helper, err = buildHelper(reporter)
+		if err != nil {
+			reporter.Fatalf("%v", err)
+		}
+	}); err != nil {
 		fmt.Fprintf(os.Stderr, "dshverify: %v\n", err)
 		os.Exit(1)
 	}
@@ -86,9 +96,8 @@ func TestMain(m *testing.M) {
 	}
 	suite.partial = filtered
 	status := m.Run()
-	// The counter is executed cases and nothing else: a skip must not pay for a missing
-	// case, which is why no case in this suite skips at all.
-	executed := suite.census.count()
+	// The report grades every rotation of this process: -count=2 runs the whole package
+	// twice, and each iteration answers for the cases it ran.
 	switch {
 	case filtered && os.Getenv(partialRunAcknowledgement) != "1":
 		fmt.Fprintf(os.Stderr,
@@ -96,12 +105,15 @@ func TestMain(m *testing.M) {
 				" set %s=1 to run one anyway\n", partialRunAcknowledgement)
 		status = 1
 	case filtered:
-		fmt.Printf("dshverify: executed %d %s (floor %d not measured: -run selected a subset)\n", executed, caseWord(executed), caseFloor)
-	case executed < caseFloor:
-		fmt.Fprintf(os.Stderr, "dshverify: executed %d %s (floor %d): a case stopped running\n", executed, caseWord(executed), caseFloor)
-		status = 1
+		fmt.Printf("dshverify: -run selected a subset, so the case floor was not measured\n")
 	default:
-		fmt.Printf("dshverify: executed %d %s (floor %d)\n", executed, caseWord(executed), caseFloor)
+		executed, rotations, failures := suite.census.finish()
+		for _, failure := range failures {
+			fmt.Fprintf(os.Stderr, "dshverify: %v\n", failure)
+			status = 1
+		}
+		fmt.Printf("dshverify: executed %d %s (floor %d) in %d %s\n",
+			executed, caseWord(executed), caseFloor, rotations, rotationWord(rotations))
 	}
 	_ = os.RemoveAll(root)
 	os.Exit(status)
@@ -115,23 +127,10 @@ func caseWord(count int) string {
 	return "cases"
 }
 
-// repositoryRoot finds the checkout without a testing.T: TestMain runs before any case
-// exists to report a failure to.
-func repositoryRoot() string {
-	dir, err := os.Getwd()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "dshverify: cannot read the working directory: %v\n", err)
-		os.Exit(1)
+// rotationWord is caseWord for iterations of the whole package.
+func rotationWord(count int) string {
+	if count == 1 {
+		return "rotation"
 	}
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			fmt.Fprintf(os.Stderr, "dshverify: no go.mod above %s\n", dir)
-			os.Exit(1)
-		}
-		dir = parent
-	}
+	return "rotations"
 }

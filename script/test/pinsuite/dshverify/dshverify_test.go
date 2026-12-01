@@ -10,9 +10,12 @@ package dshverify
 // case calls a gate function, so a case can only fail because the programs are wrong.
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -25,7 +28,7 @@ import (
 // the gate proves before it measures anything else.
 func TestGateIdentityAudit(t *testing.T) {
 	// A same-version raw pnpm is not the reviewed launcher: the identity is the file.
-	t.Run("raw-same-version-shadow", func(t *testing.T) {
+	run(t, "raw-same-version-shadow", func(t *testing.T) {
 		c := newCase(t, "raw-same-version-shadow")
 		c.stage(t, "healthy")
 		pnpm := filepath.Join(c.root, "bin", "pnpm")
@@ -38,7 +41,7 @@ func TestGateIdentityAudit(t *testing.T) {
 	})
 
 	// A same-version different file for dsh is not the installed command.
-	t.Run("dsh-shadow", func(t *testing.T) {
+	run(t, "dsh-shadow", func(t *testing.T) {
 		c := newCase(t, "dsh-shadow")
 		c.stage(t, "healthy")
 		shadow := filepath.Join(c.root, "shadow")
@@ -52,7 +55,7 @@ func TestGateIdentityAudit(t *testing.T) {
 	})
 
 	// A symlink to the same file from another directory is the normal image layout.
-	t.Run("samefile-symlink", func(t *testing.T) {
+	run(t, "samefile-symlink", func(t *testing.T) {
 		c := newCase(t, "samefile-symlink")
 		c.stage(t, "healthy")
 		shadow := filepath.Join(c.root, "shadow")
@@ -73,7 +76,7 @@ func TestGateIdentityAudit(t *testing.T) {
 // TestGateRefusesMissingCommands covers hard sanity failures: soft mode cannot make a
 // missing agent acceptable.
 func TestGateRefusesMissingCommands(t *testing.T) {
-	t.Run("missing-dsh", func(t *testing.T) {
+	run(t, "missing-dsh", func(t *testing.T) {
 		c := newCase(t, "missing-dsh")
 		c.stagePrefix(t, "healthy")
 		remove(t, filepath.Join(c.root, "bin", "dsh"))
@@ -85,7 +88,7 @@ func TestGateRefusesMissingCommands(t *testing.T) {
 		c.requireRecord(t, "pending")
 	})
 
-	t.Run("missing-dsh-soft", func(t *testing.T) {
+	run(t, "missing-dsh-soft", func(t *testing.T) {
 		c := newCase(t, "missing-dsh-soft")
 		c.stagePrefix(t, "healthy")
 		remove(t, filepath.Join(c.root, "bin", "dsh"))
@@ -98,7 +101,7 @@ func TestGateRefusesMissingCommands(t *testing.T) {
 		c.requireRecord(t, "pending")
 	})
 
-	t.Run("missing-pnpm", func(t *testing.T) {
+	run(t, "missing-pnpm", func(t *testing.T) {
 		c := newCase(t, "missing-pnpm")
 		c.stagePrefix(t, "healthy")
 		c.stagePnpm(t)
@@ -118,7 +121,7 @@ func TestGateRefusesMissingCommands(t *testing.T) {
 func TestGateVersionReports(t *testing.T) {
 	// Exit 0 with no output. dsh dispatches on import.meta.main, which Node only
 	// defines from 22.19, so an older Node makes its CLI a silent zero.
-	t.Run("empty-version", func(t *testing.T) {
+	run(t, "empty-version", func(t *testing.T) {
 		c := newCase(t, "empty-version")
 		c.stage(t, "healthy")
 		c.run.env = map[string]string{"DSH_FIXTURE_BEHAVIOUR": "empty"}
@@ -128,7 +131,7 @@ func TestGateVersionReports(t *testing.T) {
 		c.requireRecord(t, "pending")
 	})
 
-	t.Run("empty-version-soft", func(t *testing.T) {
+	run(t, "empty-version-soft", func(t *testing.T) {
 		c := newCase(t, "empty-version-soft")
 		c.stage(t, "healthy")
 		c.run.env = map[string]string{
@@ -140,7 +143,7 @@ func TestGateVersionReports(t *testing.T) {
 		c.requireRecord(t, "pending")
 	})
 
-	t.Run("wrong-dsh", func(t *testing.T) {
+	run(t, "wrong-dsh", func(t *testing.T) {
 		c := newCase(t, "wrong-dsh")
 		c.stage(t, "healthy")
 		c.run.env = map[string]string{"DSH_FIXTURE_VERSION": "9.9.9"}
@@ -150,7 +153,7 @@ func TestGateVersionReports(t *testing.T) {
 		c.requireRecord(t, "pending")
 	})
 
-	t.Run("wrong-pnpm", func(t *testing.T) {
+	run(t, "wrong-pnpm", func(t *testing.T) {
 		c := newCase(t, "wrong-pnpm")
 		c.stage(t, "healthy")
 		c.run.env = map[string]string{"PNPM_FIXTURE_VERSION": "9.9.9"}
@@ -161,7 +164,7 @@ func TestGateVersionReports(t *testing.T) {
 	})
 
 	// The status is checked before the report is parsed.
-	t.Run("nonzero-after-print", func(t *testing.T) {
+	run(t, "nonzero-after-print", func(t *testing.T) {
 		c := newCase(t, "nonzero-after-print")
 		c.stage(t, "healthy")
 		c.run.env = map[string]string{"DSH_FIXTURE_BEHAVIOUR": "print-then-fail"}
@@ -171,7 +174,7 @@ func TestGateVersionReports(t *testing.T) {
 		c.requireRecord(t, "pending")
 	})
 
-	t.Run("extra-line", func(t *testing.T) {
+	run(t, "extra-line", func(t *testing.T) {
 		c := newCase(t, "extra-line")
 		c.stage(t, "healthy")
 		c.run.env = map[string]string{"DSH_FIXTURE_BEHAVIOUR": "extra-line"}
@@ -185,7 +188,7 @@ func TestGateVersionReports(t *testing.T) {
 // TestGateSuppliedSlots covers the layer's requested versions: a slot that disagrees
 // with the effective selection would verify the wrong thing.
 func TestGateSuppliedSlots(t *testing.T) {
-	t.Run("supplied-mismatch", func(t *testing.T) {
+	run(t, "supplied-mismatch", func(t *testing.T) {
 		c := newCase(t, "supplied-mismatch")
 		c.stage(t, "healthy")
 		c.run.env = map[string]string{"AGENT_VM_VERSION_DSH": "9.9.9"}
@@ -195,7 +198,7 @@ func TestGateSuppliedSlots(t *testing.T) {
 		c.requireNoStatusRecord(t, "a supplied dsh slot mismatch")
 	})
 
-	t.Run("supplied-pnpm-mismatch", func(t *testing.T) {
+	run(t, "supplied-pnpm-mismatch", func(t *testing.T) {
 		c := newCase(t, "supplied-pnpm-mismatch")
 		c.stage(t, "healthy")
 		c.run.env = map[string]string{"AGENT_VM_VERSION_PNPM": "11.6.0"}
@@ -205,7 +208,7 @@ func TestGateSuppliedSlots(t *testing.T) {
 		c.requireNoStatusRecord(t, "a supplied pnpm slot mismatch")
 	})
 
-	t.Run("package-manager-mismatch", func(t *testing.T) {
+	run(t, "package-manager-mismatch", func(t *testing.T) {
 		c := newCase(t, "package-manager-mismatch")
 		c.stagePrefix(t, "healthy")
 		mutatePackageManager(t, filepath.Join(c.root, "prefix", "package.json"))
@@ -220,7 +223,7 @@ func TestGateSuppliedSlots(t *testing.T) {
 
 // TestGatePackagingInvariants covers the packaging facts the native layout check owns.
 func TestGatePackagingInvariants(t *testing.T) {
-	t.Run("wrong-bin-mapping", func(t *testing.T) {
+	run(t, "wrong-bin-mapping", func(t *testing.T) {
 		c := newCase(t, "wrong-bin-mapping")
 		c.stage(t, "bin-wrong")
 		result := c.gate(t)
@@ -229,7 +232,7 @@ func TestGatePackagingInvariants(t *testing.T) {
 		c.requireRecord(t, "pending")
 	})
 
-	t.Run("private-pnpm", func(t *testing.T) {
+	run(t, "private-pnpm", func(t *testing.T) {
 		c := newCase(t, "private-pnpm")
 		c.stage(t, "private-pnpm")
 		result := c.gate(t)
@@ -238,7 +241,7 @@ func TestGatePackagingInvariants(t *testing.T) {
 		c.requireRecord(t, "pending")
 	})
 
-	t.Run("escaping-sandbox", func(t *testing.T) {
+	run(t, "escaping-sandbox", func(t *testing.T) {
 		c := newCase(t, "escaping-sandbox")
 		c.stage(t, "escaping-sandbox")
 		result := c.gate(t)
@@ -250,7 +253,7 @@ func TestGatePackagingInvariants(t *testing.T) {
 
 // TestGateHappyPath is the success shape: the record, the report and the caller's HOME.
 func TestGateHappyPath(t *testing.T) {
-	t.Run("happy", func(t *testing.T) {
+	run(t, "happy", func(t *testing.T) {
 		c := newCase(t, "happy")
 		c.stage(t, "healthy")
 		result := c.gate(t)
@@ -268,7 +271,7 @@ func TestGateHappyPath(t *testing.T) {
 
 	// The happy path leaves no scratch, listener or process behind, and a rerun says the
 	// same thing.
-	t.Run("idempotent", func(t *testing.T) {
+	run(t, "idempotent", func(t *testing.T) {
 		c := newCase(t, "idempotent")
 		c.stage(t, "healthy")
 		first := c.gate(t)
@@ -298,7 +301,7 @@ func TestGateHappyPath(t *testing.T) {
 func TestGateContractDirectory(t *testing.T) {
 	// With AGENT_VM_CONTRACT_DIR unset the gate resolves the directory the guard
 	// authorized -- this case's own copy -- instead of a fixed mount.
-	t.Run("contract-unset", func(t *testing.T) {
+	run(t, "contract-unset", func(t *testing.T) {
 		c := newCase(t, "contract-unset")
 		c.stage(t, "healthy")
 		c.run.contractUnset = true
@@ -313,7 +316,7 @@ func TestGateContractDirectory(t *testing.T) {
 	// A host checkout authorizes a source-only contract directory, which holds no
 	// binary: exec would fail with 127 and no reason, so the gate must name the missing
 	// helper and keep its own status.
-	t.Run("contract-source-only", func(t *testing.T) {
+	run(t, "contract-source-only", func(t *testing.T) {
 		c := newCase(t, "contract-source-only")
 		c.stage(t, "healthy")
 		remove(t, filepath.Join(c.contract, "recipe-contract"))
@@ -331,7 +334,7 @@ func TestGateContractDirectory(t *testing.T) {
 	// path -- a real mount, a concurrent build -- is red rather than skipped, because a
 	// decoy that quietly stops running is a gate that stops proving it never executes a
 	// helper from there.
-	t.Run("contract-decoy", func(t *testing.T) {
+	run(t, "contract-decoy", func(t *testing.T) {
 		const decoy = "/tmp/recipe-contract"
 		if _, err := os.Lstat(decoy); err == nil {
 			t.Fatalf("%s is occupied (a build mount, image build or concurrent suite is using it), so this case cannot create its decoy; free the path and rerun", decoy)
@@ -362,7 +365,7 @@ func TestGateContractDirectory(t *testing.T) {
 // TestGateStaleRecord covers the record reset: a rerun that fails must not leave the
 // previous image's `installed` behind.
 func TestGateStaleRecord(t *testing.T) {
-	t.Run("stale-installed", func(t *testing.T) {
+	run(t, "stale-installed", func(t *testing.T) {
 		c := newCase(t, "stale-installed")
 		c.stage(t, "missing-sandbox")
 		harness.WriteFile(t, filepath.Join(c.statusDir, "dsh"), []byte("installed\n"))
@@ -382,7 +385,7 @@ func TestGateSoftMode(t *testing.T) {
 		{"soft-1", "1"},
 		{"soft-0", "0"},
 	} {
-		t.Run(soft.name, func(t *testing.T) {
+		run(t, soft.name, func(t *testing.T) {
 			c := newCase(t, soft.name)
 			c.stage(t, "missing-sandbox")
 			c.run.env = map[string]string{"AGENT_INSTALL_SOFT_FAIL": soft.value}
@@ -404,7 +407,7 @@ var runtimeProbeModes = []string{
 // TestRuntimeProbeRows covers each runtime probe failing on its own.
 func TestRuntimeProbeRows(t *testing.T) {
 	for _, mode := range runtimeProbeModes {
-		t.Run("probe-"+mode, func(t *testing.T) {
+		run(t, "probe-"+mode, func(t *testing.T) {
 			c := newCase(t, "probe-"+mode)
 			c.stage(t, mode)
 			result := c.gate(t)
@@ -428,7 +431,7 @@ const webRowSet = "hmr-error sandbox-error early-exit bare-200 wrong-body"
 func TestWebStartupFailures(t *testing.T) {
 	rows := make([]string, 0, len(runCases))
 	for _, webCase := range runCases {
-		t.Run("web-"+webCase, func(t *testing.T) {
+		run(t, "web-"+webCase, func(t *testing.T) {
 			c := newCase(t, "web-"+webCase)
 			c.stage(t, "healthy")
 			c.run.webCase = webCase
@@ -458,7 +461,7 @@ func TestWebStartupFailures(t *testing.T) {
 // TestWebEnvironmentIsAFlag is the contract #264 established: the flag is the only
 // channel, so the child environment is exactly what the caller named.
 func TestWebEnvironmentIsAFlag(t *testing.T) {
-	t.Run("web-absent-fixture-environment", func(t *testing.T) {
+	run(t, "web-absent-fixture-environment", func(t *testing.T) {
 		c := newCase(t, "web-absent-fixture-environment")
 		c.stage(t, "healthy")
 		// A failing case, so a gate that forwarded the variable could not pass by accident.
@@ -483,7 +486,7 @@ func TestWebEnvironmentIsAFlag(t *testing.T) {
 // its flags come last, so a caller word can add the fixture seam and can never redirect
 // the payload, the command or the status record.
 func TestEntryPointPrecedence(t *testing.T) {
-	t.Run("entry-point-precedence", func(t *testing.T) {
+	run(t, "entry-point-precedence", func(t *testing.T) {
 		c := newCase(t, "entry-point-precedence")
 		c.stage(t, "healthy")
 		c.run.webCase = ""
@@ -507,7 +510,7 @@ func TestEntryPointPrecedence(t *testing.T) {
 // verifying: help and version words are refused at 2, before the helper is resolved.
 func TestEntryPointRefusesHelp(t *testing.T) {
 	for _, word := range []string{"--help", "-h", "--version"} {
-		t.Run("entry-point-word"+word, func(t *testing.T) {
+		run(t, "entry-point-word"+word, func(t *testing.T) {
 			c := newCase(t, "entry-point-word"+word)
 			c.stage(t, "healthy")
 			c.run.bare = true
@@ -521,7 +524,7 @@ func TestEntryPointRefusesHelp(t *testing.T) {
 
 	// The combination the flag parser would answer first: a fixture seam and help in one
 	// invocation. Nothing may verify here, and no zero may be reported.
-	t.Run("entry-point-help-with-seam", func(t *testing.T) {
+	run(t, "entry-point-help-with-seam", func(t *testing.T) {
 		c := newCase(t, "entry-point-help-with-seam")
 		c.stage(t, "healthy")
 		c.run.callerWords = []string{"--fixture-child-env", "DSH_WEB_FIXTURE_CASE=valid", "--help"}
@@ -534,7 +537,7 @@ func TestEntryPointRefusesHelp(t *testing.T) {
 	// it appears, while the helper's parser reads it as a positional word and refuses it
 	// for that reason. Both are 2, so each side is asserted by its own diagnostic, and
 	// the entry point side also proves the helper was never resolved.
-	t.Run("entry-point-double-dash-help", func(t *testing.T) {
+	run(t, "entry-point-double-dash-help", func(t *testing.T) {
 		c := newCase(t, "entry-point-double-dash-help")
 		source := filepath.Join(c.root, "source")
 		mkdir(t, source)
@@ -584,7 +587,7 @@ func TestAdapterRefusesUnusableSeam(t *testing.T) {
 	for _, occurrence := range []string{
 		"--fixture-child-env", "--fixture-child-env=", "-fixture-child-env=", "---fixture-child-env=",
 	} {
-		t.Run("adapter-occurrence"+occurrence, func(t *testing.T) {
+		run(t, "adapter-occurrence"+occurrence, func(t *testing.T) {
 			c := newCase(t, "adapter-occurrence"+occurrence)
 			c.stage(t, "healthy")
 			c.run.callerWords = []string{occurrence}
@@ -595,7 +598,7 @@ func TestAdapterRefusesUnusableSeam(t *testing.T) {
 		})
 	}
 	for _, value := range []string{"", "NOT_AN_ASSIGNMENT", "=value"} {
-		t.Run("adapter-value"+sanitise(value), func(t *testing.T) {
+		run(t, "adapter-value"+sanitise(value), func(t *testing.T) {
 			c := newCase(t, "adapter-value"+sanitise(value))
 			c.stage(t, "healthy")
 			c.run.callerWords = []string{"--fixture-child-env", value}
@@ -610,7 +613,7 @@ func TestAdapterRefusesUnusableSeam(t *testing.T) {
 // TestProbeRows is the bounded web driver itself, invoked directly: the shapes it must
 // accept, the shapes it must refuse and the teardown it must prove.
 func TestProbeRows(t *testing.T) {
-	t.Run("probe-valid", func(t *testing.T) {
+	run(t, "probe-valid", func(t *testing.T) {
 		c := newCase(t, "probe-valid")
 		c.stagePrefix(t, "healthy")
 		result := c.probe(t, probeRow{webCase: "valid", readiness: "10"})
@@ -625,7 +628,7 @@ func TestProbeRows(t *testing.T) {
 		}
 	})
 
-	t.Run("probe-exec-temp", func(t *testing.T) {
+	run(t, "probe-exec-temp", func(t *testing.T) {
 		c := newCase(t, "probe-exec-temp")
 		c.stagePrefix(t, "healthy")
 		result := c.probe(t, probeRow{webCase: "exec-temp", readiness: "10"})
@@ -642,7 +645,7 @@ func TestProbeRows(t *testing.T) {
 		requireContains(t, result, `"execTmpRemoved": true`)
 	})
 
-	t.Run("probe-early-exit", func(t *testing.T) {
+	run(t, "probe-early-exit", func(t *testing.T) {
 		c := newCase(t, "probe-early-exit")
 		c.stagePrefix(t, "healthy")
 		result := c.probe(t, probeRow{webCase: "early-exit", readiness: "10"})
@@ -650,7 +653,7 @@ func TestProbeRows(t *testing.T) {
 		requireContains(t, result, "web exited before readiness")
 	})
 
-	t.Run("probe-hmr-error", func(t *testing.T) {
+	run(t, "probe-hmr-error", func(t *testing.T) {
 		c := newCase(t, "probe-hmr-error")
 		c.stagePrefix(t, "healthy")
 		result := c.probe(t, probeRow{webCase: "hmr-error", readiness: "10"})
@@ -658,7 +661,7 @@ func TestProbeRows(t *testing.T) {
 		requireContains(t, result, "Cordis HMR service")
 	})
 
-	t.Run("probe-sandbox-error", func(t *testing.T) {
+	run(t, "probe-sandbox-error", func(t *testing.T) {
 		// #194: on a loaded Linux host this row has intermittently failed with an EPERM
 		// resolving the sandbox package. It stays a named case rather than a skip: a
 		// skipped readiness failure is indistinguishable from a gate that passed.
@@ -669,7 +672,7 @@ func TestProbeRows(t *testing.T) {
 		requireContains(t, result, "dsh-sandbox-local")
 	})
 
-	t.Run("probe-delayed-valid", func(t *testing.T) {
+	run(t, "probe-delayed-valid", func(t *testing.T) {
 		c := newCase(t, "probe-delayed-valid")
 		c.stagePrefix(t, "healthy")
 		result := c.probe(t, probeRow{webCase: "delayed-valid", readiness: "10", delay: "0.4"})
@@ -678,7 +681,7 @@ func TestProbeRows(t *testing.T) {
 		}
 	})
 
-	t.Run("probe-wrong-body", func(t *testing.T) {
+	run(t, "probe-wrong-body", func(t *testing.T) {
 		c := newCase(t, "probe-wrong-body")
 		c.stagePrefix(t, "healthy")
 		result := c.probe(t, probeRow{webCase: "wrong-body", readiness: "10"})
@@ -686,7 +689,7 @@ func TestProbeRows(t *testing.T) {
 		requireContains(t, result, "not the shipped dsh frontend")
 	})
 
-	t.Run("probe-wrong-status", func(t *testing.T) {
+	run(t, "probe-wrong-status", func(t *testing.T) {
 		c := newCase(t, "probe-wrong-status")
 		c.stagePrefix(t, "healthy")
 		result := c.probe(t, probeRow{webCase: "wrong-status", readiness: "10"})
@@ -694,7 +697,7 @@ func TestProbeRows(t *testing.T) {
 		requireContains(t, result, "HTTP 500")
 	})
 
-	t.Run("probe-bare-200", func(t *testing.T) {
+	run(t, "probe-bare-200", func(t *testing.T) {
 		c := newCase(t, "probe-bare-200")
 		c.stagePrefix(t, "healthy")
 		result := c.probe(t, probeRow{webCase: "bare-200", readiness: "10"})
@@ -702,7 +705,7 @@ func TestProbeRows(t *testing.T) {
 		requireContains(t, result, "HTTP 404")
 	})
 
-	t.Run("probe-changed-origin", func(t *testing.T) {
+	run(t, "probe-changed-origin", func(t *testing.T) {
 		c := newCase(t, "probe-changed-origin")
 		c.stagePrefix(t, "healthy")
 		result := c.probe(t, probeRow{webCase: "changed-origin", readiness: "10"})
@@ -710,7 +713,7 @@ func TestProbeRows(t *testing.T) {
 		requireContains(t, result, "left the probed origin")
 	})
 
-	t.Run("probe-double-redirect", func(t *testing.T) {
+	run(t, "probe-double-redirect", func(t *testing.T) {
 		c := newCase(t, "probe-double-redirect")
 		c.stagePrefix(t, "healthy")
 		result := c.probe(t, probeRow{webCase: "double-redirect", readiness: "10"})
@@ -718,7 +721,7 @@ func TestProbeRows(t *testing.T) {
 		requireContains(t, result, "HTTP 302")
 	})
 
-	t.Run("probe-hang", func(t *testing.T) {
+	run(t, "probe-hang", func(t *testing.T) {
 		c := newCase(t, "probe-hang")
 		c.stagePrefix(t, "healthy")
 		result := c.probe(t, probeRow{webCase: "hang", readiness: "0.5", escalation: "0.3"})
@@ -726,7 +729,7 @@ func TestProbeRows(t *testing.T) {
 		requireContains(t, result, "readiness deadline")
 	})
 
-	t.Run("probe-ignore-term", func(t *testing.T) {
+	run(t, "probe-ignore-term", func(t *testing.T) {
 		c := newCase(t, "probe-ignore-term")
 		c.stagePrefix(t, "healthy")
 		result := c.probe(t, probeRow{webCase: "ignore-term", readiness: "10", escalation: "0.3"})
@@ -737,7 +740,7 @@ func TestProbeRows(t *testing.T) {
 		requireContains(t, result, `"survivors": 0`)
 	})
 
-	t.Run("probe-descendant", func(t *testing.T) {
+	run(t, "probe-descendant", func(t *testing.T) {
 		c := newCase(t, "probe-descendant")
 		c.stagePrefix(t, "healthy")
 		result := c.probe(t, probeRow{webCase: "descendant", readiness: "10", escalation: "0.5"})
@@ -747,7 +750,7 @@ func TestProbeRows(t *testing.T) {
 		requireContains(t, result, `"portReleased": true`)
 	})
 
-	t.Run("probe-escaping-descendant", func(t *testing.T) {
+	run(t, "probe-escaping-descendant", func(t *testing.T) {
 		c := newCase(t, "probe-escaping-descendant")
 		c.stagePrefix(t, "healthy")
 		result := c.probe(t, probeRow{webCase: "escaping-descendant", readiness: "10", escalation: "0.5"})
@@ -766,7 +769,7 @@ func TestProbeRows(t *testing.T) {
 		killLeaked(filepath.Join(c.root, "leak.pid"))
 	})
 
-	t.Run("probe-interrupt", func(t *testing.T) {
+	run(t, "probe-interrupt", func(t *testing.T) {
 		c := newCase(t, "probe-interrupt")
 		c.stagePrefix(t, "healthy")
 		result := c.probe(t, probeRow{
@@ -786,7 +789,7 @@ func TestProbeRows(t *testing.T) {
 	// it requires the TERM-surviving child to still be running at that moment. Only then
 	// does it signal the driver. A sleep would report the same 143 for a driver interrupted
 	// during startup.
-	t.Run("probe-interrupt-teardown", func(t *testing.T) {
+	run(t, "probe-interrupt-teardown", func(t *testing.T) {
 		c := newCase(t, "probe-interrupt-teardown")
 		c.stagePrefix(t, "healthy")
 		result := c.probe(t, probeRow{
@@ -801,7 +804,7 @@ func TestProbeRows(t *testing.T) {
 		requireEmpty(t, filepath.Join(c.root, "home", "scratch"), "an interrupted teardown leaked scratch")
 	})
 
-	t.Run("probe-temp-escape", func(t *testing.T) {
+	run(t, "probe-temp-escape", func(t *testing.T) {
 		c := newCase(t, "probe-temp-escape")
 		c.stagePrefix(t, "healthy")
 		result := c.probe(t, probeRow{webCase: "valid", readiness: "10", execTmp: suite.tmp})
@@ -813,21 +816,22 @@ func TestProbeRows(t *testing.T) {
 // show from outside: the production defaults, and the authorized contract directory it
 // executes from. The shell suite asserted these as bare greps at the end of its run.
 func TestEntryPointSourceShape(t *testing.T) {
-	graded(t)
-	source := string(harness.ReadFile(t, filepath.Join(harness.Repository(t), "images", "tools", "dsh", "verify-dsh.sh")))
-	for _, required := range []string{
-		"AGENT_VM_DSH_PREFIX:-/opt/agent-vm/dsh}",
-		"AGENT_VM_INSTALL_STATUS_DIR:-/opt/agent-vm/install-status}",
-		"AGENT_VM_DSH_COMMAND:-/usr/local/bin/dsh}",
-		`contract-dir "$PREFIX"`,
-	} {
-		if !strings.Contains(source, required) {
-			t.Fatalf("the gate no longer carries %q", required)
+	runCase(t, func(t *testing.T) {
+		source := string(harness.ReadFile(t, filepath.Join(harness.Repository(t), "images", "tools", "dsh", "verify-dsh.sh")))
+		for _, required := range []string{
+			"AGENT_VM_DSH_PREFIX:-/opt/agent-vm/dsh}",
+			"AGENT_VM_INSTALL_STATUS_DIR:-/opt/agent-vm/install-status}",
+			"AGENT_VM_DSH_COMMAND:-/usr/local/bin/dsh}",
+			`contract-dir "$PREFIX"`,
+		} {
+			if !strings.Contains(source, required) {
+				t.Fatalf("the gate no longer carries %q", required)
+			}
 		}
-	}
-	if strings.Contains(source, "/tmp/recipe-contract") {
-		t.Fatalf("the gate names the build-mount contract path")
-	}
+		if strings.Contains(source, "/tmp/recipe-contract") {
+			t.Fatalf("the gate names the build-mount contract path")
+		}
+	})
 }
 
 // failureControl marks the process this control re-executes the package as.
@@ -843,38 +847,56 @@ const failureControl = "DSHVERIFY_FAILURE_CONTROL"
 // and fails there; this process then asserts the child failed for that reason and that
 // nothing the child started is still running.
 func TestMarkerWaitLeavesNoDriver(t *testing.T) {
-	graded(t)
-	if os.Getenv(failureControl) == "1" {
-		controlFailsForItsOwnReason(t)
-		return
-	}
-	work := harness.TempDir(t, "dsh-verify-control.")
-	command := exec.Command(os.Args[0], "-test.run=^TestMarkerWaitLeavesNoDriver$", "-test.v")
-	command.Env = append(os.Environ(),
-		failureControl+"=1",
-		partialRunAcknowledgement+"=1",
-		"TMPDIR="+work,
-	)
-	output, err := command.CombinedOutput()
-	if err == nil {
-		t.Fatalf("the control's own case must fail, and it passed\n%s", output)
-	}
-	if !strings.Contains(string(output), "never appeared") {
-		t.Fatalf("the control must fail on the marker it waits for, not on something else\n%s", output)
-	}
-	// Two things a stopped case could leave behind: the driver, whose argv names the
-	// scratch root under this temp tree, and the web fixture, which is a binary this
-	// repository compiled and whose argv cannot name the tree.
-	requireNoProcess(t, work, "the driver outlived the case that failed while it ran")
-	requireNoProcess(t, webFixtureBinary(t), "the web fixture outlived the driver that started it")
+	runCase(t, func(t *testing.T) {
+		if os.Getenv(failureControl) == "1" {
+			controlFailsForItsOwnReason(t)
+			return
+		}
+		work := harness.TempDir(t, "dsh-verify-control.")
+		command := exec.Command(os.Args[0], "-test.run=^TestMarkerWaitLeavesNoDriver$", "-test.v")
+		command.Env = append(os.Environ(),
+			failureControl+"=1",
+			partialRunAcknowledgement+"=1",
+			"TMPDIR="+work,
+		)
+		output, err := command.CombinedOutput()
+		if err == nil {
+			t.Fatalf("the control's own case must fail, and it passed\n%s", output)
+		}
+		// The child prints a line only after it has watched a driver and the fixture that
+		// driver starts: without that, a child that failed before starting either would give a
+		// green scan of an empty stage, which is the hole this control exists to close.
+		if !strings.Contains(string(output), "control: driver ") {
+			t.Fatalf("the control failed before it started a driver, so it proves nothing about orphans\n%s", output)
+		}
+		if !strings.Contains(string(output), "never appeared") {
+			t.Fatalf("the control must fail on the marker it waits for, not on something else\n%s", output)
+		}
+		// Two things a stopped case could leave behind: the driver, whose argv names the
+		// scratch root under this temp tree, and the web fixture, which is a binary this
+		// repository compiled and whose argv cannot name the tree.
+		requireNoProcess(t, work, "the driver outlived the case that failed while it ran")
+		requireNoProcess(t, webFixtureBinary(t), "the web fixture outlived the driver that started it")
+	})
 }
 
-// controlFailsForItsOwnReason is the child half of the control: a driver that never
-// becomes ready, and a marker wait that gives up while that driver is still alive.
+// controlFailsForItsOwnReason is the child half of the control. It starts a driver that
+// never becomes ready, waits for the web fixture that driver starts to record its own pid,
+// and only then fails a marker wait -- so the failure happens with a driver and a child of
+// that driver alive.
+//
+// It also starts one child that does not exit on its own: the cleanup's escalation is the
+// only thing that ends it, so a case that stops without one leaves it running for the
+// parent's scan every time, not once in six.
 func controlFailsForItsOwnReason(t *testing.T) {
 	c := newCase(t, "marker-wait-control")
 	c.stagePrefix(t, "healthy")
+	stub := harness.Start(t, harness.Spec{Argv: []string{webFixtureBinary(t), "--sleep"}})
 	process := c.startProbe(t, probeRow{webCase: "hang", readiness: "10"})
+	waitForMarkerWithin(t, process, c.pidRecord(), 5*time.Second)
+	fixture := strings.TrimSpace(string(harness.ReadFile(t, c.pidRecord())))
+	fmt.Printf("control: driver %d, fixture %s, stub %d started; failing the marker wait now\n",
+		process.Pid(), fixture, stub.Pid())
 	waitForMarkerWithin(t, process, c.readyRecord(), 500*time.Millisecond)
 }
 
@@ -908,4 +930,38 @@ func processesMentioning(marker string) ([]string, error) {
 		}
 	}
 	return found, nil
+}
+
+// TestNoSkipCalls is the package-wide prohibition: this suite has no case that may skip, so
+// a skip nested at any depth is red.
+//
+// It is a source scan because a nested skip is invisible to the case above it -- Go reports
+// SKIP on the subtest and PASS on its parent, and the outer case then counts itself as
+// having run -- and because `t.Skip` inside a helper would be invisible to every case but
+// the one that called it. The token is assembled from parts so this file cannot match
+// itself; that is the only exemption, and it is why the pattern appears nowhere here in one
+// piece.
+func TestNoSkipCalls(t *testing.T) {
+	runCase(t, func(t *testing.T) {
+		_, thisFile, _, ok := runtime.Caller(0)
+		if !ok {
+			t.Fatal("cannot locate this package's own source")
+		}
+		pattern := regexp.MustCompile(`\.` + "Skip" + `(f|Now)?\(`)
+		entries, err := os.ReadDir(filepath.Dir(thisFile))
+		if err != nil {
+			t.Fatalf("cannot read this package: %v", err)
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
+				continue
+			}
+			path := filepath.Join(filepath.Dir(thisFile), entry.Name())
+			for number, line := range strings.Split(string(harness.ReadFile(t, path)), "\n") {
+				if pattern.MatchString(line) {
+					t.Errorf("%s:%d calls Skip, and no case in this suite may skip: %s", path, number+1, strings.TrimSpace(line))
+				}
+			}
+		}
+	})
 }

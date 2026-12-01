@@ -9,11 +9,21 @@
 set -euo pipefail
 
 usage() {
-    echo 'usage: bash images/recipe-contract/build.sh ABSOLUTE_COMPOSED_DIRECTORY [ABSOLUTE_COPY_CONTEXT_ROOT]' >&2
+    echo 'usage: bash images/recipe-contract/build.sh [--copy-only] ABSOLUTE_COMPOSED_DIRECTORY [ABSOLUTE_COPY_CONTEXT_ROOT]' >&2
     exit 2
 }
 
+copy_only=false
+if [ "${1:-}" = --copy-only ]; then
+    copy_only=true
+    shift
+fi
 [ "$#" -eq 1 ] || [ "$#" -eq 2 ] || usage
+# --copy-only exists for a caller that already holds a composed directory (a
+# caller-supplied RECIPE_CONTRACT_CONTEXT) and needs a private copy of it: the copy still
+# has to happen under the publication lock, or a concurrent build can swap the tree this
+# copy is reading.
+if [ "$copy_only" = true ] && [ "$#" -ne 2 ]; then usage; fi
 output=$1
 copy_root=${2:-}
 case "$output" in
@@ -33,6 +43,20 @@ if [ -n "$copy_root" ]; then
     case "$root" in
         "$copy_root" | "$copy_root"/*) echo "copy destination must not contain the repository: $copy_root" >&2; exit 2 ;;
     esac
+    # A flag that names a directory is not a grant to write there: the destination must be
+    # one this invocation creates, so --copy-to can never rewrite, or delete, anything the
+    # caller already had. mkdir is the ownership proof, which is why nothing here removes
+    # the destination first.
+    case "$copy_root" in
+        "$output" | "$output"/*) echo "copy destination must not be inside the composed directory: $copy_root" >&2; exit 2 ;;
+    esac
+    case "$output" in
+        "$copy_root" | "$copy_root"/*) echo "copy destination must not contain the composed directory: $copy_root" >&2; exit 2 ;;
+    esac
+    if [ -e "$copy_root" ]; then
+        echo "refusing to copy into $copy_root: it already exists (this invocation creates its own destination)" >&2
+        exit 2
+    fi
 fi
 
 # The publish step replaces only a directory this recipe wrote, so the marker is
@@ -43,34 +67,44 @@ marker=.recipe-contract-composed
 # The composed directory is mounted read-only into audit containers and read by
 # numeric users, so publication cannot inherit a private umask.
 umask 022
-stage="$output.stage.$$"
-trap 'rm -rf "$stage"' EXIT
-mkdir -p "$(dirname "$output")"
-# A previous stage from a killed run must not contribute stale files.
-rm -rf "$stage"
-mkdir -m 0755 "$stage"
+stage=''
+[ "$copy_only" = true ] || stage="$output.stage.$$"
+trap 'if [ -n "$stage" ]; then rm -rf "$stage"; fi' EXIT
+if [ "$copy_only" = true ]; then
+    # A caller that hands this recipe a composed directory gets only a copy of the tree this
+    # recipe wrote: the marker is the same ownership proof the publish step uses.
+    if [ ! -d "$output" ] || [ ! -f "$output/$marker" ]; then
+        echo "refusing to copy $output: it has no $marker, so this recipe did not write it" >&2
+        exit 2
+    fi
+else
+    mkdir -p "$(dirname "$output")"
+    # A previous stage from a killed run must not contribute stale files.
+    rm -rf "$stage"
+    mkdir -m 0755 "$stage"
 
-# -mod=vendor makes a missing vendor tree a build failure instead of a proxy
-# download: a build never fetches modules (ADR 0001 § Amended by #75). -trimpath
-# and -buildvcs=false keep the checkout's location and history out of the binary.
-(cd "$root" && GOWORK=off GOFLAGS='' CGO_ENABLED=0 \
-    go build -mod=vendor -trimpath -buildvcs=false -o "$stage/recipe-contract" "$main")
+    # -mod=vendor makes a missing vendor tree a build failure instead of a proxy
+    # download: a build never fetches modules (ADR 0001 § Amended by #75). -trimpath
+    # and -buildvcs=false keep the checkout's location and history out of the binary.
+    (cd "$root" && GOWORK=off GOFLAGS='' CGO_ENABLED=0 \
+        go build -mod=vendor -trimpath -buildvcs=false -o "$stage/recipe-contract" "$main")
 
-chmod 0755 "$stage/recipe-contract"
-# The mount carries a closed set: the executable and the wrappers that exec it
-# inside the container. Copying a list rather than the directory is what keeps a
-# source, a testdata file or a stray untracked file out of the mount, and -p keeps
-# the reviewed wrapper modes (0644 run-report.sh, 0755 the other three).
-for wrapper in download.sh run-install.sh run-pnpm.sh run-report.sh; do
-    cp -p "$root/images/recipe-contract/$wrapper" "$stage/$wrapper"
-done
-printf 'recipe-contract composed directory\n' >"$stage/$marker"
-# Record what the binary is so a caller-supplied context cannot be reused for a
-# different target: the adapters compare this before honouring
-# RECIPE_CONTRACT_CONTEXT. Both real callers pass GOOS/GOARCH explicitly; a direct
-# invocation records `unknown-unknown`, which refuses every later reuse rather
-# than claiming a target the recipe was never told.
-printf '%s-%s\n' "${GOOS:-unknown}" "${GOARCH:-unknown}" >"$stage/.recipe-contract-platform"
+    chmod 0755 "$stage/recipe-contract"
+    # The mount carries a closed set: the executable and the wrappers that exec it
+    # inside the container. Copying a list rather than the directory is what keeps a
+    # source, a testdata file or a stray untracked file out of the mount, and -p keeps
+    # the reviewed wrapper modes (0644 run-report.sh, 0755 the other three).
+    for wrapper in download.sh run-install.sh run-pnpm.sh run-report.sh; do
+        cp -p "$root/images/recipe-contract/$wrapper" "$stage/$wrapper"
+    done
+    printf 'recipe-contract composed directory\n' >"$stage/$marker"
+    # Record what the binary is so a caller-supplied context cannot be reused for a
+    # different target: the adapters compare this before honouring
+    # RECIPE_CONTRACT_CONTEXT. Both real callers pass GOOS/GOARCH explicitly; a direct
+    # invocation records `unknown-unknown`, which refuses every later reuse rather
+    # than claiming a target the recipe was never told.
+    printf '%s-%s\n' "${GOOS:-unknown}" "${GOARCH:-unknown}" >"$stage/.recipe-contract-platform"
+fi
 
 # Publication is serialized. Two builds of one output (a suite run beside an
 # `images/build.sh` run, say) must not interleave the two renames, so
@@ -82,6 +116,7 @@ printf '%s-%s\n' "${GOOS:-unknown}" "${GOARCH:-unknown}" >"$stage/.recipe-contra
 # taken over. A lock without a pid, or a killed reaper's claim, requires manual
 # inspection after the bounded wait; age alone cannot prove it is abandoned.
 lock="$output.publish-lock"
+reap="$output.reaped.$$"
 attempt=0
 while ! mkdir "$lock" 2>/dev/null; do
     attempt=$((attempt + 1))
@@ -97,8 +132,8 @@ while ! mkdir "$lock" 2>/dev/null; do
     if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null && mkdir "$lock/reaping" 2>/dev/null; then
         current=$(cat "$lock/pid" 2>/dev/null || :)
         if [ "$current" = "$owner" ] && ! kill -0 "$current" 2>/dev/null; then
-            mv "$lock" "$stage.stale-lock"
-            rm -rf "$stage.stale-lock"
+            mv "$lock" "$reap"
+            rm -rf "$reap"
             continue
         fi
         rmdir "$lock/reaping"
@@ -129,7 +164,7 @@ trap cleanup EXIT
 # place instead of a stale "successful" binary that no one rebuilt. The previous
 # tree is unlinked only here, after the swap, so nothing is deleted while it is
 # still the path a reader would resolve.
-if [ -e "$output" ]; then
+if [ "$copy_only" = false ] && [ -e "$output" ]; then
     if [ ! -d "$output" ] || [ ! -f "$output/$marker" ]; then
         echo "refusing to replace $output: it has no $marker, so this recipe did not write it" >&2
         exit 2
@@ -138,7 +173,7 @@ if [ -e "$output" ]; then
     mv "$output" "$previous"
     mv "$stage" "$output"
     rm -rf "$previous"
-else
+elif [ "$copy_only" = false ]; then
     mv "$stage" "$output"
 fi
 
@@ -149,7 +184,11 @@ fi
 # pull the binary out from under a reader. The copy root is a context root like the one
 # holding $output: it carries `out/`.
 if [ -n "$copy_root" ]; then
-    rm -rf "$copy_root/out"
-    mkdir -p "$copy_root"
-    cp -R "$output" "$copy_root/out"
+    # mkdir, not mkdir -p: the destination must be one this invocation creates. A copy that
+    # fails part-way removes what it created, so a refused or failed run leaves nothing.
+    mkdir "$copy_root"
+    if ! mkdir "$copy_root/out" || ! cp -R "$output"/. "$copy_root/out"/; then
+        rm -rf "$copy_root"
+        exit 1
+    fi
 fi

@@ -36,6 +36,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,14 +47,104 @@ import (
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
 )
 
-// caseFloor is the number of cases the ported suite grades, and every one of them is
-// named in the disposition table the pull request carries. The shell suite printed a
-// count that only covered its web rows, so a dropped case of any other kind left no
-// trace; here the counter is the whole set and a total below the floor is red. The shell
-// suite's 77 cases are ported one to one, the entry-point source assertions it ran as bare
-// greps outside any case are the 78th, and the harness's own failure-path control is the
-// 79th.
-const caseFloor = 79
+// caseFloor is the number of cases one rotation of this package grades, and every one of
+// them is named in the disposition table the pull request carries. The shell suite printed a
+// count that only covered its web rows, so a dropped case of any other kind left no trace.
+//
+// It is stated twice on purpose: as a floor here and as the roster below. A number alone
+// lets a renamed case pass, and a set alone would be a set that defines its own pass if it
+// quietly shrank, so a rotation must complete exactly the roster *and* reach this number.
+// The shell suite's 77 cases are ported one to one, the entry-point source assertions it ran
+// as bare greps outside any case are the 78th, the harness's own failure-path control is the
+// 79th, and the package's no-skip scan is the 80th.
+const caseFloor = 80
+
+// roster is every case this package runs, alphabetical. A rotation -- one iteration of the
+// whole package -- must complete exactly this set, which is what makes a case that stops
+// running red even when -count=2 leaves a cumulative count that looks full. The pull
+// request's disposition table names the same 80 cases.
+var roster = []string{
+	"TestAdapterRefusesUnusableSeam/adapter-occurrence---fixture-child-env=",
+	"TestAdapterRefusesUnusableSeam/adapter-occurrence--fixture-child-env",
+	"TestAdapterRefusesUnusableSeam/adapter-occurrence--fixture-child-env=",
+	"TestAdapterRefusesUnusableSeam/adapter-occurrence-fixture-child-env=",
+	"TestAdapterRefusesUnusableSeam/adapter-value",
+	"TestAdapterRefusesUnusableSeam/adapter-valueNOT_AN_ASSIGNMENT",
+	"TestAdapterRefusesUnusableSeam/adapter-value_value",
+	"TestEntryPointPrecedence/entry-point-precedence",
+	"TestEntryPointRefusesHelp/entry-point-double-dash-help",
+	"TestEntryPointRefusesHelp/entry-point-help-with-seam",
+	"TestEntryPointRefusesHelp/entry-point-word--help",
+	"TestEntryPointRefusesHelp/entry-point-word--version",
+	"TestEntryPointRefusesHelp/entry-point-word-h",
+	"TestEntryPointSourceShape",
+	"TestGateContractDirectory/contract-decoy",
+	"TestGateContractDirectory/contract-source-only",
+	"TestGateContractDirectory/contract-unset",
+	"TestGateHappyPath/happy",
+	"TestGateHappyPath/idempotent",
+	"TestGateIdentityAudit/dsh-shadow",
+	"TestGateIdentityAudit/raw-same-version-shadow",
+	"TestGateIdentityAudit/samefile-symlink",
+	"TestGatePackagingInvariants/escaping-sandbox",
+	"TestGatePackagingInvariants/private-pnpm",
+	"TestGatePackagingInvariants/wrong-bin-mapping",
+	"TestGateRefusesMissingCommands/missing-dsh",
+	"TestGateRefusesMissingCommands/missing-dsh-soft",
+	"TestGateRefusesMissingCommands/missing-pnpm",
+	"TestGateSoftMode/soft-0",
+	"TestGateSoftMode/soft-1",
+	"TestGateSoftMode/soft-unset",
+	"TestGateStaleRecord/stale-installed",
+	"TestGateSuppliedSlots/package-manager-mismatch",
+	"TestGateSuppliedSlots/supplied-mismatch",
+	"TestGateSuppliedSlots/supplied-pnpm-mismatch",
+	"TestGateVersionReports/empty-version",
+	"TestGateVersionReports/empty-version-soft",
+	"TestGateVersionReports/extra-line",
+	"TestGateVersionReports/nonzero-after-print",
+	"TestGateVersionReports/wrong-dsh",
+	"TestGateVersionReports/wrong-pnpm",
+	"TestMarkerWaitLeavesNoDriver",
+	"TestNoSkipCalls",
+	"TestProbeRows/probe-bare-200",
+	"TestProbeRows/probe-changed-origin",
+	"TestProbeRows/probe-delayed-valid",
+	"TestProbeRows/probe-descendant",
+	"TestProbeRows/probe-double-redirect",
+	"TestProbeRows/probe-early-exit",
+	"TestProbeRows/probe-escaping-descendant",
+	"TestProbeRows/probe-exec-temp",
+	"TestProbeRows/probe-hang",
+	"TestProbeRows/probe-hmr-error",
+	"TestProbeRows/probe-ignore-term",
+	"TestProbeRows/probe-interrupt",
+	"TestProbeRows/probe-interrupt-teardown",
+	"TestProbeRows/probe-sandbox-error",
+	"TestProbeRows/probe-temp-escape",
+	"TestProbeRows/probe-valid",
+	"TestProbeRows/probe-wrong-body",
+	"TestProbeRows/probe-wrong-status",
+	"TestRuntimeProbeRows/probe-genai-missing",
+	"TestRuntimeProbeRows/probe-genai-wrong-export",
+	"TestRuntimeProbeRows/probe-koffi-wrong-pid",
+	"TestRuntimeProbeRows/probe-missing-koffi",
+	"TestRuntimeProbeRows/probe-missing-node-pty",
+	"TestRuntimeProbeRows/probe-missing-pi-ai",
+	"TestRuntimeProbeRows/probe-missing-sandbox",
+	"TestRuntimeProbeRows/probe-protobuf-bad-roundtrip",
+	"TestRuntimeProbeRows/probe-pty-exit-nonzero",
+	"TestRuntimeProbeRows/probe-pty-no-marker",
+	"TestRuntimeProbeRows/probe-subprocess-empty-output",
+	"TestRuntimeProbeRows/probe-subprocess-nonzero",
+	"TestRuntimeProbeRows/probe-subprocess-wrong-cordis",
+	"TestWebEnvironmentIsAFlag/web-absent-fixture-environment",
+	"TestWebStartupFailures/web-bare-200",
+	"TestWebStartupFailures/web-early-exit",
+	"TestWebStartupFailures/web-hmr-error",
+	"TestWebStartupFailures/web-sandbox-error",
+	"TestWebStartupFailures/web-wrong-body",
+}
 
 // suite is the shared temporary root, the prerequisites PATH, and the case census. It
 // is built in TestMain because it outlives every case.
@@ -67,45 +158,109 @@ var suite = struct {
 	partial bool
 }{}
 
-// census counts the cases that ran. A case that stops running is not a smaller number to
-// live with: the count is compared against the floor, so a deleted case fails the package
-// instead of shrinking the report. It counts executed cases only: a skip added to the
-// count would be a skip that pays for a missing case.
+// census counts the cases that ran, one rotation at a time.
+//
+// A rotation is one iteration of the whole package. `-count=2` runs every case twice in one
+// process, and a single cumulative count would let the second iteration pay for a case the
+// first one lost, so a name registered twice closes the rotation that just ended and grades
+// it before the next one starts.
 type census struct {
-	mutex    sync.Mutex
-	executed int
+	mutex      sync.Mutex
+	registered map[string]bool
+	completed  []string
+	graded     int
+	rotations  int
+	failures   []error
 }
 
-func (c *census) done() {
+// register opens a case. A name seen twice in one process means the previous rotation
+// finished: it is graded here, so each iteration answers for itself.
+func (c *census) register(name string) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
-	c.executed++
+	if c.registered == nil {
+		c.registered = map[string]bool{}
+	}
+	if c.registered[name] {
+		c.gradeLocked()
+	}
+	c.registered[name] = true
 }
 
-// graded counts a case when it completes, not when its fixture is created: a counter that
-// increments at registration counts registrations, so `t.Skip` after the first line would
-// still report a full floor. The same cleanup makes any skip red, because this suite has
-// no case that may skip -- a case that should run cannot skip, and a skip must not be able
-// to pay for a case that stopped running.
-func graded(t *testing.T) {
-	t.Helper()
-	t.Cleanup(func() {
-		if t.Skipped() {
-			t.Errorf("a case in this suite cannot skip: a skip is a case that stopped running")
-			return
+// complete records a case whose body returned normally. Completion is the only thing that
+// counts: test state cannot answer it, because a parent does not inherit a skipped
+// subtest's skip, and a registration is not a case.
+func (c *census) complete(name string) {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	c.completed = append(c.completed, name)
+}
+
+// gradeLocked grades the rotation that just ended and starts the next one.
+func (c *census) gradeLocked() {
+	c.rotations++
+	c.graded = len(c.completed)
+	if c.graded < caseFloor {
+		c.failures = append(c.failures, fmt.Errorf("executed %d %s (floor %d): a case stopped running",
+			c.graded, caseWord(c.graded), caseFloor))
+	}
+	if missing, unexpected := rosterDiff(c.completed); len(missing) > 0 || len(unexpected) > 0 {
+		c.failures = append(c.failures, fmt.Errorf("the cases that ran were not the roster: missing %v, unexpected %v",
+			missing, unexpected))
+	}
+	c.registered = map[string]bool{}
+	c.completed = nil
+}
+
+// finish grades the last rotation and returns what this process executed, how many
+// rotations it saw, and every failure.
+func (c *census) finish() (int, int, []error) {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	if len(c.registered) > 0 {
+		c.gradeLocked()
+	}
+	return c.graded, c.rotations, c.failures
+}
+
+// rosterDiff is the completed set against the roster, both sorted.
+func rosterDiff(completed []string) (missing, unexpected []string) {
+	ran := map[string]bool{}
+	for _, name := range completed {
+		ran[name] = true
+	}
+	want := map[string]bool{}
+	for _, name := range roster {
+		want[name] = true
+		if !ran[name] {
+			missing = append(missing, name)
 		}
-		if t.Failed() {
-			return
+	}
+	for name := range ran {
+		if !want[name] {
+			unexpected = append(unexpected, name)
 		}
-		suite.census.done()
+	}
+	sort.Strings(missing)
+	sort.Strings(unexpected)
+	return missing, unexpected
+}
+
+// run is t.Run with this suite's census: the body is one case, and it counts when the body
+// returns normally.
+func run(t *testing.T, name string, body func(*testing.T)) {
+	t.Run(name, func(t *testing.T) {
+		suite.census.register(t.Name())
+		body(t)
+		suite.census.complete(t.Name())
 	})
 }
 
-// count is the number of cases this run executed.
-func (c *census) count() int {
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
-	return c.executed
+// runCase is run for a case that is a whole test.
+func runCase(t *testing.T, body func(*testing.T)) {
+	suite.census.register(t.Name())
+	body(t)
+	suite.census.complete(t.Name())
 }
 
 // caseFixture is one case's own scratch checkout: the prefix it stages, the pnpm
@@ -140,7 +295,6 @@ type gateRun struct {
 // with a marker, and the exec temp parent the probe rows hand their driver.
 func newCase(t *testing.T, name string) *caseFixture {
 	t.Helper()
-	graded(t)
 	repository := harness.Repository(t)
 	root := filepath.Join(suite.root, name)
 	// A repeated run in one process (-count=2) reuses the name, so the case starts from an
@@ -683,7 +837,7 @@ func requireNonZero(t *testing.T, result harness.Result, why string) {
 // contractContext builds the composed helper once and returns its directory.
 func contractContext(t *testing.T) string {
 	t.Helper()
-	path, err := buildHelper(harness.Repository(t))
+	path, err := buildHelper(t)
 	if err != nil {
 		t.Fatalf("%v", err)
 	}
@@ -694,7 +848,8 @@ func contractContext(t *testing.T) string {
 // the directory the build printed. The shell suite built it the same way: with
 // `--native`, so the helper under test is this host's, and once, because every case
 // executes the same binary.
-func buildHelper(root string) (string, error) {
+func buildHelper(reporter harness.Reporter) (string, error) {
+	root := harness.Repository(reporter)
 	built.Lock()
 	defer built.Unlock()
 	if built.path != "" {
@@ -704,7 +859,7 @@ func buildHelper(root string) (string, error) {
 	// swapped by every publisher -- this suite's neighbours included -- and a reader that
 	// resolves it in the rename window sees it absent.
 	command := exec.Command("bash", filepath.Join(root, "script", "build", "recipe-contract.sh"), "--native",
-		"--copy-to", filepath.Join(root, "target", "pin-suite", "dshverify-contract"))
+		"--copy-to", harness.PrivateContext(reporter, "dshverify"))
 	command.Dir = root
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
