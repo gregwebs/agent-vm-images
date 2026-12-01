@@ -20,7 +20,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -671,6 +670,13 @@ func TestPrepareSignals(t *testing.T) {
 		process.Signal(syscall.SIGTERM)
 		result := process.Wait(t)
 		requireStatus(t, result, 143, "a signal during the resolution must exit 143")
+		// The stable evidence that the signal reached a *running resolution*: the second call's
+		// record names the staged project as its working directory, which a call that never got
+		// that far could not. The manager writes that record before the work, so a killed call
+		// still carries it; what it cannot carry is anything it would have learned afterwards.
+		if cwd := c.callValue(t, 1, "cwd"); !strings.HasSuffix(cwd, "/prefix") {
+			t.Fatalf("the interrupted resolution must be the call working in the staged project, and it recorded %q", cwd)
+		}
 		c.requirePrefixUnchanged(t, before)
 		c.requireNoScratch(t)
 		c.requireManagerGone(t)
@@ -946,6 +952,13 @@ func TestInstallSignals(t *testing.T) {
 		process.Signal(syscall.SIGTERM)
 		result := process.Wait(t)
 		requireStatus(t, result, 143, "a signal during the install must exit 143")
+		// The stable evidence that the signal reached a *running install*: the call's record
+		// names the payload as its working directory, which a call that never got that far
+		// could not. The record a manager writes before its work survives a kill; anything it
+		// learns later may not, which is why this row does not assert the planted facts.
+		if cwd := c.callValue(t, c.installCall(t), "cwd"); cwd != c.prefix {
+			t.Fatalf("the interrupted install must be the call working in the payload, and it recorded %q", cwd)
+		}
 		requireAbsent(t, filepath.Join(c.prefix, "node_modules"), "a signal left a partial node_modules")
 		c.requirePrefixUnchanged(t, before)
 		// The interrupted manager must not rebuild the payload once the hook is gone: the
@@ -983,17 +996,7 @@ func TestStoreRecording(t *testing.T) {
 		elsewhere := filepath.Join(suite.outside, "dsh-other", "store")
 		run := func(name string, argv []string, home string) (string, storeFacts) {
 			record := filepath.Join(t.TempDir(), "env.log")
-			c.runFixture(t, harness.Spec{
-				Argv:  append([]string{filepath.Join(root, "pnpm-fake")}, argv...),
-				Dir:   t.TempDir(),
-				Clean: true,
-				Env: map[string]string{
-					"PATH":                  suite.tools + ":/usr/bin:/bin",
-					"STUB_ENV_LOG":          record,
-					"AGENT_VM_FIXTURE_ROOT": root,
-					"HOME":                  home,
-				},
-			})
+			c.runFixture(t, argv, home, record)
 			read := func(key string) string {
 				for _, line := range strings.Split(string(harness.ReadFile(t, record)), "\n") {
 					if value, found := strings.CutPrefix(line, key+"="); found {
@@ -1222,152 +1225,62 @@ func fileMode(t *testing.T, path string) os.FileMode {
 	return info.Mode()
 }
 
-// entryPointRunners are the only functions that may call into the harness: the two that start a
-// shipped entry point (and check the manager calls the run made), the one that drives the fake
-// manager for the store controls, and the two that run a fixture tool.
-var entryPointRunners = map[string]bool{
-	"runEntry":   true,
-	"startEntry": true,
-	"runFixture": true,
-	"digest":     true,
-	"jqValue":    true,
-	"jqFilter":   true,
-}
-
-// TestEntryPointIsChecked is the control over the choke point: a shipped entry point is only ever
-// run through runEntry or startEntry, and both check every manager call the run made.
+// TestFactBinding is the control over manager-record binding: a fact block belongs to the call
+// whose window it is in, a fact outside any block is refused, a second fact block for one call is
+// refused, and the shortfall diagnostic is a whole sentence rather than a fragment.
 //
-// It is a syntax scan because trusting each row to call the checker is the seam that came back
-// three times: `prepareWithPrefix`, `startPrepare` and `startInstall` returned results nobody had
-// checked, so a leaked private state stayed green (review, rounds 7 and 8). A row cannot reach the
-// harness itself, so it cannot skip the check.
-func TestEntryPointIsChecked(t *testing.T) {
-	runCase(t, func(t *testing.T) {
-		_, thisFile, _, ok := runtime.Caller(0)
-		if !ok {
-			t.Fatal("cannot locate this package's own source")
-		}
-		directory := filepath.Dir(thisFile)
-		entries, err := os.ReadDir(directory)
-		if err != nil {
-			t.Fatalf("cannot read this package: %v", err)
-		}
-		for _, entry := range entries {
-			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
-				continue
-			}
-			path := filepath.Join(directory, entry.Name())
-			calls, err := harnessCalls(path, harness.ReadFile(t, path))
-			if err != nil {
-				t.Fatalf("cannot parse %s: %v", path, err)
-			}
-			for _, call := range calls {
-				if entryPointRunners[call.function] {
-					continue
-				}
-				t.Errorf("%s: %s runs the harness from %s, and only %v may: a row that starts an entry point itself can forget the check",
-					call.position, call.what, call.function, allowedRunners())
-			}
-		}
-	})
-}
-
-// harnessCall is one call into the harness, with the function it lives in.
-type harnessCall struct {
-	function string
-	what     string
-	position string
-}
-
-// harnessCalls lists every harness.Run and harness.Start in one source file.
-func harnessCalls(path string, source []byte) ([]harnessCall, error) {
-	files := token.NewFileSet()
-	parsed, err := parser.ParseFile(files, path, source, parser.SkipObjectResolution)
-	if err != nil {
-		return nil, err
-	}
-	var calls []harnessCall
-	for _, declaration := range parsed.Decls {
-		function, isFunction := declaration.(*ast.FuncDecl)
-		if !isFunction || function.Body == nil {
-			continue
-		}
-		ast.Inspect(function.Body, func(node ast.Node) bool {
-			selector, isSelector := node.(*ast.SelectorExpr)
-			if !isSelector {
-				return true
-			}
-			receiver, isName := selector.X.(*ast.Ident)
-			if !isName || receiver.Name != "harness" || (selector.Sel.Name != "Run" && selector.Sel.Name != "Start") {
-				return true
-			}
-			calls = append(calls, harnessCall{
-				function: function.Name.Name,
-				what:     "harness." + selector.Sel.Name,
-				position: files.Position(selector.Sel.Pos()).String(),
-			})
-			return true
-		})
-	}
-	return calls, nil
-}
-
-// allowedRunners names the allowlist in a diagnostic.
-func allowedRunners() []string {
-	names := make([]string, 0, len(entryPointRunners))
-	for name := range entryPointRunners {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
-}
-
-// TestFactBinding is the control over payload-fact ownership: a fact belongs to the call that
-// produced it, and a fact block that names another call is refused.
-//
-// Binding a fact to "whatever block closed last" is what let an install's payload facts land on the
-// identity call while the install call had none (review, round 8). The three records below are that
-// shape, its inverse, and a fact that names a call nobody ran.
+// The shapes here are what an earlier version accepted: facts placed after a call's window closed
+// (and therefore attributable to whatever came before), a second fact block for the same call (the
+// last value winning), and a shortfall message with a negative count.
 func TestFactBinding(t *testing.T) {
 	runCase(t, func(t *testing.T) {
 		c := newCase(t, "fact-binding")
-		block := func(index int, extra string) string {
-			return fmt.Sprintf("call=%d\nscratches=%s\nscratch-reals=%s\ncall-end=%d\n%s",
-				index, c.prefix, c.prefix, index, extra)
+		block := func(index int) string {
+			return fmt.Sprintf("call=%d\nscratches=%s\nscratch-reals=%s\ncall-end=%d\n",
+				index, c.prefix, c.prefix, index)
 		}
-		fact := func(call int, key, value string) string {
-			return fmt.Sprintf("fact-call=%d\n%s=%s\nfact-end=%d\n", call, key, value, call)
+		facts := func(call int, entries ...string) string {
+			return fmt.Sprintf("fact-call=%d\n%s\nfact-end=%d\n", call, strings.Join(entries, "\n"), call)
 		}
-		// The call that produced the fact owns it.
-		harness.WriteFile(t, c.envLog, []byte(block(1, "")+block(2, fact(2, "payload-manifest", "own"))))
+		// The install call owns its facts: they are in its window.
+		harness.WriteFile(t, c.envLog, []byte(block(1)+block(2)+facts(2, "payload-manifest=own")))
 		blocks, err := parseCallBlocks(c.envLog)
 		if err != nil {
 			t.Fatalf("the honest record must parse: %v", err)
 		}
-		if len(blocks) != 2 || blocks[1].facts["payload-manifest"] != "own" || blocks[0].facts["payload-manifest"] != "" {
-			t.Fatalf("a fact must belong to its own call: %+v", blocks)
+		if len(blocks) != 2 || blocks[1].facts["payload-manifest"] != "own" || blocks[0].facts != nil {
+			t.Fatalf("a fact must belong to the call whose window carries it: %+v", blocks)
 		}
-		// The same fact on the identity call: the install call has none, and the reader must not
-		// borrow it.
-		harness.WriteFile(t, c.envLog, []byte(block(1, fact(1, "payload-manifest", "borrowed"))+block(2, "")))
-		blocks, err = parseCallBlocks(c.envLog)
-		if err != nil {
-			t.Fatalf("the record must parse: %v", err)
+		// The same fact recorded for call 2 after call 3 started: its window has closed.
+		harness.WriteFile(t, c.envLog, []byte(block(1)+block(2)+block(3)+facts(2, "payload-manifest=late")))
+		if _, err := parseCallBlocks(c.envLog); err == nil || !strings.Contains(err.Error(), "whose window is not open") {
+			t.Fatalf("a fact recorded outside its call's window must be refused by that rule, and it said: %v", err)
 		}
-		if blocks[1].facts["payload-manifest"] != "" {
-			t.Fatalf("a fact on call 1 must not be readable as call 2's: %+v", blocks[1])
+		// Two fact blocks for one call.
+		harness.WriteFile(t, c.envLog, []byte(block(1)+facts(1, "payload-manifest=first")+facts(1, "payload-manifest=second")))
+		if _, err := parseCallBlocks(c.envLog); err == nil || !strings.Contains(err.Error(), "recorded two fact blocks") {
+			t.Fatalf("a second fact block for one call must be refused by that rule, and it said: %v", err)
 		}
-		// A fact that names a call nobody ran is a record defect, not a fact.
-		harness.WriteFile(t, c.envLog, []byte(block(1, fact(9, "payload-manifest", "x"))))
-		if _, err := parseCallBlocks(c.envLog); err == nil {
-			t.Fatalf("a fact block naming a call that was never recorded must be refused")
+		// The same fact twice in one block.
+		harness.WriteFile(t, c.envLog, []byte(block(1)+facts(1, "payload-manifest=first", "payload-manifest=second")))
+		if _, err := parseCallBlocks(c.envLog); err == nil || !strings.Contains(err.Error(), "recorded the fact payload-manifest twice") {
+			t.Fatalf("a fact recorded twice must be refused by that rule, and it said: %v", err)
 		}
-		// The shortfall diagnostic counts in words, never as a negative number.
-		if short := blockShortfall(2, 1); !strings.Contains(short, "1 call(s) were never checked") {
-			t.Fatalf("a missing block must be reported as a shortfall, and it read %q", short)
-		}
-		if surplus := blockShortfall(1, 2); !strings.Contains(surplus, "surplus") || strings.Contains(surplus, "-") {
-			t.Fatalf("a surplus block must be reported as a surplus and never as a negative count: %q", surplus)
+		// The shortfall and surplus forms, as whole sentences: a fragment check would accept a
+		// message with a negative count appended.
+		for _, row := range []struct {
+			invocations, recorded int
+			want                  string
+		}{
+			{2, 1, "the manager ran 2 time(s) and recorded 1 environment block(s): 1 call(s) were never checked"},
+			{1, 2, "the manager ran 1 time(s) and recorded 2 environment block(s): 1 surplus block(s), and the manager records one block per invocation"},
+			{1, 1, "the manager ran 1 time(s) and recorded 1 environment block(s): the counts agree"},
+		} {
+			got := fmt.Sprintf("the manager ran %d time(s) and recorded %d environment block(s): %s",
+				row.invocations, row.recorded, blockShortfall(row.invocations, row.recorded))
+			if got != row.want {
+				t.Fatalf("the shortfall sentence is %q, want %q", got, row.want)
+			}
 		}
 	})
 }

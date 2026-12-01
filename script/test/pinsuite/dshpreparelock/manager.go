@@ -89,8 +89,8 @@ done
 call=$(wc -l <"${STUB_LOG:-/dev/null}" 2>/dev/null | tr -d ' ')
 call=${call:-0}
 # The block is written before any work, so a call that is killed mid-flight still has a
-# complete, terminated record; the payload facts the install branch learns later are attached
-# to this call when they arrive (see postCallFacts in the suite).
+# complete, terminated record. What the install branch learns later is written in a fact block
+# that names this call, and the suite accepts it only inside this call's window.
 {
     printf 'call=%s\n' "$call"
     printf 'cwd=%s\n' "$PWD"
@@ -227,6 +227,9 @@ case $verb in
             exit 7
         fi
         if [ -n "${STUB_SLEEP:-}" ]; then
+            # The pid file is written once the payload is complete and the install is about to
+            # block, so a case can interrupt the install rather than its startup.
+            [ -z "${STUB_PID_FILE:-}" ] || printf '%s' "$$" >"$STUB_PID_FILE"
             sleep "$STUB_SLEEP"
             echo 'stub pnpm: install failed after tree creation' >&2
             exit 7
