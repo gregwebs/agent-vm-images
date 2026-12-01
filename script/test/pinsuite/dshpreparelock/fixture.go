@@ -37,6 +37,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -85,9 +86,9 @@ const (
 // quietly shrank, so a rotation must complete exactly the roster *and* reach this number.
 // The shell suite's 54 cases are ported one to one except one duplicate it carried
 // (refresh-noop, whose argv and assertions are equal); #226's option-looking prefix is the
-// 54th, and three harness controls are the last three: the package's no-skip scan, the
-// store-recording control and the recovery-validation control.
-const caseFloor = 57
+// 54th, and four harness controls are the last four: the package's no-skip scan, the control
+// over that scan, the store-recording control and the recovery-validation control.
+const caseFloor = 58
 
 // roster is every case this package runs, alphabetical. A rotation -- one iteration of
 // the whole package -- must complete exactly this set, which is what makes a case that
@@ -149,6 +150,7 @@ var roster = []string{
 	"TestPrepareUsage/bad-version",
 	"TestPrepareUsage/usage",
 	"TestRecoveryValidation",
+	"TestSkipScan",
 	"TestStoreRecording",
 }
 
@@ -378,6 +380,12 @@ func newCase(t *testing.T, name string) *caseFixture {
 	for _, log := range []string{c.managerLog, c.envLog, c.stageLog} {
 		harness.WriteFile(t, log, nil)
 	}
+	if left := c.scratchDirs(t); len(left) != 0 {
+		t.Fatalf("the fixture root held scratch before this case started: %v", left)
+	}
+	// The post-run half of the same enumeration is requireNoScratch, or removeScratch for a
+	// case that keeps its status-3 material: between the two, the only children the root gains
+	// are this invocation's own, which is the identity the store assertion reads.
 	t.Cleanup(func() {
 		removeTree(t, dir)
 		removeTree(t, prefix)
@@ -511,7 +519,7 @@ func (c *caseFixture) recoveryProblem(t *testing.T, modes map[string]os.FileMode
 		if filepath.Dir(entry.Backup) != recovery {
 			return fmt.Errorf("recovery entry for %s keeps its preimage outside %s: %s", name, recovery, entry.Backup)
 		}
-		if harness.SHA256Hex(harness.ReadFile(t, entry.Backup)) != *entry.SHA256 {
+		if harness.SHA256Hex(readRecoveryFile(t, entry.Backup)) != *entry.SHA256 {
 			return fmt.Errorf("recovery entry for %s's preimage %s does not match the digest it recorded", name, entry.Backup)
 		}
 		// The staged half is matched against the input, not against the entry: a pair of
@@ -524,11 +532,17 @@ func (c *caseFixture) recoveryProblem(t *testing.T, modes map[string]os.FileMode
 		if filepath.Dir(entry.Staged) != recovery {
 			return fmt.Errorf("recovery entry for %s keeps its staged bytes outside %s: %s", name, recovery, entry.Staged)
 		}
-		stagedInfo, err := os.Lstat(entry.Staged)
-		if err != nil || !stagedInfo.Mode().IsRegular() || stagedInfo.Size() == 0 {
-			return fmt.Errorf("recovery entry for %s's staged bytes are not a readable regular file: %s", name, entry.Staged)
+		// A recovery may not depend on bytes outside the retained project, so every component
+		// below the root must be a real directory and the two leaves must be regular files that
+		// are read without following a link. Comparing digests alone accepted a staged source
+		// that was a symlink to an outside file holding the same bytes (review, round 4).
+		if err := regularWithin(entry.Source, c.run.fixtureRoot); err != nil {
+			return fmt.Errorf("recovery entry for %s: %v", name, err)
 		}
-		if harness.SHA256Hex(harness.ReadFile(t, entry.Staged)) != harness.SHA256Hex(harness.ReadFile(t, proposed)) {
+		if info, err := os.Lstat(entry.Staged); err != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("recovery entry for %s's staged bytes are not a regular file: %s", name, entry.Staged)
+		}
+		if harness.SHA256Hex(readRecoveryFile(t, entry.Staged)) != harness.SHA256Hex(readRecoveryFile(t, proposed)) {
 			return fmt.Errorf("recovery entry for %s's staged copy %s is not the bytes %s was going to publish",
 				name, entry.Staged, proposed)
 		}
@@ -569,6 +583,61 @@ func (c *caseFixture) readRecovery(t *testing.T) (string, string, []recoveryInve
 		return "", "", nil, err
 	}
 	return recovery[0], staged, inventory, nil
+}
+
+// regularWithin asserts every component of path below root is a real directory and the leaf is a
+// regular file: no symlink anywhere on the way, so the bytes belong to the tree they claim.
+func regularWithin(path, root string) error {
+	relative, err := filepath.Rel(root, path)
+	if err != nil {
+		return err
+	}
+	if relative == "." || strings.HasPrefix(relative, "..") {
+		return fmt.Errorf("%s is not inside %s", path, root)
+	}
+	components := append([]string{root}, strings.Split(relative, "/")...)
+	current := components[0]
+	for index, component := range components[1:] {
+		current = filepath.Join(current, component)
+		info, err := os.Lstat(current)
+		if err != nil {
+			return fmt.Errorf("cannot stat %s: %v", current, err)
+		}
+		leaf := index == len(components)-2
+		if !leaf {
+			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("%s is not a real directory", current)
+			}
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular file: it is %s", current, info.Mode())
+		}
+	}
+	return nil
+}
+
+// readRecoveryFile reads a retained file without following a link, so a symlink planted in a
+// recovery cannot supply the bytes a digest comparison then blesses.
+func readRecoveryFile(t *testing.T, path string) []byte {
+	t.Helper()
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		t.Fatalf("cannot open %s without following a link: %v", path, err)
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		t.Fatalf("cannot stat %s: %v", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("%s is not a regular file: %s", path, info.Mode())
+	}
+	body, err := io.ReadAll(file)
+	if err != nil {
+		t.Fatalf("cannot read %s: %v", path, err)
+	}
+	return body
 }
 
 // readInventory is the inventory as a file: a regular, non-empty file holding one entry per
@@ -728,48 +797,76 @@ func (c *caseFixture) requireFrozenInstallFlags(t *testing.T) {
 }
 
 // requirePrivateStore asserts the store the *manager* says it would use is this
-// invocation's own. The manager parses its own argv (see `fakeManager`), so this suite never
-// re-derives the option grammar from a joined command line: a later `--store-dir`, an option
-// after `--`, a traversal out of the scratch or another invocation's directory all change the
-// recorded value, and every recorded call is checked rather than the first one.
+// invocation's own, and "this invocation's scratch" is decided without asking the code under
+// test: the manager records the children the invocation created under the fixture root the
+// suite owns, so the one child *is* the scratch and HOME and the store are then required to be
+// inside it by path identity.
+//
+// Round 3 compared the store with a sibling of the recorded HOME, and both of those are
+// outputs of the same driver call: setting both to one other directory satisfied it (review,
+// round 4). The identity is now filesystem observation, which no driver value can move.
 func (c *caseFixture) requirePrivateStore(t *testing.T, call int) {
 	t.Helper()
-	recorded := c.recordedEnvValues(t, "effective-store")
-	if call >= len(recorded) {
+	scratches := c.recordedScratches(t)
+	if call >= len(scratches) {
 		t.Fatalf("the manager recorded %d calls, and the store-bearing one is %d: %s",
-			len(recorded), call+1, string(harness.ReadFile(t, c.envLog)))
+			len(scratches), call+1, string(harness.ReadFile(t, c.envLog)))
 	}
+	stores := c.recordedEnvValues(t, "effective-store")
 	homes := c.recordedEnvValues(t, "HOME")
-	if call >= len(homes) || homes[call] == "" {
-		t.Fatalf("the manager recorded no HOME for call %d, so its store cannot be placed: %s",
-			call+1, string(harness.ReadFile(t, c.envLog)))
+	if call >= len(stores) || call >= len(homes) {
+		t.Fatalf("call %d recorded no store or HOME: %s", call+1, string(harness.ReadFile(t, c.envLog)))
 	}
-	if err := storeProblem(recorded[call], homes[call], c.run.fixtureRoot); err != nil {
+	if err := storeProblem(scratches[call], homes[call], stores[call], c.run.fixtureRoot); err != nil {
 		t.Fatalf("manager call %d: %v", call+1, err)
 	}
+}
+
+// recordedScratches is the scratch directories the manager observed for each call, in call
+// order.
+func (c *caseFixture) recordedScratches(t *testing.T) [][]string {
+	t.Helper()
+	recorded := c.recordedEnvValues(t, "scratches")
+	scratches := make([][]string, 0, len(recorded))
+	for _, line := range recorded {
+		scratches = append(scratches, strings.Fields(line))
+	}
+	return scratches
 }
 
 // storeCall is the envelope call: the identity check runs first and takes no store, and the
 // resolution or install after it is the call whose private store is the claim.
 const storeCall = 1
 
+// missingStoreValue is what the manager records when the last `--store-dir` it was handed had
+// no value: a manager refuses that option rather than keeping the one before it.
+const missingStoreValue = "<missing --store-dir value>"
+
 // storeProblem is the whole of what "this invocation's own store" means, as a value: the
-// manager's recorded store, cleaned, must be the `store` directory beside the private HOME
-// it was given, and that directory must sit in an invocation scratch under the authorized
-// root. Cleaning is here and not in the fake because the fake is a shell program; the
-// option grammar is not, because the fake owns it.
-func storeProblem(recorded, home, root string) error {
-	if recorded == "" {
-		return fmt.Errorf("the manager saw no --store-dir, so it would use a caller or image cache")
+// scratch the invocation created, the HOME and store the manager was given, and the root the
+// scratch lives under.
+func storeProblem(scratches []string, home, store, root string) error {
+	switch {
+	case len(scratches) == 0:
+		return fmt.Errorf("the invocation created no scratch under %s when the manager ran", root)
+	case len(scratches) > 1:
+		return fmt.Errorf("the fixture root held %d invocation scratches when the manager ran, so this call's own scratch is ambiguous: %v",
+			len(scratches), scratches)
 	}
-	work := filepath.Dir(filepath.Clean(home))
-	if !strings.HasPrefix(work+"/", root+"/dsh-") {
-		return fmt.Errorf("the manager's private state %s is not an invocation scratch under %s/dsh-", work, root)
+	invocation := scratches[0]
+	if !strings.HasPrefix(invocation+"/", root+"/dsh-") {
+		return fmt.Errorf("the invocation's scratch %s is not a scratch under %s", invocation, root)
 	}
-	store := filepath.Clean(recorded)
-	if store != filepath.Join(work, "store") {
+	if filepath.Clean(home) != filepath.Join(invocation, "home") {
+		return fmt.Errorf("the manager's HOME is %q, and this invocation's private HOME is %q",
+			home, filepath.Join(invocation, "home"))
+	}
+	if store == missingStoreValue {
+		return fmt.Errorf("the manager was handed a --store-dir with no value, which a manager refuses")
+	}
+	if filepath.Clean(store) != filepath.Join(invocation, "store") {
 		return fmt.Errorf("the manager would use the store %q, and this invocation's own store is %q",
-			recorded, filepath.Join(work, "store"))
+			store, filepath.Join(invocation, "store"))
 	}
 	return nil
 }
@@ -799,6 +896,17 @@ func (c *caseFixture) recordedEnv(t *testing.T, key string) string {
 		return ""
 	}
 	return values[0]
+}
+
+// lastRecordedEnv is the last value of one key: a fact the manager records at most once per
+// invocation (what it installed), read from the call that produced it.
+func (c *caseFixture) lastRecordedEnv(t *testing.T, key string) string {
+	t.Helper()
+	values := c.recordedEnvValues(t, key)
+	if len(values) == 0 {
+		t.Fatalf("the manager recorded no %s: %s", key, string(harness.ReadFile(t, c.envLog)))
+	}
+	return values[len(values)-1]
 }
 
 // recordedEnvValues is every recorded value of one key, one per manager call: the fake

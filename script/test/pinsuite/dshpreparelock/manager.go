@@ -39,9 +39,26 @@ for arg in "$@"; do
         --store-dir=*) store=${arg#--store-dir=} ;;
     esac
 done
+missing_store_value=0
+if [ "$store_pending" = 1 ]; then
+    store='<missing --store-dir value>'
+    missing_store_value=1
+fi
+# An independent identity for this invocation's scratch: the children the invocation made
+# under the fixture root the suite owns. The store and HOME the driver names are outputs of
+# the code under test, so neither can be the answer to "which scratch is this".
+root=${AGENT_VM_FIXTURE_ROOT:-${AGENT_VM_SCRATCH_ROOT:-}}
+scratches=''
+if [ -n "$root" ]; then
+    for candidate in "$root"/dsh-*; do
+        [ -d "$candidate" ] || continue
+        scratches="$scratches ${candidate}"
+    done
+fi
 {
     printf 'cwd=%s\n' "$PWD"
     printf 'effective-store=%s\n' "$store"
+    printf 'scratches=%s\n' "${scratches# }"
     printf 'HOME=%s\n' "${HOME-}"
     printf 'XDG_CONFIG_HOME=%s\n' "${XDG_CONFIG_HOME-}"
     printf 'XDG_CACHE_HOME=%s\n' "${XDG_CACHE_HOME-}"
@@ -54,6 +71,11 @@ done
         printf '%s=%s\n' "$key" "${!key-}"
     done
 } >>"${STUB_ENV_LOG:-/dev/null}"
+# A manager refuses an option with no value rather than keeping the previous one.
+if [ "$missing_store_value" = 1 ]; then
+    echo 'stub pnpm: missing value for --store-dir' >&2
+    exit 2
+fi
 verb=other
 for arg in "$@"; do
     case $arg in
@@ -117,6 +139,15 @@ case $verb in
                 ;;
             *) echo "stub pnpm: unknown layout ${STUB_LAYOUT}" >&2; exit 5 ;;
         esac
+        # What this manager actually installed, so a layout row can state the payload the
+        # checker was handed instead of assuming it.
+        printf 'payload-manifest=%s\n' "$(cat "$dir/package.json")" >>"${STUB_ENV_LOG:-/dev/null}"
+        printf 'payload-bin-entries=%s\n' "$(ls -1 "$dir/lib" 2>/dev/null | tr '\n' ' ')" >>"${STUB_ENV_LOG:-/dev/null}"
+        if [ -L "$dir/lib/bin.js" ]; then
+            printf 'payload-bin-symlink=%s\n' "$(readlink "$dir/lib/bin.js")" >>"${STUB_ENV_LOG:-/dev/null}"
+        else
+            printf 'payload-bin-symlink=\n' >>"${STUB_ENV_LOG:-/dev/null}"
+        fi
         ln -s "$PWD/$dir" "node_modules/@deepseek-ai/dsh"
         printf 'hoistPattern:\n' >node_modules/.modules.yaml
         if [ "${STUB_LAYOUT:-ok}" = private ]; then

@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -749,18 +750,63 @@ func TestInstallSlots(t *testing.T) {
 	})
 }
 
-// TestInstallLayouts covers every installed-layout defect: the partial tree is removed and
-// the hook reports hard, whether the payload maps its bin wrong, is missing its target,
-// escapes the prefix through a symlink, or carries a second package manager.
+// layoutRows are the installed-layout defects the native checker owns. Each names what the
+// manager actually wrote (`manifest` must carry the mapping, `bins` the files, `symlink` the
+// escape) and the checker's own diagnostic, so a row cannot be satisfied by an unrelated failure
+// earlier in the hook.
+var layoutRows = []struct {
+	layout     string
+	manifest   string
+	bins       string
+	symlink    string
+	diagnostic string
+}{
+	{"badmap", `"dsh":"lib/other.js"`, "other.js ", "",
+		"installed bin layout is not the reviewed direct mapping"},
+	{"missing", `"dsh":"lib/bin.js"`, "", "",
+		"no such file or directory"},
+	{"escape", `"dsh":"lib/bin.js"`, "bin.js ", "/outside/sentinel",
+		"escapes the installed prefix"},
+	{"private", `"dsh":"lib/bin.js"`, "bin.js ", "",
+		"second package manager installed"},
+}
+
+// TestInstallLayouts covers every installed-layout defect: the partial tree is removed and the
+// hook reports hard, whether the payload maps its bin wrong, is missing its target, escapes the
+// prefix through a symlink, or carries a second package manager.
 func TestInstallLayouts(t *testing.T) {
-	for _, layout := range []string{"badmap", "missing", "escape", "private"} {
-		run(t, "install-"+layout, func(t *testing.T) {
-			c := newCase(t, "install-"+layout)
-			c.run.layout = layout
+	for _, row := range layoutRows {
+		run(t, "install-"+row.layout, func(t *testing.T) {
+			c := newCase(t, "install-"+row.layout)
+			c.run.layout = row.layout
 			before := c.prefixDigest(t)
 			result := c.install(t)
-			requireFailure(t, result, "the layout "+layout+" must fail the hook")
-			requireAbsent(t, filepath.Join(c.prefix, "node_modules"), "layout "+layout+" left a partial node_modules")
+			requireFailure(t, result, "the layout "+row.layout+" must fail the hook")
+			// The row's premise: the manager really installed the malformed payload this row
+			// is about, before the checker ran. Without it a failure from anywhere upstream
+			// would satisfy the row.
+			manifest := c.lastRecordedEnv(t, "payload-manifest")
+			if !strings.Contains(manifest, row.manifest) {
+				t.Fatalf("the manager recorded the installed manifest %q, and the %s defect is %s",
+					manifest, row.layout, row.manifest)
+			}
+			if bins := c.lastRecordedEnv(t, "payload-bin-entries"); bins != row.bins {
+				t.Fatalf("the manager recorded the installed bin entries %q, and the %s defect is %q",
+					bins, row.layout, row.bins)
+			}
+			// A bin target that is a link is absolute, so the row names the suffix it must
+			// carry; every other layout has a real file there.
+			symlink := c.lastRecordedEnv(t, "payload-bin-symlink")
+			if row.symlink == "" && symlink != "" {
+				t.Fatalf("the manager recorded a linked bin target %q, and the %s defect has none", symlink, row.layout)
+			}
+			if row.symlink != "" && !strings.HasSuffix(symlink, row.symlink) {
+				t.Fatalf("the manager recorded the bin target as %q, and the %s defect links to something ending %q",
+					symlink, row.layout, row.symlink)
+			}
+			// The verdict: this row's own layout diagnostic, from the committed checker.
+			requireContains(t, result, row.diagnostic)
+			requireAbsent(t, filepath.Join(c.prefix, "node_modules"), "layout "+row.layout+" left a partial node_modules")
 			c.requirePrefixUnchanged(t, before)
 			c.requireNoScratch(t)
 		})
@@ -872,58 +918,93 @@ func TestInstallSignals(t *testing.T) {
 
 // TestStoreRecording is the control for the store assertion every manager-driven row makes.
 //
-// It drives the fake manager with the argv shapes a manager's own parser distinguishes and
-// asserts what the manager *records* it would use, then asserts the checker's verdict on that
-// record. Nothing here re-reads a joined command line: the grammar has one reader (the fake),
-// and the checker's whole input is the recorded field. A duplicate later `--store-dir`, an
-// option after `--`, a traversal out of the scratch and another invocation's directory must
-// each be refused or recorded as themselves; the `=` form must be accepted, because a checker
-// that only understands two tokens would fail a legitimate manager call.
+// Each row stages a real scratch layout under the suite's fixture root, drives the fake manager
+// with one argv and one HOME, and asserts both what the manager recorded and the checker's
+// verdict on it. The scratch identity in every row is a directory the fixture created, never a
+// value the driver chose, which is why a row that moves HOME *and* the store to one other
+// directory is refused: the invocation's own scratch is still there beside it.
 func TestStoreRecording(t *testing.T) {
 	runCase(t, func(t *testing.T) {
-		work := filepath.Join(suite.fixtureRoot, "dsh-control")
-		home := filepath.Join(work, "home")
-		private := filepath.Join(work, "store")
+		root := suite.fixtureRoot
+		scratch := func(name string) string {
+			directory := filepath.Join(root, "dsh-control-"+name)
+			mkdir(t, filepath.Join(directory, "home"))
+			mkdir(t, filepath.Join(directory, "store"))
+			t.Cleanup(func() { removeTree(t, directory) })
+			return directory
+		}
+		first := scratch("first")
 		elsewhere := filepath.Join(suite.outside, "dsh-other", "store")
-		for _, row := range []struct {
-			name     string
-			argv     []string
-			recorded string
-			refused  bool
-			why      string
+		var second string
+		rows := []struct {
+			name    string
+			stage   func()
+			argv    []string
+			home    string
+			want    string
+			refused bool
+			why     string
 		}{
-			{"two-token", []string{"--store-dir", private}, private, false, "the two-token form is the one the product emits"},
-			{"equals", []string{"--store-dir=" + private}, private, false, "a one-token `--opt=value` is the same option"},
-			{"last-wins", []string{"--store-dir", elsewhere, "--store-dir", private}, private, false, "the last occurrence wins"},
-			{"duplicate-outside", []string{"--store-dir", private, "--store-dir", elsewhere}, elsewhere, true,
+			{"two-token", nil, []string{"--store-dir", filepath.Join(first, "store")},
+				filepath.Join(first, "home"), filepath.Join(first, "store"), false,
+				"the two-token form is the one the product emits"},
+			{"equals", nil, []string{"--store-dir=" + filepath.Join(first, "store")},
+				filepath.Join(first, "home"), filepath.Join(first, "store"), false,
+				"a one-token `--opt=value` is the same option"},
+			{"last-wins", nil, []string{"--store-dir", elsewhere, "--store-dir", filepath.Join(first, "store")},
+				filepath.Join(first, "home"), filepath.Join(first, "store"), false,
+				"the last occurrence wins"},
+			{"duplicate-outside", nil, []string{"--store-dir", filepath.Join(first, "store"), "--store-dir", elsewhere},
+				filepath.Join(first, "home"), elsewhere, true,
 				"a later conflicting store is the one the manager would use"},
-			{"after-separator", []string{"--", "--store-dir", private}, "", true, "`--` ends option parsing"},
-			{"traversal", []string{"--store-dir", private + "/../../outside/store"}, private + "/../../outside/store", true,
+			{"after-separator", nil, []string{"--", "--store-dir", filepath.Join(first, "store")},
+				filepath.Join(first, "home"), "", true, "`--` ends option parsing"},
+			{"traversal", nil, []string{"--store-dir", filepath.Join(first, "store") + "/../../outside/store"},
+				filepath.Join(first, "home"), filepath.Join(first, "store") + "/../../outside/store", true,
 				"a value that walks out of the scratch is not the store"},
-			{"other-invocation", []string{"--store-dir", elsewhere}, elsewhere, true,
-				"another invocation's directory is not this invocation's scratch"},
-		} {
+			{"missing-value", nil, []string{"--store-dir", filepath.Join(first, "store"), "--store-dir"},
+				filepath.Join(first, "home"), missingStoreValue, true,
+				"an option with no value is refused, and the earlier value is not kept"},
+			{"moved-both", func() { second = scratch("second") },
+				[]string{"--store-dir", filepath.Join(second, "store")},
+				filepath.Join(second, "home"), filepath.Join(second, "store"), true,
+				"HOME and the store moved together still leave this invocation's own scratch beside them"},
+			{"home-elsewhere", nil, []string{"--store-dir", filepath.Join(first, "store")},
+				filepath.Join(suite.outside, "home"), filepath.Join(first, "store"), true,
+				"a HOME outside the invocation's scratch is another invocation's private state"},
+		}
+		for _, row := range rows {
+			if row.stage != nil {
+				row.stage()
+			}
 			record := filepath.Join(t.TempDir(), "env.log")
-			result := harness.Run(t, harness.Spec{
-				Argv:  append([]string{filepath.Join(suite.fixtureRoot, "pnpm-fake")}, row.argv...),
+			harness.Run(t, harness.Spec{
+				Argv:  append([]string{filepath.Join(root, "pnpm-fake")}, row.argv...),
 				Dir:   t.TempDir(),
 				Clean: true,
-				Env:   map[string]string{"PATH": suite.tools + ":/usr/bin:/bin", "STUB_ENV_LOG": record},
+				Env: map[string]string{
+					"PATH":                  suite.tools + ":/usr/bin:/bin",
+					"STUB_ENV_LOG":          record,
+					"AGENT_VM_FIXTURE_ROOT": root,
+					"HOME":                  row.home,
+				},
 			})
-			// The fake refuses an invocation it does not implement, and that is not this
-			// case's subject: only its recording is.
-			_ = result
 			recorded := recordedValue(t, record, "effective-store")
-			if recorded != row.recorded {
+			if recorded != row.want {
 				t.Fatalf("%s: the manager recorded %q, and the %s: %v", row.name, recorded, row.why, row.argv)
 			}
-			err := storeProblem(recorded, home, suite.fixtureRoot)
+			scratches := strings.Fields(recordedValue(t, record, "scratches"))
+			err := storeProblem(scratches, row.home, recorded, root)
 			switch {
 			case row.refused && err == nil:
 				t.Fatalf("%s: the store %q must be refused (%s), and the checker accepted it", row.name, recorded, row.why)
 			case !row.refused && err != nil:
 				t.Fatalf("%s: the store %q must be accepted (%s), and the checker refused it: %v",
 					row.name, recorded, row.why, err)
+			}
+			if second != "" {
+				removeTree(t, second)
+				second = ""
 			}
 		}
 	})
@@ -1003,6 +1084,25 @@ func TestRecoveryValidation(t *testing.T) {
 		if err := c.recoveryProblem(t, modes); err == nil {
 			t.Fatalf("a recovery that records a mode the destination never had must be refused")
 		}
+		writeInventory(t, filepath.Join(recovery, "inventory.json"), honest)
+
+		// A staged source that is a symlink to an outside file holding the same bytes: a
+		// digest comparison alone blesses it, and the recovery would then depend on bytes
+		// that are not in the retained project.
+		outside := filepath.Join(suite.outside, "recovery-source")
+		harness.WriteFile(t, outside, harness.ReadFile(t, filepath.Join(staged, reviewedInputs[0])))
+		removeFile(t, filepath.Join(staged, reviewedInputs[0]))
+		if err := os.Symlink(outside, filepath.Join(staged, reviewedInputs[0])); err != nil {
+			t.Fatalf("cannot link the staged source: %v", err)
+		}
+		if err := c.recoveryProblem(t, modes); err == nil {
+			t.Fatalf("a staged source that is a symlink to outside bytes must be refused")
+		}
+		removeFile(t, filepath.Join(staged, reviewedInputs[0]))
+		harness.WriteFile(t, filepath.Join(staged, reviewedInputs[0]), []byte("staged "+reviewedInputs[0]+"\n"))
+		if err := c.recoveryProblem(t, modes); err != nil {
+			t.Fatalf("the honest recovery must be accepted again: %v", err)
+		}
 	})
 }
 
@@ -1026,22 +1126,21 @@ func fileMode(t *testing.T, path string) os.FileMode {
 	return info.Mode()
 }
 
-// skipSelectors are the testing.T methods that stop a case without failing it. The scan
-// looks for the selector, not for a call: `skip := t.Skip; skip("probe")` skips the case
-// while the package scan that looks for `.Skip(` sees nothing, because the selector is in
-// the assignment.
+// skipSelectors are the testing.T methods that stop a case without failing it. The scan looks
+// for the selector, not for a call: `skip := t.Skip; skip("probe")` skips the case while a scan
+// that looks for `.Skip(` sees nothing, because the selector is in the assignment.
 var skipSelectors = map[string]bool{"Skip": true, "Skipf": true, "SkipNow": true}
 
-// TestNoSkipCalls is the package-wide prohibition: this suite has no case that may skip, so
-// a skip at any depth is red, whether it is written as a call, as a method value, or reached
+// TestNoSkipCalls is the package-wide prohibition: this suite has no case that may skip, so a
+// skip at any depth is red, whether it is written as a call, as a method value, or reached
 // through reflection (which is refused as an import).
 //
-// It is a syntax scan because a nested skip is invisible to the case above it -- Go reports
-// SKIP on the subtest and PASS on its parent, and the outer case then counts itself as
-// having run -- and because a skip inside a helper would be invisible to every case but the
-// one that called it. Reading the AST rather than the text is what makes a method value and
-// a selector spanning two lines visible; the scan's own table holds the names as strings,
-// so it cannot match itself.
+// It is a syntax scan because a nested skip is invisible to the case above it -- Go reports SKIP
+// on the subtest and PASS on its parent, and the outer case then counts itself as having run --
+// and because a skip inside a helper would be invisible to every case but the one that called
+// it. Reading the AST rather than the text is what makes a method value, a raw-string import and
+// a selector spanning two lines visible; the scan's own table holds the names as strings, so it
+// cannot match itself. TestSkipScan is the control over the scan itself.
 func TestNoSkipCalls(t *testing.T) {
 	runCase(t, func(t *testing.T) {
 		_, thisFile, _, ok := runtime.Caller(0)
@@ -1053,41 +1152,93 @@ func TestNoSkipCalls(t *testing.T) {
 		if err != nil {
 			t.Fatalf("cannot read this package: %v", err)
 		}
-		files := token.NewFileSet()
 		for _, entry := range entries {
 			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
 				continue
 			}
 			path := filepath.Join(directory, entry.Name())
-			parsed, err := parser.ParseFile(files, path, harness.ReadFile(t, path), parser.SkipObjectResolution)
+			problems, err := skipProblems(path, harness.ReadFile(t, path))
 			if err != nil {
 				t.Fatalf("cannot parse %s: %v", path, err)
 			}
-			// A skip reached through `reflect` -- `reflect.ValueOf(t).MethodByName("Skip")`
-			// -- names neither the method nor a call this scan could see, and the parent of
-			// such a child still reports PASS and counts itself as having run. Go gives a
-			// parent no signal that a child skipped, so the only structural close is the
-			// import: this package must not reach for reflection at all. A case
-			// deliberately built to hide its own content is out of scope for a source scan;
-			// `reflect` is banned because it is the ordinary way to reach `Skip` without
-			// naming it.
-			for _, imported := range parsed.Imports {
-				if imported.Path.Value == `"reflect"` {
-					t.Errorf("%s imports reflect, which is the one way to call Skip without naming it, and no case in this suite may skip",
-						files.Position(imported.Pos()))
-				}
+			for _, problem := range problems {
+				t.Errorf("%s", problem)
 			}
-			ast.Inspect(parsed, func(node ast.Node) bool {
-				selector, isSelector := node.(*ast.SelectorExpr)
-				if !isSelector || !skipSelectors[selector.Sel.Name] {
-					return true
-				}
-				t.Errorf("%s: %s on %s stops a case without failing it, and no case in this suite may skip",
-					files.Position(selector.Sel.Pos()), selector.Sel.Name, renderExpression(selector.X))
-				return true
-			})
 		}
 	})
+}
+
+// TestSkipScan is the control for the package scan. It feeds the scanner sources with the three
+// ways a skip can be written and one clean source, and requires the first three to be reported
+// and the last to pass. Without it, "no skip calls" would be a claim about a scanner nobody had
+// tested with a skip in it.
+func TestSkipScan(t *testing.T) {
+	runCase(t, func(t *testing.T) {
+		rows := []struct {
+			name    string
+			source  string
+			problem string
+		}{
+			{"call", "package p\nfunc f(t *testing.T) { t.Skip(\"why\") }\n", "Skip on t"},
+			{"method-value", "package p\nfunc f(t *testing.T) { skip := t.Skip; skip(\"why\") }\n", "Skip on t"},
+			{"raw-string-import", "package p\nimport `reflect`\nvar _ = reflect.ValueOf\n", "imports reflect"},
+			{"quoted-import", "package p\nimport \"reflect\"\nvar _ = reflect.ValueOf\n", "imports reflect"},
+			{"clean", "package p\nimport \"testing\"\nfunc f(t *testing.T) { t.Log(\"fine\") }\n", ""},
+		}
+		for _, row := range rows {
+			problems, err := skipProblems(row.name+".go", []byte(row.source))
+			if err != nil {
+				t.Fatalf("%s: cannot parse the control source: %v", row.name, err)
+			}
+			switch {
+			case row.problem == "" && len(problems) != 0:
+				t.Fatalf("%s: the clean source must pass the scan, and it reported %v", row.name, problems)
+			case row.problem != "" && len(problems) != 1:
+				t.Fatalf("%s: the scan must report the skip or the import and nothing else, and it reported %v",
+					row.name, problems)
+			case row.problem != "" && !strings.Contains(problems[0], row.problem):
+				t.Fatalf("%s: the scan reported %q, and the finding is %q", row.name, problems[0], row.problem)
+			}
+		}
+	})
+}
+
+// skipProblems is the scan: every selector in `skipSelectors` wherever it is written, and any
+// import whose decoded path is `reflect`, which is the one ordinary way to reach `Skip` without
+// naming it. A case deliberately built to hide its own content is out of scope for a source
+// scan; this is the limit, stated where the scan lives.
+func skipProblems(path string, source []byte) ([]string, error) {
+	files := token.NewFileSet()
+	parsed, err := parser.ParseFile(files, path, source, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	var problems []string
+	for _, imported := range parsed.Imports {
+		// The decoded path, not the literal: a raw-string import (`reflect`) is the same
+		// package and would otherwise walk around this scan.
+		decoded, err := strconv.Unquote(imported.Path.Value)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s has an unreadable import path %s: %v",
+				files.Position(imported.Pos()), imported.Path.Value, err))
+			continue
+		}
+		if decoded == "reflect" {
+			problems = append(problems, fmt.Sprintf(
+				"%s imports reflect, which is the one way to call Skip without naming it, and no case in this suite may skip",
+				files.Position(imported.Pos())))
+		}
+	}
+	ast.Inspect(parsed, func(node ast.Node) bool {
+		selector, isSelector := node.(*ast.SelectorExpr)
+		if !isSelector || !skipSelectors[selector.Sel.Name] {
+			return true
+		}
+		problems = append(problems, fmt.Sprintf("%s: %s on %s stops a case without failing it, and no case in this suite may skip",
+			files.Position(selector.Sel.Pos()), selector.Sel.Name, renderExpression(selector.X)))
+		return true
+	})
+	return problems, nil
 }
 
 // renderExpression prints the receiver of a skip selector, so the diagnostic names the
