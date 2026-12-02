@@ -28,7 +28,6 @@ package dshupgrade
 import (
 	"fmt"
 	"sort"
-	"strings"
 	"sync"
 	"testing"
 )
@@ -331,14 +330,4 @@ func runCase(t *testing.T, body func(*testing.T)) {
 	suite.census.register(t.Name())
 	body(t)
 	suite.census.complete(t.Name())
-}
-
-// words joins a list for a message, quoting each entry so a path with a space
-// stays one entry.
-func words(items []string) string {
-	quoted := make([]string, 0, len(items))
-	for _, item := range items {
-		quoted = append(quoted, fmt.Sprintf("%q", item))
-	}
-	return "[" + strings.Join(quoted, " ") + "]"
 }

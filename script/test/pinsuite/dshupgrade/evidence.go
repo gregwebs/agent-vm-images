@@ -448,16 +448,6 @@ func goCalls(t *testing.T, out outcome) [][]string {
 	return calls
 }
 
-// requireOne is the exactly-one rule: a collection a case asserts "one" about must
-// have one element, so a helper cannot fold it to its first.
-func requireOne[T any](t *testing.T, items []T, what string) T {
-	t.Helper()
-	if len(items) != 1 {
-		t.Fatalf("%s is %d values, want exactly one", what, len(items))
-	}
-	return items[0]
-}
-
 // requireExactlyOneQuery is requireOne over an npm query role, with the failure
 // text naming the role and the queries.
 func requireExactlyOneQuery(t *testing.T, out outcome, role eventlog.Role) []string {

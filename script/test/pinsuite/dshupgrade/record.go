@@ -153,11 +153,3 @@ func cutEnvironment(entry string) (string, string, bool) {
 	}
 	return "", "", false
 }
-
-// recordPath is where a case's record file is, for a diagnostic.
-func recordPath(f *caseFixture) string {
-	if f.record == nil {
-		return ""
-	}
-	return filepath.Base(f.record.path)
-}

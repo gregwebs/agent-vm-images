@@ -1,7 +1,6 @@
 package dshupgrade
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -470,15 +469,6 @@ func copyRegular(t *testing.T, source, destination string) {
 	if err := os.Chmod(destination, 0o755); err != nil {
 		t.Fatalf("cannot make %s executable: %v", destination, err)
 	}
-}
-
-// jsonBytes is encoding/json used only where a fixture reads its own file back.
-func jsonBytes(value any) []byte {
-	body, err := json.Marshal(value)
-	if err != nil {
-		panic(err)
-	}
-	return body
 }
 
 // reviewedMap writes a Cordis map: the committed overrides with one timer value
