@@ -30,6 +30,7 @@ const (
 	KindGo          Kind = "go"
 	KindGit         Kind = "git"
 	KindCP          Kind = "cp"
+	KindRM          Kind = "rm"
 	KindDocker      Kind = "docker"
 	KindPython3     Kind = "python3"
 	KindAVMPin      Kind = "avm-pin"
@@ -70,6 +71,7 @@ var roles = map[Kind]map[Role]bool{
 	KindGo:          {RoleVersion: true},
 	KindGit:         {RoleLSFiles: true, RoleStatus: true, RoleRevParse: true, RoleUnhandled: true},
 	KindCP:          {"": true},
+	KindRM:          {"": true},
 	KindDocker:      {"": true},
 	KindPython3:     {"": true},
 	KindAVMPin:      {"": true},

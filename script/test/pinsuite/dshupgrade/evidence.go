@@ -385,6 +385,25 @@ func requireObject(t *testing.T, value orderedjson.Value, where string) *ordered
 	return object
 }
 
+// entryPointInvocation is the argv value the entry point records for itself: the
+// recorder joins its arguments with one space, and the policy passes `dsh-upgrade
+// --project <prefix>` before the caller's own argv.
+const entryPointPrefix = "dsh-upgrade "
+
+// isEntryPoint reports whether an event is the entry point's own invocation. Identity
+// by *invocation*, not by kind: a second `avm-pin` call (a `--help`, say) has the same
+// kind as the entry point, so a kind test cannot tell them apart.
+func isEntryPoint(event eventlog.Event) bool {
+	if event.Kind != eventlog.KindAVMPin {
+		return false
+	}
+	var argv []string
+	if err := json.Unmarshal(event.Value, &argv); err != nil || len(argv) != 1 {
+		return false
+	}
+	return strings.HasPrefix(argv[0], entryPointPrefix)
+}
+
 // children are the events of every fixture-mediated child the run started,
 // in order. The policy's own event is not a child: the avm-pin line is the entry point
 // handing itself to the writer.
@@ -399,7 +418,7 @@ func requireObject(t *testing.T, value orderedjson.Value, where string) *ordered
 func children(out outcome) []eventlog.Event {
 	var started []eventlog.Event
 	for _, event := range out.events {
-		if event.Kind != eventlog.KindAVMPin {
+		if !isEntryPoint(event) {
 			started = append(started, event)
 		}
 	}
@@ -411,16 +430,30 @@ func children(out outcome) []eventlog.Event {
 // and any other event fails naming it. A kind list ("no npm, pnpm or docker") is a
 // second reading of the grammar that the next persona is added to without anyone
 // noticing -- a fixture-mediated `python3` child before a refusal is exactly that.
-func requireOnlyEntryPointEvents(t *testing.T, out outcome) {
+func requireOnlyEntryPointEvents(t *testing.T, out outcome, wantArgv []string) {
 	t.Helper()
 	if len(out.events) == 0 {
 		t.Fatalf("the run recorded no events at all, so its refusals are not measured")
 	}
-	for index, event := range out.events {
-		if event.Kind != eventlog.KindAVMPin {
-			t.Fatalf("the refused run recorded a %q event (number %d) %s: a refused run may start no fixture-mediated child",
-				event.Kind, index+1, string(event.Value))
+	if len(out.events) != 1 {
+		// Two invocations of the recorder are indistinguishable by kind; the second is a
+		// call the policy did not make, and its argv is what names it.
+		for index, event := range out.events {
+			t.Logf("event %d: %s %s", index+1, event.Kind, string(event.Value))
 		}
+		t.Fatalf("the refused run recorded %d events, want exactly the entry point's own invocation (%s)",
+			len(out.events), strings.Join(wantArgv, " "))
+	}
+	if !isEntryPoint(out.events[0]) {
+		t.Fatalf("the run's only event is %s %s, not the entry point's own invocation",
+			out.events[0].Kind, string(out.events[0].Value))
+	}
+	var recorded []string
+	if err := json.Unmarshal(out.events[0].Value, &recorded); err != nil || len(recorded) != 1 {
+		t.Fatalf("the entry point's event value is not the joined argv: %s", string(out.events[0].Value))
+	}
+	if got, want := recorded[0], strings.Join(wantArgv, " "); got != want {
+		t.Fatalf("the entry point was invoked as %q, want %q", got, want)
 	}
 }
 

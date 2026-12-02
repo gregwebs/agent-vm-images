@@ -212,10 +212,15 @@ func lastArgument(arguments []string) string {
 	return arguments[len(arguments)-1]
 }
 
-// removeTool replaces itself with the real rm. It records nothing: the product's
-// scratch removal is its own, and a case's rm call is not evidence the suite
-// reads.
+// removeTool records the invocation and then replaces itself with the real rm.
+//
+// It used to record nothing, on the argument that the product's scratch removal is its
+// own -- and that made a fixture-mediated `rm` before a refusal invisible, which is a
+// false green over the refusal rather than the #288 host-tool exception.
 func removeTool(arguments []string) (int, error) {
+	if err := record(eventlog.KindRM, "", arguments); err != nil {
+		return 0, err
+	}
 	if err := execReplacing("/bin/rm", append([]string{"/bin/rm"}, arguments...)); err != nil {
 		return 0, err
 	}

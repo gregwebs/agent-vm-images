@@ -127,7 +127,8 @@ func requireFirstEventIsAVMPin(t *testing.T, what string, out outcome) {
 	if len(out.events) == 0 {
 		t.Fatalf("%s recorded no events at all", what)
 	}
-	if out.events[0].Kind != eventlog.KindAVMPin {
-		t.Fatalf("%s begins with a %q event, not the policy's avm-pin event", what, out.events[0].Kind)
+	if !isEntryPoint(out.events[0]) {
+		t.Fatalf("%s begins with %s %s, not the policy's own invocation",
+			what, out.events[0].Kind, string(out.events[0].Value))
 	}
 }

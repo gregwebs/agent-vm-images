@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/eventlog"
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/fixturenames"
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
 )
@@ -168,4 +169,31 @@ func (r *recordingReporter) Helper() {}
 
 func (r *recordingReporter) Fatalf(format string, args ...any) {
 	r.messages = append(r.messages, fmt.Sprintf(format, args...))
+}
+
+// requireEveryPersonaRecorded is the control that makes the fixture's own claim true:
+// `every fixture call is recorded` (fixture.go's header) is a fact this checks, not a
+// sentence it repeats. Each persona in the registry is invoked once with a trivial
+// argv and must write at least one event -- a violation counts, because a refused call
+// is still a recorded call. `rm` was the counterexample: it exec'd the real program
+// and recorded nothing, so a fixture-mediated `rm` before a refusal was invisible.
+func requireEveryPersonaRecorded(t *testing.T) {
+	t.Helper()
+	fixture := newCase(t, "persona-events")
+	for _, persona := range fixturenames.Personas {
+		harness.WriteFile(t, fixture.log, nil)
+		harness.Run(t, harness.Spec{
+			Argv:  []string{filepath.Join(fixture.tools, persona), "version"},
+			Dir:   fixture.root,
+			Env:   fixture.env,
+			Clean: true,
+		})
+		log, err := eventlog.Read(fixture.log)
+		if err != nil {
+			t.Fatalf("%s: the fixture's log is unreadable: %v", persona, err)
+		}
+		if len(log.Events) == 0 {
+			t.Fatalf("the persona %s recorded nothing: a fixture-mediated call that leaves no event is invisible to every row", persona)
+		}
+	}
 }

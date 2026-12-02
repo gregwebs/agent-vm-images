@@ -26,8 +26,10 @@
 //	packageManager (owned by the dsh project reader)         pinsuite/dshupgrade TestRules/package-manager-mismatch
 //	                                                         (unchanged map: the reader first, prepare-lock behind it;
 //	                                                          changed map: the reader only)
-//	the refusals precede the native adapter and every child  pinsuite/dshupgrade TestHostCheckout/host-checkout (recipe-build event; the compile
-//	                                                         is not observable in the fixture, stated as the weaker claim)
+//	the refusals precede the native adapter and every fixture-mediated child
+//	                                                         pinsuite/dshupgrade TestHostCheckout/host-checkout (recipe-build event; the compile
+//	                                                         is not observable in the fixture, stated as the weaker claim;
+//	                                                         "no child" means fixture-mediated, #288 for the rest)
 //	the guard, contract-dir and pnpm-lock check              pinsuite/dshupgrade TestSuccess/default
 //	the scratch, HOME/XDG redirect, DOCKER_CONFIG kept        pinsuite/dshupgrade TestDockerClientConfig/*
 //	the PNPM_CONFIG_* policy                                  pinsuite/dshupgrade/upgradetools (a missing flag is a violation)

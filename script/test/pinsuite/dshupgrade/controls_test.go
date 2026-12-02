@@ -83,6 +83,9 @@ func TestNoSkipCalls(t *testing.T) {
 		// And the state file's shape: a decoder that accepts `{}` makes "no state left
 		// behind" green over a state file the fixture never wrote.
 		requireDockerStateShapes(t)
+		// And that the fixture's own claim -- every fixture call is recorded -- is a fact
+		// this suite checks. `rm` recorded nothing until a mutation found it.
+		requireEveryPersonaRecorded(t)
 	})
 }
 
@@ -377,6 +380,9 @@ func TestFixtureToolsAreOffline(t *testing.T) {
 		// The PATH boundary is this case's other half.
 		requireClosedPath(t)
 		requireDockerStateShapes(t)
+		// And that the fixture's own claim -- every fixture call is recorded -- is a fact
+		// this suite checks. `rm` recorded nothing until a mutation found it.
+		requireEveryPersonaRecorded(t)
 
 		// The control rows for the source scan.
 		rows := []struct {

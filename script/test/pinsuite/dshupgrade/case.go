@@ -585,3 +585,10 @@ func withExtra(object *orderedjson.Object) *orderedjson.Object {
 	copied.Set("unexpected", orderedjson.Value("1.0.0"))
 	return copied
 }
+
+// entryPointArgv is the argv the policy hands the recorder: `dsh-upgrade --project
+// <prefix>` and then the caller's own arguments. A case knows it because it builds it,
+// so the refusal rows can require the recorder was invoked *that* way and no other.
+func (f *caseFixture) entryPointArgv(args []string) []string {
+	return append([]string{"dsh-upgrade", "--project", f.prefix}, args...)
+}

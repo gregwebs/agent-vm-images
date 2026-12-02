@@ -116,7 +116,7 @@ func TestRefusals(t *testing.T) {
 				requireAbsentText(t, out.output, line)
 			}
 			if row.noStart {
-				requireOnlyEntryPointEvents(t, out)
+				requireOnlyEntryPointEvents(t, out, fixture.entryPointArgv(row.args))
 			}
 			fixture.unchanged()
 			fixture.requireClean()
