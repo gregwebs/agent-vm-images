@@ -421,33 +421,37 @@ Each rule has the row that only it can refuse, and the pull request's table says
 `TestStoreRecording`'s `home-normalised` (`<scratch>/./home`) and `store-wrong-sibling`
 (`<scratch>/cache`) are the two spelling witnesses: their resolution is this invocation's own, so
 deleting a spelling comparison accepts them. `home-wrong-sibling` and `home-elsewhere` are refused
-by the resolution and link rules instead. `TestRecoveryValidation` is the recovery rule, `TestFactBinding` the record-binding and
-shortfall rule, and `TestSkipScan` the no-skip scan.
+by the resolution and link rules instead. `TestRecoveryValidation` is the recovery rule,
+`TestFactBinding` the record-binding and shortfall rule, and `TestSkipScan` the no-skip scan.
 
-The check is not a step a row remembers. `checkManagerState` is the only statement of the
+The check is not a step a row remembers: `checkManagerState` is the only statement of the
 private-state rule, `runEntry` and `startEntry` run a shipped entry point and check it, `entry.Wait`
-checks before a row can see a result (so a killed or failed call is checked on the way out), and
-every accessor that returns manager evidence -- `managerCalls`, `managerLines`, `callValue`,
-`callFacts`, `installCall`, `recordedEnv`, `recordedEnvValues`, `requireSeed` -- calls the validator
-first. Evidence is therefore unobtainable unvalidated: a row that runs the harness itself obtains
-nothing to assert. The harness process is not exposed either (`entry` holds it privately and hands
-out `Signal`/`Pid`/`Running`/`Wait`), and the one runner that drives the fake manager takes an argv,
-a HOME and a record file rather than a process spec, because a source scan for "who calls the
-harness" cannot be made sound -- it was tried, and its three bypasses are why it is gone.
+checks before a row can see a result, and every *accessor* that returns manager evidence --
+`managerCalls`, `managerLines`, `callValue`, `callFacts`, `installCall`, `recordedEnv`,
+`recordedEnvValues`, `requireSeed` -- calls the validator first. That funnel is a property of the
+accessors, not a boundary: the fixture and the rows live in one package, so a row that reads the
+record file or `entry.process` directly can still obtain evidence the validator has not seen. The fix
+is a package boundary -- the record, the fake process and the validation move into
+`script/test/pinsuite/dshpreparelock/fixture`, exposing only validated values and keeping the record
+paths to itself -- and it is not done; a new row must go through the accessors, and a direct read is
+a defect of the row. The same holds for the source scan
+this replaced: it was deleted rather than repaired, because a scan for "who calls the harness" cannot
+be made sound.
 
 Each call's record is a terminated block, written before the work so a call the envelope kills still
 has one, and the block count must equal the number of invocations: a call whose environment was
 never recorded fails there instead of passing unchecked, and the shortfall is reported as a whole
 sentence rather than with a negative count. What a call learns later -- the payload it installed --
 is recorded in a fact block that names that call, and the parser accepts it only inside that call's
-window (after its block closed, before the next call started), once per call, once per key; a fact
-that could not have been produced by the call it names is refused rather than attributed to a
-neighbour. The layout rows read `payload-manifest`, `payload-bin-entries`, `payload-bin-symlink`,
-`payload-dir` and `private-manager` from the install call's own facts, which is the coupling a
-rename in the fake manager has to keep, and `TestFactBinding` is the control over the binding and
-over the shortfall wording. The two signal rows assert the one record a killed call can carry -- its
-working directory, written before the work -- because anything the manager learns afterwards may be
-lost to the kill; they state that limit rather than asserting a diagnostic that would race.
+window, once per call, once per key: a fact whose call's successor is open, or whose window has
+closed, is refused rather than attributed to a neighbour. For the *last* call there is no
+successor marker, so its facts are validated against the record's shape and not against when the
+process wrote them; that is a stated limit. The layout rows read `payload-manifest`,
+`payload-bin-entries`, `payload-bin-symlink`, `payload-dir` and `private-manager` from the install
+call's own facts -- the coupling a rename in the fake manager has to keep -- and `TestFactBinding` is
+the control over the binding and over the shortfall wording. The two signal rows assert the one record
+a killed call can carry, its working directory written before the work, because anything the manager
+learns afterwards may be lost to the kill.
 
 Everything real stays real: `project.py` and the shared module authorize and publish, the composed
 helper runs the policy and the staged graph's validation, the committed `check-runtime.mjs` owns

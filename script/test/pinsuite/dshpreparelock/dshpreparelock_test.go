@@ -1256,6 +1256,13 @@ func TestFactBinding(t *testing.T) {
 		if _, err := parseCallBlocks(c.envLog); err == nil || !strings.Contains(err.Error(), "whose window is not open") {
 			t.Fatalf("a fact recorded outside its call's window must be refused by that rule, and it said: %v", err)
 		}
+		// A fact naming an earlier call while its successor is open: the successor's block has
+		// started, so the earlier call's window has closed. The last-closed-owner check above
+		// passes for this shape; only the open-successor check refuses it.
+		harness.WriteFile(t, c.envLog, []byte(block(1)+"call=2\n"+facts(1, "payload-manifest=stale")+"call-end=2\n"))
+		if _, err := parseCallBlocks(c.envLog); err == nil || !strings.Contains(err.Error(), "has not ended") {
+			t.Fatalf("a fact recorded while its successor is open must be refused by that rule, and it said: %v", err)
+		}
 		// Two fact blocks for one call.
 		harness.WriteFile(t, c.envLog, []byte(block(1)+facts(1, "payload-manifest=first")+facts(1, "payload-manifest=second")))
 		if _, err := parseCallBlocks(c.envLog); err == nil || !strings.Contains(err.Error(), "recorded two fact blocks") {
