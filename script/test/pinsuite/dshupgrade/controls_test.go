@@ -80,6 +80,9 @@ func TestNoSkipCalls(t *testing.T) {
 		// reach the network, and a case whose PATH is closed cannot reach a host program
 		// that is neither the fixture nor a declared tool.
 		requireClosedPath(t)
+		// And the state file's shape: a decoder that accepts `{}` makes "no state left
+		// behind" green over a state file the fixture never wrote.
+		requireDockerStateShapes(t)
 	})
 }
 
@@ -349,6 +352,9 @@ func TestFixtureToolsAreOffline(t *testing.T) {
 		// reach the network, and a case whose PATH is closed cannot reach a host program
 		// that is neither the fixture nor a declared tool.
 		requireClosedPath(t)
+		// And the state file's shape: a decoder that accepts `{}` makes "no state left
+		// behind" green over a state file the fixture never wrote.
+		requireDockerStateShapes(t)
 		// The PATH boundary, proved rather than assumed: for every name the fixture
 		// answers, a child resolving it through this case's PATH must get the case's own
 		// link -- not a host executable of the same name. A case whose PATH let `npx`
