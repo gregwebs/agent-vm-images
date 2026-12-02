@@ -73,9 +73,28 @@ fi
 # developer's shell must not reach one suite and not the other, because the
 # environment delta is compared. The proxies point at a closed port so a product
 # fetch reached by a mistake fails closed instead of leaving the host.
+# The PATH both sides run under is pinned to the directories of the tools they
+# need, not inherited from the developer's shell. `env -i` says a variable of the
+# shell must not reach the suites, and PATH was the exception: the committed
+# baseline would otherwise record whichever PATH the recording shell happened to
+# have, and every later comparison would differ on it. A tool that is missing is a
+# refusal here, before any suite runs.
+pinned=
+for required in bash python3 node jq timeout ps sleep go; do
+  found=$(command -v "$required") || {
+    printf '%s: %s is required by the differential\n' "$(basename "$0")" "$required" >&2
+    exit 1
+  }
+  pinned="$pinned:$(dirname "$found")"
+done
+# The standard directories are included unconditionally: the writer's own script
+# runs dirname, sort and paste, and a PATH built only from the tools this driver
+# names would not have them.
+pinned=$(printf '%s' "${pinned#:}:/usr/bin:/bin:/usr/sbin:/sbin" | tr ':' '\n' | sort -u | paste -sd: -)
+
 outer=(
   env -i
-  "PATH=$PATH"
+  "PATH=$pinned"
   "HOME=$scratch/home"
   "TMPDIR=$scratch/tmp"
   "LC_ALL=C.UTF-8"
@@ -85,6 +104,7 @@ outer=(
   "GOMODCACHE=$(go env GOMODCACHE)"
   "GOPATH=$(go env GOPATH)"
   "RECIPE_CONTRACT_CONTEXT=$context"
+  "AGENT_VM_DSHUPGRADE_OUTER_PATH=$pinned"
   "HTTPS_PROXY=http://127.0.0.1:9"
   "HTTP_PROXY=http://127.0.0.1:9"
   "ALL_PROXY=http://127.0.0.1:9"
@@ -140,8 +160,11 @@ case "$command" in
     "$tool" compare "${arguments[@]}"
     ;;
   --partial)
+    if [ "${AGENT_VM_DSHUPGRADE_DIFFERENTIAL_PARTIAL:-}" != 1 ]; then
+      printf '%s: --partial is not a gate; set AGENT_VM_DSHUPGRADE_DIFFERENTIAL_PARTIAL=1 to compare one family\n' "$(basename "$0")" >&2
+      exit 2
+    fi
     partial_acknowledgement=1
-    export AGENT_VM_DSHUPGRADE_DIFFERENTIAL_PARTIAL=1
     record_go "$scratch/go" -run "$selection"
     "$tool" compare --root "$root" --baseline "$baseline" --manifest "$manifest" \
       --records "$scratch/go-1.jsonl" --partial

@@ -135,7 +135,9 @@ type RotationResult struct {
 
 // OK reports whether this rotation matched every cell and had nothing else
 // wrong with it.
-func (r RotationResult) OK() bool { return len(r.Problems) == 0 && r.Matched == r.Total && r.Total == Invocations }
+func (r RotationResult) OK() bool {
+	return len(r.Problems) == 0 && r.Matched == r.Total && r.Total == Invocations
+}
 
 // Line is the report this rotation prints.
 func (r RotationResult) Line() string {

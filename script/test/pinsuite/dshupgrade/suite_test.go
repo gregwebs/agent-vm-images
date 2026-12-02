@@ -234,9 +234,9 @@ func filteredBy() string {
 type mainReporter struct{}
 
 func (mainReporter) Helper()                           {}
-func (mainReporter) Cleanup(func())                     {}
-func (mainReporter) Skipf(string, ...any)               {}
-func (mainReporter) Errorf(format string, args ...any)  { mainReporter{}.Fatalf(format, args...) }
+func (mainReporter) Cleanup(func())                    {}
+func (mainReporter) Skipf(string, ...any)              {}
+func (mainReporter) Errorf(format string, args ...any) { mainReporter{}.Fatalf(format, args...) }
 func (mainReporter) Fatalf(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "dshupgrade: "+format+"\n", args...)
 	os.Exit(1)

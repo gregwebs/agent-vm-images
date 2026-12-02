@@ -45,7 +45,7 @@ const timerSelector = "@deepseek-ai/dsh>@deepseek-ai/cordis-plugin-timer"
 // the funnel's rule (see run): a run that reaches the publication carries the
 // configured gate's own line.
 const fastGate = `#!/usr/bin/env bash
-# Publication-only fixture: see the fast_gate note in dshupgrade/case.go.
+# Publication-only fixture: see the fast_gate note in script/test/dsh-upgrade.py.
 set -euo pipefail
 printf 'fast-gate-consumers: %s docker-config=%s\n' "$*" "${DOCKER_CONFIG-<unset>}"
 `
@@ -223,7 +223,18 @@ func (f *caseFixture) caseEnv() map[string]string {
 		}
 		environment[name] = value
 	}
-	environment["PATH"] = f.tools + string(os.PathListSeparator) + os.Getenv("PATH")
+	// The case's PATH is the fixture bin directory and then the PATH the suite was
+	// started with. `go test` is not that: it prepends the selected toolchain's bin
+	// directory and this harness's own shim directory to the test process's PATH, so
+	// reading os.Getenv here would give the child a PATH the Python suite never saw
+	// and the environment delta would differ in every cell. The driver names its own
+	// PATH for the duration of the differential; the variable is parity-only and is
+	// deleted with the differential.
+	outerPath := os.Getenv("PATH")
+	if recorded := os.Getenv("AGENT_VM_DSHUPGRADE_OUTER_PATH"); recorded != "" {
+		outerPath = recorded
+	}
+	environment["PATH"] = f.tools + string(os.PathListSeparator) + outerPath
 	environment["TMPDIR"] = f.root
 	environment["AGENT_VM_FIXTURE_ROOT"] = f.root
 	environment["AGENT_VM_FIXTURE_PNPM"] = filepath.Join(f.tools, "pnpm-fixture")
@@ -235,6 +246,14 @@ func (f *caseFixture) caseEnv() map[string]string {
 	environment["DSH_TEST_AVM_PIN"] = suite.writer
 	environment["AVM_PIN_FIXTURE_CAPTURE"] = f.capture
 	environment["AVM_FAKE_STATE"] = f.state
+	// Parity with the Python suite's environment, and nothing reads it: the
+	// differential's environment delta requires it, so it is deleted with the
+	// differential (commit E).
+	targets := make([]orderedjson.Value, 0, len(f.targets))
+	for _, target := range f.targets {
+		targets = append(targets, orderedjson.Value(target))
+	}
+	environment["DSH_TEST_TARGETS"] = string(orderedjson.Compact(targets))
 	environment["DSH_TEST_PYTHON"] = suite.python
 	// A product fetch reached by a mistake must fail closed instead of leaving the
 	// host, so the three proxy variables point at a closed port.
@@ -299,7 +318,7 @@ func (f *caseFixture) cleanCheckout() {
 // fail a root-run test; this case is run as a normal user, as #138 was.
 func (f *caseFixture) readOnlyScratch() {
 	script := fmt.Sprintf(`#!/usr/bin/env bash
-# Publication-only fixture: see the fast_gate note in dshupgrade/case.go.
+# Publication-only fixture: see the fast_gate note in script/test/dsh-upgrade.py.
 set -euo pipefail
 for scratch in %s/dsh-upgrade.*; do
   mkdir -p "$scratch/locked"
@@ -461,4 +480,87 @@ func jsonBytes(value any) []byte {
 		panic(err)
 	}
 	return body
+}
+
+// reviewedMap writes a Cordis map: the committed overrides with one timer value
+// substituted, in the committed order. It is the file the reviewed routes are
+// handed, so every cordis case builds it the same way.
+func (f *caseFixture) reviewedMap(name, timer string) string {
+	f.t.Helper()
+	reviewed := overrides()
+	reviewed.Set(timerSelector, orderedjson.Value(timer))
+	path := filepath.Join(f.root, name)
+	harness.WriteFile(f.t, path, []byte(string(orderedjson.Compact(reviewed))))
+	return path
+}
+
+// editDerivation rewrites the staged manifest through the mutator and re-pins it:
+// a case that changes the manifest must change its pins, or the product refuses the
+// pins as stale and the row measures the wrong rule.
+func (f *caseFixture) editDerivation(mutate func(manifest *orderedjson.Object)) {
+	f.t.Helper()
+	manifest := readObject(f.t, filepath.Join(f.prefix, "package.json"))
+	mutate(manifest)
+	writeIndented(f.t, filepath.Join(f.prefix, "package.json"), manifest)
+	writePins(f.t, f.prefix)
+}
+
+// setPin rewrites images/pnpm/pin.json, the reviewed base manager.
+func (f *caseFixture) setPin(version string) {
+	f.t.Helper()
+	pin := orderedjson.New()
+	pin.Set("version", orderedjson.Value(version))
+	// The case carries two copies of this file, as the Python checkout did: the one
+	// the copied `images/pnpm` tree brings, and the staged `<case>/pnpm/pin.json`.
+	// The product reads the image tree's, which is the one a rule about the base
+	// manager is about; writing the staged one would leave the effective pin alone
+	// and the row would measure a different refusal.
+	harness.WriteFile(f.t, filepath.Join(f.root, "images/pnpm/pin.json"), append(orderedjson.Indent2(pin), '\n'))
+}
+
+// mapValue is one string member of one map member, for a map the product wrote.
+func mapValue(t *testing.T, object *orderedjson.Object, member, key string) string {
+	t.Helper()
+	mapObject, err := objectMember(object, member)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	return stringValue(t, mapObject, key)
+}
+
+// stringValue is one member that must be a string.
+func stringValue(t *testing.T, object *orderedjson.Object, key string) string {
+	t.Helper()
+	value, found := object.Get(key)
+	if !found {
+		t.Fatalf("the map carries no %q", key)
+	}
+	text, isString := value.(string)
+	if !isString {
+		t.Fatalf("%q is %s, not a string", key, orderedjson.Kind(value))
+	}
+	return text
+}
+
+// orderedjsonCompactOf is a map's bytes as the fixture writes them.
+func orderedjsonCompactOf(object *orderedjson.Object) []byte { return orderedjson.Compact(object) }
+
+// withTimer is the committed map with the timer substituted.
+func withTimer(object *orderedjson.Object, timer string) *orderedjson.Object {
+	copied := orderedjson.New()
+	for _, member := range object.Members {
+		if member.Key == timerSelector {
+			copied.Set(member.Key, orderedjson.Value(timer))
+			continue
+		}
+		copied.Set(member.Key, member.Value)
+	}
+	return copied
+}
+
+// withExtra is the committed map with one key the reviewed set does not have.
+func withExtra(object *orderedjson.Object) *orderedjson.Object {
+	copied := withTimer(object, "1.1.5")
+	copied.Set("unexpected", orderedjson.Value("1.0.0"))
+	return copied
 }

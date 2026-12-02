@@ -490,9 +490,9 @@ func fixtureWrapper(caseName string, ordinal int) func(string) bool {
 // (sha256 17530ac3… and 00b336b5…). It is a named rule with a reason, not a
 // widened one: nothing else is compared this way.
 var markerFiles = map[string]bool{
-	"manager-ready.json": true,
-	"nested-ready":       true,
-	"descendants":        true,
+	"manager-ready.json":  true,
+	"nested-ready":        true,
+	"descendants":         true,
 	"manager-term-marker": true,
 }
 

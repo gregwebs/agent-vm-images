@@ -47,8 +47,13 @@ func (f *caseFixture) startRecord(spec harness.Spec, argv []string) {
 	f.record = &recordCell{path: path, raw: differential.Raw{
 		Kind: "cell", Case: f.name, Ordinal: ordinal, Rotation: rotation,
 		Argv: argv, Cwd: spec.Dir, Env: spec.Env, Pre: pre,
+		// The roots are this side's own environment, as the Python recorder's are:
+		// the case root, the repository, and the HOME and TMPDIR the suite was
+		// started with. The child's HOME is a fixture value (the docker-config rows
+		// redirect it), so taking it here would normalise the path those rows exist
+		// to talk about.
 		Roots: differential.Roots{Case: f.root, Repo: harness.Repository(f.t),
-			Home: spec.Env["HOME"], Tmp: spec.Env["TMPDIR"]},
+			Home: os.Getenv("HOME"), Tmp: os.Getenv("TMPDIR")},
 	}}
 }
 
@@ -119,12 +124,19 @@ func recordTrailer() error {
 	if prefix == "" {
 		return nil
 	}
+	// Every rotation file the run wrote gets its trailer. A filtered run grades no
+	// rotation, so its number comes from the files rather than from the census: a
+	// record without a trailer is refused by the differential, which is the
+	// difference between "this run made fewer cells" and "this record is truncated".
+	files, err := filepath.Glob(prefix + "-*.jsonl")
+	if err != nil {
+		return err
+	}
 	rotations := suite.census.rotationCount()
-	for rotation := 1; rotation <= rotations; rotation++ {
-		path := fmt.Sprintf("%s-%d.jsonl", prefix, rotation)
-		if _, err := os.Lstat(path); err != nil {
-			continue
-		}
+	if rotations < 1 {
+		rotations = 1
+	}
+	for _, path := range files {
 		if err := appendRecordLine(path, differential.Trailer{Kind: "trailer", Rotations: rotations}); err != nil {
 			return err
 		}

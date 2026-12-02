@@ -282,16 +282,44 @@ func (f *caseFixture) requireClean() {
 	f.t.Helper()
 	body := requireRecord(f.t, f.state)
 	var state struct {
-		Commands   []any  `json:"commands"`
-		Containers []any  `json:"containers"`
-		Volume     any    `json:"volume"`
-		Network    any    `json:"network"`
+		Commands   []any `json:"commands"`
+		Containers []any `json:"containers"`
+		Volume     any   `json:"volume"`
+		Network    any   `json:"network"`
 	}
 	if err := json.Unmarshal(body, &state); err != nil {
 		f.t.Fatalf("the docker state is not JSON: %v", err)
 	}
 	if len(state.Containers) > 0 || state.Volume != nil {
 		f.t.Fatalf("the docker client left state behind: %s", strings.TrimSpace(string(body)))
+	}
+}
+
+// dockerState is the fake docker client's state file, through requireRecord.
+func (f *caseFixture) dockerState() map[string]any {
+	f.t.Helper()
+	var state map[string]any
+	if err := json.Unmarshal(requireRecord(f.t, f.state), &state); err != nil {
+		f.t.Fatalf("the docker state is not JSON: %v", err)
+	}
+	return state
+}
+
+// requireContains is a positive assertion on the product's own words, with the
+// failure text the mutation table refers to.
+func requireContains(t *testing.T, output, needle string) {
+	t.Helper()
+	if !strings.Contains(output, needle) {
+		t.Fatalf("expected the output to carry %q\n%s", needle, output)
+	}
+}
+
+// requireAbsentText is a negative assertion whose premise the caller has already
+// established in the same case; the message names what was there.
+func requireAbsentText(t *testing.T, output, needle string) {
+	t.Helper()
+	if strings.Contains(output, needle) {
+		t.Fatalf("the output carries %q\n%s", needle, output)
 	}
 }
 
