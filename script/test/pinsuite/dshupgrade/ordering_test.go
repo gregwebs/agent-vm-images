@@ -1,7 +1,6 @@
 package dshupgrade
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -52,9 +51,9 @@ func TestGateOrdering(t *testing.T) {
 			// The publication never started: the capture is created by the
 			// transaction, and a refused gate precedes it.
 			requireAbsent(t, filepath.Join(fixture.capture, "copies.log"))
-			if _, err := os.Lstat(filepath.Join(fixture.capture, "destinations.json")); err == nil {
-				t.Fatalf("the publication was handed destinations after a refused gate")
-			}
+			// requireAbsent, not `if err == nil`: an Lstat that failed for a reason other
+			// than "not there" must fail the row rather than read as an absence.
+			requireAbsent(t, filepath.Join(fixture.capture, "destinations.json"))
 			fixture.unchanged()
 			fixture.requireClean()
 		})

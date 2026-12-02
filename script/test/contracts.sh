@@ -163,9 +163,10 @@ if [ "$guard_only" = false ]; then
     # The pin writers' own harnesses, in Go and in one place: the artifact
     # maintenance table (#96, #179), the agy owner writer's (#131, #182), the
     # Codex payload closure's (#97, #203), the Claude closure's (#98, #202), the
-    # dsh installed-payload gate (#213 slice 5, #265) and the dsh preparation and
-    # owning-install suite (#213 slice 6, #266) drive the shipped entry points end
-    # to end and hold the fixture builders their shell suites call. They run
+    # dsh installed-payload gate (#213 slice 5, #265), the dsh preparation and
+    # owning-install suite (#213 slice 6, #266) and the dsh upgrade workflow
+    # (#213 slice 7, #267) drive the shipped entry points end to end and hold the
+    # fixture builders their shell suites call. They run
     # concurrently: each suite compiles into its own path, and the wrappers'
     # shared output is installed by rename, so a reader never sees a
     # half-written binary. `-v` is required, not cosmetic: each suite prints its
@@ -173,8 +174,15 @@ if [ "$guard_only" = false ]; then
     # to be readable, so the package summariser may not swallow it. This line stays
     # unfiltered: a suite's floor is a whole-suite property, and `-run` there fails
     # unless the suite's own acknowledgement variable says this run is not a gate
-    # (AGENT_VM_DSH_VERIFY_ALLOW_PARTIAL_RUN, AGENT_VM_DSHPREPARELOCK_ALLOW_PARTIAL_RUN).
-    (cd "$contract_module" && GOFLAGS=-mod=vendor GOTOOLCHAIN=auto go test -v "${harness_packages[@]}")
+    # (AGENT_VM_DSH_VERIFY_ALLOW_PARTIAL_RUN, AGENT_VM_DSHPREPARELOCK_ALLOW_PARTIAL_RUN,
+    # AGENT_VM_DSHUPGRADE_ALLOW_PARTIAL_RUN).
+    #
+    # -timeout 30m: the dsh upgrade suite is serial (it must be: its signal rows are
+    # timing-sensitive) and measures 252 s for one rotation and 509 s for -count=2 on
+    # a developer machine, against go test's default 10 m per package binary. Three
+    # times one rotation and just under four times two rotations is the margin this
+    # needs on a loaded CI runner; the job's own ceiling is #276's, not this line's.
+    (cd "$contract_module" && GOFLAGS=-mod=vendor GOTOOLCHAIN=auto go test -v -timeout 30m "${harness_packages[@]}")
     # The bumper's own table: it drives all three writers in one run and is the
     # end-to-end caller of the fixture builder the pin suites share
     # (`script/dev/avm-test.sh`; the Claude and Codex hook suites and the
