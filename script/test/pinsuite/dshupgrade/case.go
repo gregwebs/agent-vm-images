@@ -3,6 +3,7 @@ package dshupgrade
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -189,9 +190,20 @@ var fixtureNames = []string{
 	"npm", "pnpm", "npx", "pnpm-fixture", "cp", "rm", "docker", "python3", "git", "go", "avm-pin",
 }
 
-// hostTools are the names a case deliberately lets fall through to the host, with the
-// product's reason for each. They are the only names that may.
-var hostTools = []string{"bash", "jq", "timeout", "ps", "sleep", "sha256sum"}
+// hostTools are the host programs a case's PATH exposes *inside* the fixture bin. The
+// list is a record of what the suite needed, not holes punched in a boundary: each one
+// is resolved once with exec.LookPath on the saved host PATH and symlinked into the
+// case's bin directory. A symlink rather than a wrapper because the product invokes
+// these by name, and a wrapper would change `$0` and the argv the program sees.
+//
+// A name in neither this list nor fixtureNames is *not found* on a case's PATH: the
+// PATH has exactly one element, the case's bin directory.
+var hostTools = []string{
+	"awk", "bash", "basename", "cat", "chmod", "cmp", "cut", "date", "diff", "dirname", "sh",
+	"env", "expr", "find", "grep", "head", "id", "jq", "ln", "ls", "mkdir", "mktemp",
+	"mv", "printf", "ps", "pwd", "readlink", "sed", "seq", "sha256sum", "sleep", "sort",
+	"stat", "tail", "tee", "timeout", "touch", "tr", "uname", "wc", "xargs",
+}
 
 // stageTools installs the one fake binary and the names it answers under.
 func (f *caseFixture) stageTools() {
@@ -204,6 +216,19 @@ func (f *caseFixture) stageTools() {
 	for _, tool := range fixtureNames {
 		if err := os.Symlink("upgrade-tools", filepath.Join(f.tools, tool)); err != nil {
 			f.t.Fatalf("cannot install %s: %v", tool, err)
+		}
+	}
+	// The host programs this suite legitimately needs, resolved once from the real host
+	// PATH and linked into this bin directory. A name the host lacks is a fixture
+	// failure that names the tool: the list is what the product needs, so a missing one
+	// must say so here rather than let a row fail for a reason no row is about.
+	for _, tool := range hostTools {
+		resolved, err := exec.LookPath(tool)
+		if err != nil {
+			f.t.Fatalf("the suite needs %s on the host PATH: %v", tool, err)
+		}
+		if err := os.Symlink(resolved, filepath.Join(f.tools, tool)); err != nil {
+			f.t.Fatalf("cannot expose %s in the case's bin directory: %v", tool, err)
 		}
 	}
 	// The authorized manager seam refuses symlink executables, so the manager is
@@ -236,7 +261,10 @@ func (f *caseFixture) caseEnv() map[string]string {
 		}
 		environment[name] = value
 	}
-	environment["PATH"] = f.tools + string(os.PathListSeparator) + os.Getenv("PATH")
+	// One element, the case's own bin directory: a name that is not in it is not found,
+	// which is what makes "no child started" and "the host's program did not run"
+	// measurable rather than hopeful.
+	environment["PATH"] = f.tools
 	environment["TMPDIR"] = f.root
 	environment["AGENT_VM_FIXTURE_ROOT"] = f.root
 	environment["AGENT_VM_FIXTURE_PNPM"] = filepath.Join(f.tools, "pnpm-fixture")

@@ -76,6 +76,10 @@ func TestNoSkipCalls(t *testing.T) {
 		if scanned == 0 {
 			t.Fatal("the scan read no source, so it is green over nothing")
 		}
+		// The PATH boundary is this case's other half: a fake that is offline cannot
+		// reach the network, and a case whose PATH is closed cannot reach a host program
+		// that is neither the fixture nor a declared tool.
+		requireClosedPath(t)
 	})
 }
 
@@ -341,6 +345,10 @@ func TestFixtureToolsAreOffline(t *testing.T) {
 		if scanned == 0 {
 			t.Fatal("the scan read no source, so it is green over nothing")
 		}
+		// The PATH boundary is this case's other half: a fake that is offline cannot
+		// reach the network, and a case whose PATH is closed cannot reach a host program
+		// that is neither the fixture nor a declared tool.
+		requireClosedPath(t)
 		// The PATH boundary, proved rather than assumed: for every name the fixture
 		// answers, a child resolving it through this case's PATH must get the case's own
 		// link -- not a host executable of the same name. A case whose PATH let `npx`
