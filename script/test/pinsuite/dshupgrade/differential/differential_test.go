@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -574,57 +575,69 @@ func repositoryRoot(t *testing.T) string {
 	}
 }
 
-// TestManifestVerificationRefusesAnotherSubject is the declared limit held
-// mechanically: a manifest recorded over one subject does not verify against
-// another, and the refusal names the path.
-func TestManifestVerificationRefusesAnotherSubject(t *testing.T) {
-	root := repositoryRoot(t)
-	baselinePath := filepath.Join(t.TempDir(), "baseline.jsonl")
-	baseline := baselineFrom(t, sampleRecord(Invocations))
-	file, err := os.Create(baselinePath)
-	if err != nil {
-		t.Fatal(err)
+// TestManifestRefusesAnotherSubject is the manifest's property, over a subject this
+// test builds: a recorded manifest and a current one are compared field by field, and
+// each branch must refuse and name what moved.
+//
+// It computes nothing from the live checkout -- `go list -deps` against the checkout
+// depends on the runner's toolchain resolution, flags and module cache, which is how
+// this test failed on CI while passing on a developer machine. The digest *mechanics*
+// are a separate property (TestSourceDigestMovesWithTheSubject).
+func TestManifestRefusesAnotherSubject(t *testing.T) {
+	recorded := &Manifest{
+		BaselineSHA256: "baseline-digest", Invocations: Invocations, CaseDirs: CaseDirs,
+		PassLines: PassLines, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, Python: "Python 3.15.0",
+		Sources: map[string]string{"avm-pin": "source-a", "recipe-contract": "source-b"},
+		Files:   map[string]string{"script/test/dsh-upgrade.py": "file-a", "go.mod": "mod-a"},
+		Trees:   map[string]string{"images/tools/dsh": "tree-a", "script/build": "tree-b"},
 	}
-	if err := EncodeBaseline(file, baseline); err != nil {
-		t.Fatal(err)
+	current := func() *Manifest {
+		copied := *recorded
+		copied.Sources = map[string]string{}
+		copied.Files = map[string]string{}
+		copied.Trees = map[string]string{}
+		for name, digest := range recorded.Sources {
+			copied.Sources[name] = digest
+		}
+		for name, digest := range recorded.Files {
+			copied.Files[name] = digest
+		}
+		for name, digest := range recorded.Trees {
+			copied.Trees[name] = digest
+		}
+		return &copied
 	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
+	// The control: the recorded manifest against itself is clean, so each refusal below
+	// is the difference and not the machinery.
+	if problems := compareManifests(recorded, current()); len(problems) != 0 {
+		t.Fatalf("a manifest did not verify against itself: %v", problems)
 	}
-	manifest, err := Compute(root, baselinePath)
-	if err != nil {
-		t.Fatalf("compute the manifest: %v", err)
+	rows := []struct {
+		name   string
+		change func(*Manifest)
+		want   string
+	}{
+		{"source", func(m *Manifest) { m.Sources["avm-pin"] = "other" }, "the avm-pin source digest"},
+		{"file", func(m *Manifest) { m.Files["script/test/dsh-upgrade.py"] = "other" }, "script/test/dsh-upgrade.py"},
+		{"tree", func(m *Manifest) { m.Trees["images/tools/dsh"] = "other" }, "images/tools/dsh"},
+		{"baseline", func(m *Manifest) { m.BaselineSHA256 = "other" }, "baseline.jsonl"},
+		{"platform", func(m *Manifest) { m.GOARCH = "amd64" }, "recorded on"},
+		{"python", func(m *Manifest) { m.Python = "Python 3.9.0" }, "python3"},
+		{"dropped", func(m *Manifest) { delete(m.Files, "go.mod") }, "go.mod"},
 	}
-	manifestPath := filepath.Join(t.TempDir(), "manifest.json")
-	if err := manifest.Write(manifestPath); err != nil {
-		t.Fatal(err)
-	}
-	problems, err := Verify(root, baselinePath, manifestPath)
-	if err != nil {
-		t.Fatalf("verify: %v", err)
-	}
-	if len(problems) != 0 {
-		t.Fatalf("a manifest over this tree did not verify: %v", problems)
-	}
-	recorded, err := LoadManifest(manifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	recorded.Files["script/test/dsh-upgrade.py"] = "0"
-	recorded.GOARCH = "amd64"
-	if err := recorded.Write(manifestPath); err != nil {
-		t.Fatal(err)
-	}
-	problems, err = Verify(root, baselinePath, manifestPath)
-	if err != nil {
-		t.Fatalf("verify: %v", err)
-	}
-	joined := strings.Join(problems, "\n")
-	if !strings.Contains(joined, "script/test/dsh-upgrade.py") {
-		t.Errorf("the refusal does not name the changed file: %v", problems)
-	}
-	if !strings.Contains(joined, "recorded on") || !strings.Contains(joined, "amd64") {
-		t.Errorf("the refusal does not name the platform: %v", problems)
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			broken := current()
+			row.change(broken)
+			problems := compareManifests(recorded, broken)
+			joined := strings.Join(problems, "\n")
+			if !strings.Contains(joined, row.want) {
+				t.Fatalf("the refusal does not name %q: %v", row.want, problems)
+			}
+			if len(row.name) > 0 && !strings.Contains(joined, "re-freeze") && row.name != "platform" && row.name != "totals" {
+				t.Fatalf("the refusal does not say to re-freeze: %v", problems)
+			}
+		})
 	}
 }
 

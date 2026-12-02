@@ -230,6 +230,12 @@ func SourceDigest(root, packagePath, tags string) (string, error) {
 	arguments = append(arguments, packagePath)
 	command := exec.Command("go", arguments...)
 	command.Dir = root
+	// The digest is a fact about the source, so the command that computes it must not
+	// depend on the runner's own GOFLAGS or toolchain resolution: `go list` without
+	// -mod=vendor consults the module cache and can reach the network on a runner whose
+	// environment differs from the developer's. The last assignment wins, so a caller
+	// that already set these is honoured by being overridden with the same value.
+	command.Env = append(os.Environ(), "GOFLAGS=-mod=vendor", "GOTOOLCHAIN="+toolchain())
 	output, err := command.Output()
 	if err != nil {
 		if exit, ok := err.(*exec.ExitError); ok {
@@ -341,4 +347,15 @@ func sortedDigests(digests map[string]string) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// toolchain is the Go toolchain this module is developed against, or the runner's
+// own when it names one.
+func toolchain() string {
+	for _, entry := range os.Environ() {
+		if name, value, found := strings.Cut(entry, "="); found && name == "GOTOOLCHAIN" && value != "" {
+			return value
+		}
+	}
+	return "go1.27.3"
 }
