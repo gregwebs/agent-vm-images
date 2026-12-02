@@ -621,7 +621,9 @@ func TestManifestRefusesAnotherSubject(t *testing.T) {
 		{"file", func(m *Manifest) { m.Files["script/test/dsh-upgrade.py"] = "other" }, "script/test/dsh-upgrade.py"},
 		{"tree", func(m *Manifest) { m.Trees["images/tools/dsh"] = "other" }, "images/tools/dsh"},
 		{"baseline", func(m *Manifest) { m.BaselineSHA256 = "other" }, "baseline.jsonl"},
-		{"platform", func(m *Manifest) { m.GOARCH = "amd64" }, "recorded on"},
+		// The other platform, derived rather than named: a literal "amd64" is a no-op on
+		// an amd64 runner, which is exactly how this row failed on CI and passed here.
+		{"platform", func(m *Manifest) { m.GOARCH = otherArch(m.GOARCH) }, "recorded on"},
 		{"python", func(m *Manifest) { m.Python = "Python 3.9.0" }, "python3"},
 		{"dropped", func(m *Manifest) { delete(m.Files, "go.mod") }, "go.mod"},
 	}
@@ -643,3 +645,11 @@ func TestManifestRefusesAnotherSubject(t *testing.T) {
 
 var _ = io.EOF
 var _ = json.Marshal
+
+// otherArch is a GOARCH that is not this one.
+func otherArch(arch string) string {
+	if arch == "amd64" {
+		return "arm64"
+	}
+	return "amd64"
+}
