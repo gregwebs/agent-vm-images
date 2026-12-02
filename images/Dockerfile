@@ -23,7 +23,7 @@ RUN --mount=from=recipe-contract-bin,target=/tmp/recipe-contract-context,ro \
 
 
 LABEL org.opencontainers.image.title="agent-vm coding-agent-free base"
-LABEL org.opencontainers.image.description="Debian 13 building block with Node 22, pnpm, Python, Docker prerequisites and diagnostic utilities."
+LABEL org.opencontainers.image.description="Debian 13 building block with Node 22, pnpm, Python, Docker engine with buildx and diagnostic utilities."
 LABEL org.agent-vm.version.pnpm="11.11.0"
 # The two pinned third-party artifacts (#96). The gate cross-checks each value
 # against images/artifacts/<name>.json, so a pin refresh that misses the label
@@ -114,9 +114,11 @@ RUN --mount=type=bind,source=install-pnpm.sh,target=/tmp/install-pnpm.sh,ro \
 
 # fuse-overlayfs accommodates downstream overlay-root guests. Docker is not
 # auto-started: runtime callers choose whether they need a daemon.
+# docker-buildx is only a Recommends of docker.io, but BuildKit builds (RUN
+# --mount, COPY --chmod, images/build.sh itself) refuse to run without it.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-        docker.io docker-cli \
+        docker.io docker-cli docker-buildx \
         containerd runc \
         fuse-overlayfs \
         iptables \
@@ -141,6 +143,7 @@ RUN set -e \
  && echo "== HARD requirements ==" \
  && dockerd --version >/dev/null \
  && docker --version >/dev/null \
+ && docker buildx version >/dev/null \
  && containerd --version >/dev/null \
  && runc --version >/dev/null \
  && ssh -V >/dev/null 2>&1 \
