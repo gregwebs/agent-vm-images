@@ -124,7 +124,7 @@ mkdir -p "$scratch/home" "$scratch/tmp"
 
 record_python() {
   # $1 is the destination. cwd is the repository root, as the suite expects.
-  "${outer[@]}" python3 "$root/script/test/dsh-upgrade-differential.py" --out "$1" --census "$tool"
+  "${outer[@]}" python3 "$root/script/test/dsh-upgrade-parity.py" --out "$1" --census "$tool"
 }
 
 record_go() {

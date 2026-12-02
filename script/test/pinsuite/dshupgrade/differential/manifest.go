@@ -47,7 +47,7 @@ var subjectFiles = []string{
 	"vendor/modules.txt",
 	"script/test/dsh-upgrade.py",
 	"script/test/fixtures/dsh/upgrade-tools.py",
-	"script/test/dsh-upgrade-differential.py",
+	"script/test/dsh-upgrade-parity.py",
 	"script/test/standard-node-consumers-self-test.py",
 	"script/test/standard-node-consumers.sh",
 	"script/test/standard-node-consumers.py",

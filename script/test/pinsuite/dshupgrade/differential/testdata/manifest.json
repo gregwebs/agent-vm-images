@@ -16,7 +16,7 @@
     "images/standard/Dockerfile": "25be6b8bdaea4b5205bb1f515428508990ca3d89696d08cf15c913a96e848257",
     "images/tools/pnpm-host-manager.py": "62e6fb7336e783e76141b925b775025009980811782b4909e698adc696826695",
     "images/tools/pnpm-project.py": "085e583ee7faf2bbbc540a42f5b59662f5e5e46fd56b4ec3d552194a4052909e",
-    "script/test/dsh-upgrade-differential.py": "89dfa2e0c3d05b7980916145c7368c1628fe7dcf0cf7f3419584b69694e555f4",
+    "script/test/dsh-upgrade-parity.py": "89dfa2e0c3d05b7980916145c7368c1628fe7dcf0cf7f3419584b69694e555f4",
     "script/test/dsh-upgrade.py": "40b0ebc7e0910d3184738e42c3a7354b47096815ee0001dc788effbb4d6b07b6",
     "script/test/fixtures/dsh/upgrade-tools.py": "c6bdf5ad15cace50ed4af81ed62edaf4ad71246f54aa4945b65d6afa1be25c31",
     "script/test/host-watchdog.py": "6545fb31d19ff4aed845cd844036bfd0ff34e8c3c0d70b45048c734cb713f621",
