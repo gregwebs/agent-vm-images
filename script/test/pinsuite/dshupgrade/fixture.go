@@ -19,6 +19,18 @@
 // floor and must not look like one that did; and a run that grades no rotation
 // fails outright, which closes every filter shape this suite does not detect.
 //
+// What the Python cross-run used to catch, and no longer does. Until #267 the same
+// rows ran in two independently written harnesses against the same entry point, and
+// the second harness was a second opinion about the fixture: a manager graph edit, an
+// npm reply, a git `ls-files` resolution, a seed byte, an environment variable or a
+// seam spelled differently in one of them showed up as one suite red and the other
+// green. #267 made that comparison exact for one commit -- every one of the Python
+// suite's 88 invocations, inputs and outputs, against this suite's, byte for byte
+// after a stated normalisation -- and deleted it with the Python. Nothing compares
+// this fixture with an independent one now. Every expectation below is a committed
+// claim about the Go program, checked by this suite alone, and a fixture defect that
+// agrees with a product defect is no longer caught by a second fixture.
+//
 // Every path handed to a program is absolute, the suite root is resolved before
 // anything is staged in it, every absence is an `os.Lstat` at a path, and a
 // required record is read through an accessor that refuses a missing, unreadable
@@ -168,8 +180,6 @@ var suite = struct {
 	helper       string
 	python       string
 	census       census
-	ordinals     map[string]int
-	ordinalsMu   sync.Mutex
 }{}
 
 // census counts the cases that ran, one rotation at a time.
@@ -245,33 +255,6 @@ func (c *census) finish() (int, int, []error) {
 			"no rotation ran: nothing graded %d %s, so the floor was never measured", caseFloor, caseWord(caseFloor)))
 	}
 	return c.graded, c.rotations, c.failures
-}
-
-// rotation is the rotation this invocation is part of: one while the first
-// iteration is running, two after it was graded, and so on.
-func (c *census) rotation() int {
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
-	return c.rotations + 1
-}
-
-// rotationCount is how many rotations were graded, for the record's trailer.
-func (c *census) rotationCount() int {
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
-	return c.rotations
-}
-
-// nextOrdinal is the ordinal of one case's next invocation within one rotation.
-func nextOrdinal(rotation int, name string) int {
-	suite.ordinalsMu.Lock()
-	defer suite.ordinalsMu.Unlock()
-	if suite.ordinals == nil {
-		suite.ordinals = map[string]int{}
-	}
-	key := fmt.Sprintf("%d/%s", rotation, name)
-	suite.ordinals[key]++
-	return suite.ordinals[key]
 }
 
 // rosterDiff is the completed set against the roster, both sorted.

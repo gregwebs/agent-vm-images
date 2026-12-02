@@ -15,6 +15,9 @@
 // that expected 1. A violation cannot -- the suite fails any run whose log holds
 // one, whatever its status.
 //
+// It was ported from `script/test/fixtures/dsh/upgrade-tools.py`, deleted with it; the
+// paragraphs above are the design as it now stands, not a claim of parity with that file.
+//
 // The personas are the package manager (`pnpm-fixture`), npm, go, git, cp, rm,
 // the `avm-pin` and `recipe-build` recorders, and docker and python3, which hand
 // over to the consumers' self-test's own fakes so the focused gate's daemon and

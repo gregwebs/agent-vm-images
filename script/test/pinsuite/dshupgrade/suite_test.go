@@ -109,10 +109,6 @@ func runMain(m *testing.M) int {
 	flag.Parse()
 	filtered := selectedSubset()
 	status := m.Run()
-	if err := recordTrailer(); err != nil {
-		fmt.Fprintf(os.Stderr, "dshupgrade: cannot close the record: %v\n", err)
-		status = 1
-	}
 	switch {
 	case filtered && os.Getenv(partialRunAcknowledgement) != "1":
 		fmt.Fprintf(os.Stderr,

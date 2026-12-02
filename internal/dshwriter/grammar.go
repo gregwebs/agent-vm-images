@@ -17,41 +17,41 @@
 // only a different message is recorded there.
 //
 //	rule                                                    witness
-//	argv grammar: VERSION, --pnpm once, one Cordis option    TestGrammar; dsh-upgrade.py duplicate/missing/unknown
+//	argv grammar: VERSION, --pnpm once, one Cordis option    TestGrammar; pinsuite/dshupgrade TestRefusals/duplicate, /missing, /unknown
 //	an option-looking value is refused                       TestGrammar
-//	runtime injection is refused before any child            dsh-upgrade.py "runtime injection is refused before any child"
-//	the CI refusal is scoped to the real manager             dsh-upgrade.py "the CI refusal is scoped to the real manager"
-//	the base pin is the reviewed 11.11.0                     dsh-upgrade.py "an unreviewed base manager is refused"
-//	--pnpm equals the base; an empty value means "unset"     dsh-upgrade.py "pnpm12", "an empty --pnpm is the base pin" and the host-checkout row
-//	packageManager (owned by the dsh project reader)         dsh-upgrade.py "packageManager disagreement is refused on both paths"
+//	runtime injection is refused before any child            pinsuite/dshupgrade TestRules/runtime-injection
+//	the CI refusal is scoped to the real manager             pinsuite/dshupgrade TestRules/ci-refusal, /ci-refusal-scoped
+//	the base pin is the reviewed 11.11.0                     pinsuite/dshupgrade TestRules/unsupported-base
+//	--pnpm equals the base; an empty value means "unset"     pinsuite/dshupgrade TestRefusals/pnpm12, TestRules/pnpm-empty and TestHostCheckout/host-checkout
+//	packageManager (owned by the dsh project reader)         pinsuite/dshupgrade TestRules/package-manager-mismatch
 //	                                                         (unchanged map: the reader first, prepare-lock behind it;
 //	                                                          changed map: the reader only)
-//	the refusals precede the native adapter and every child  dsh-upgrade.py host-checkout row (recipe-build event; the compile
+//	the refusals precede the native adapter and every child  pinsuite/dshupgrade TestHostCheckout/host-checkout (recipe-build event; the compile
 //	                                                         is not observable in the fixture, stated as the weaker claim)
-//	the guard, contract-dir and pnpm-lock check              dsh-upgrade.py "default"
-//	the scratch, HOME/XDG redirect, DOCKER_CONFIG kept        dsh-upgrade.py docker-config rows
-//	the PNPM_CONFIG_* policy                                  script/test/fixtures/dsh/upgrade-tools.py (manager asserts it)
-//	the npm metadata query is private and bounded            dsh-upgrade.py "query-failure"
-//	the resolver and metadata argv name the package           dsh-upgrade.py resolver assertions in "default"
-//	the tentative stage, host manager, version check         dsh-upgrade.py "default" and "manager12"
-//	the Cordis derivation and the propose route              dsh-upgrade.py "proposal"
-//	a relative caller path is resolved once                  dsh-upgrade.py "a relative Cordis path is resolved against the caller"
-//	the reviewed map decides the graph                        dsh-upgrade.py "reviewed map decides an ambiguous family"
-//	both resolutions                                         dsh-upgrade.py "changed-selection-reviewed-map"
-//	check-final, the node_modules check, the focused gate    dsh-upgrade.py "node_modules after lock generation is refused" (real gate)
-//	the label stays one owner, driven through the entry point dsh-upgrade.py "a duplicated Dockerfile label is refused"
-//	the report is printed only after a decided 0             dsh-upgrade.py publication signal rows
-//	the pre-publication signal owns the run                  dsh-upgrade.py "a pre-publication signal ends the child and removes the scratch";
+//	the guard, contract-dir and pnpm-lock check              pinsuite/dshupgrade TestSuccess/default
+//	the scratch, HOME/XDG redirect, DOCKER_CONFIG kept        pinsuite/dshupgrade TestDockerClientConfig/*
+//	the PNPM_CONFIG_* policy                                  pinsuite/dshupgrade/upgradetools (a missing flag is a violation)
+//	the npm metadata query is private and bounded            pinsuite/dshupgrade TestRefusals/query-failure
+//	the resolver and metadata argv name the package           pinsuite/dshupgrade TestSuccess/default (exactly one query per role)
+//	the tentative stage, host manager, version check         pinsuite/dshupgrade TestSuccess/default and TestRefusals/manager12
+//	the Cordis derivation and the propose route              pinsuite/dshupgrade TestCordis/proposal
+//	a relative caller path is resolved once                  pinsuite/dshupgrade TestRules/relative-cordis
+//	the reviewed map decides the graph                        pinsuite/dshupgrade TestCordis/reviewed-ambiguity
+//	both resolutions                                         pinsuite/dshupgrade TestRefresh/changed-selection-reviewed-map
+//	check-final, the node_modules check, the focused gate    pinsuite/dshupgrade TestRules/lock-installed-tree (real gate)
+//	the label stays one owner, driven through the entry point pinsuite/dshupgrade TestRules/duplicate-label
+//	the report is printed only after a decided 0             pinsuite/dshupgrade TestPublicationWindows P1-P5
+//	the pre-publication signal owns the run                  pinsuite/dshupgrade TestPrePublicationSignals/pre-publication-signal;
 //	                                                         publication: TestGuardSignalEndsTheChildGroupAndRemovesTheScratch
-//	a cancelled child does not decide the status              dsh-upgrade.py "a child cancelled by the signal does not decide the status"
-//	the ownership word adjudicates who decides                dsh-upgrade.py "a pre-adoption signal leaves the publication no outcome";
+//	a cancelled child does not decide the status              pinsuite/dshupgrade TestPrePublicationSignals/pre-publication-signal-term-error
+//	the ownership word adjudicates who decides                pinsuite/dshupgrade TestPrePublicationSignals/adoption-race;
 //	                                                         publication: TestGuardForwardsASignalTheTransactionOwns
-//	forwarding kills retained child groups first              dsh-upgrade.py "a forwarded signal still ends retained child groups";
+//	forwarding kills retained child groups first              pinsuite/dshupgrade TestPrePublicationSignals/signal-leaves-descendant;
 //	                                                         publication: TestGuardForwardsAfterEndingRetainedGroups
 //	adoption happens after preparation                        publication: TestTransactionSurvivesASignalBeforePreparation
 //	a live handler over a failed preparation                  publication: TestGuardAdoptedPreparationFailureIsReported
 //	the grace bounds the group, not one leader                dshwriter: TestDeadlineGraceBoundsTheGroup, TestDeadlineGraceBoundsALeaderThatIgnoresTerm
-//	the grace outlasts a nested helper's escalation           dsh-upgrade.py "the outer grace outlasts the nested helper escalation"
+//	the grace outlasts a nested helper's escalation           pinsuite/dshupgrade TestPrePublicationSignals/nested-manager-escalation
 //	record before kill: a commit cannot win in the grace      publication: TestRecordBeforeKillStopsACommit
 //	the work directory is created and registered in one step  publication: TestGuardRemovesRegisteredScratch
 //	the commit removes with delivery live, then drains        publication: TestCommitRemovalSurvivesASignal, TestFinishBeforeExitDrainsAPendingSignal

@@ -44,7 +44,7 @@ const timerSelector = "@deepseek-ai/dsh>@deepseek-ai/cordis-plugin-timer"
 // the funnel's rule (see run): a run that reaches the publication carries the
 // configured gate's own line.
 const fastGate = `#!/usr/bin/env bash
-# Publication-only fixture: see the fast_gate note in script/test/dsh-upgrade.py.
+# Publication-only fixture: see the fast_gate note in dshupgrade/case.go.
 set -euo pipefail
 printf 'fast-gate-consumers: %s docker-config=%s\n' "$*" "${DOCKER_CONFIG-<unset>}"
 `
@@ -74,10 +74,9 @@ type caseFixture struct {
 	contract       string
 	tools          string
 	env            map[string]string
-	// copiesBefore is the copy log's identity before a run, and record is the
-	// pending differential cell; both are unexported state of one invocation.
+	// copiesBefore is the copy log's identity before a run: unexported state of one
+	// invocation, used to tell "this run published" from "a previous leg did".
 	copiesBefore os.FileInfo
-	record       *recordCell
 }
 
 // newCase stages one case directory. The directory is removed first, with 0700
@@ -222,18 +221,7 @@ func (f *caseFixture) caseEnv() map[string]string {
 		}
 		environment[name] = value
 	}
-	// The case's PATH is the fixture bin directory and then the PATH the suite was
-	// started with. `go test` is not that: it prepends the selected toolchain's bin
-	// directory and this harness's own shim directory to the test process's PATH, so
-	// reading os.Getenv here would give the child a PATH the Python suite never saw
-	// and the environment delta would differ in every cell. The driver names its own
-	// PATH for the duration of the differential; the variable is parity-only and is
-	// deleted with the differential.
-	outerPath := os.Getenv("PATH")
-	if recorded := os.Getenv("AGENT_VM_DSHUPGRADE_OUTER_PATH"); recorded != "" {
-		outerPath = recorded
-	}
-	environment["PATH"] = f.tools + string(os.PathListSeparator) + outerPath
+	environment["PATH"] = f.tools + string(os.PathListSeparator) + os.Getenv("PATH")
 	environment["TMPDIR"] = f.root
 	environment["AGENT_VM_FIXTURE_ROOT"] = f.root
 	environment["AGENT_VM_FIXTURE_PNPM"] = filepath.Join(f.tools, "pnpm-fixture")
@@ -245,14 +233,6 @@ func (f *caseFixture) caseEnv() map[string]string {
 	environment["DSH_TEST_AVM_PIN"] = suite.writer
 	environment["AVM_PIN_FIXTURE_CAPTURE"] = f.capture
 	environment["AVM_FAKE_STATE"] = f.state
-	// Parity with the Python suite's environment, and nothing reads it: the
-	// differential's environment delta requires it, so it is deleted with the
-	// differential (commit E).
-	targets := make([]orderedjson.Value, 0, len(f.targets))
-	for _, target := range f.targets {
-		targets = append(targets, orderedjson.Value(target))
-	}
-	environment["DSH_TEST_TARGETS"] = string(orderedjson.Compact(targets))
 	environment["DSH_TEST_PYTHON"] = suite.python
 	// A product fetch reached by a mistake must fail closed instead of leaving the
 	// host, so the three proxy variables point at a closed port.
@@ -317,7 +297,7 @@ func (f *caseFixture) cleanCheckout() {
 // fail a root-run test; this case is run as a normal user, as #138 was.
 func (f *caseFixture) readOnlyScratch() {
 	script := fmt.Sprintf(`#!/usr/bin/env bash
-# Publication-only fixture: see the fast_gate note in script/test/dsh-upgrade.py.
+# Publication-only fixture: see the fast_gate note in dshupgrade/case.go.
 set -euo pipefail
 for scratch in %s/dsh-upgrade.*; do
   mkdir -p "$scratch/locked"
@@ -326,8 +306,7 @@ for scratch in %s/dsh-upgrade.*; do
 done
 printf 'fast-gate-consumers: %%s docker-config=%%s\n' "$*" "${DOCKER_CONFIG-<unset>}"
 `, f.root)
-	// No chmod: the Python row wrote the text over the copied gate and left the mode
-	// alone, and the pre-run census compares modes.
+	// No chmod: the gate is invoked through bash, and the copied file keeps its mode.
 	harness.WriteFile(f.t, filepath.Join(f.root, "script/test/standard-node-consumers.sh"), []byte(script))
 }
 

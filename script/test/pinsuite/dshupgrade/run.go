@@ -53,10 +53,8 @@ type outcome struct {
 func (f *caseFixture) run(inv invocation) outcome {
 	f.t.Helper()
 	f.prepareRun()
-	spec, argv := f.spec(inv)
-	f.startRecord(spec, argv)
+	spec, _ := f.spec(inv)
 	result := harness.Run(f.t, spec)
-	f.finishRecord(result.Status, result.Output)
 	f.validate(result.Output, inv, f.createdCopies())
 	return f.outcome(result.Status, result.Output)
 }
@@ -90,8 +88,7 @@ func (f *caseFixture) runUntilMarker(inv invocation, marker string, what string)
 func (f *caseFixture) runUntil(inv invocation, ready func(*harness.Process) bool, missing string) outcome {
 	f.t.Helper()
 	f.prepareRun()
-	spec, argv := f.spec(inv)
-	f.startRecord(spec, argv)
+	spec, _ := f.spec(inv)
 	process := harness.Start(f.t, spec)
 	deadline := time.Now().Add(120 * time.Second)
 	reached := false
@@ -111,7 +108,6 @@ func (f *caseFixture) runUntil(inv invocation, ready func(*harness.Process) bool
 	}
 	process.Signal(syscall.SIGTERM)
 	result := process.Wait(f.t)
-	f.finishRecord(result.Status, result.Output)
 	f.validate(result.Output, inv, f.createdCopies())
 	return f.outcome(result.Status, result.Output)
 }

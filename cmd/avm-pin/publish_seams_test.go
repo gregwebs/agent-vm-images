@@ -7,7 +7,7 @@ package main
 // are over the compiled bytes and the parser's grammar, so a seam that leaked into the
 // shipped binary fails here even if nothing calls it. The seam's own behaviour is held
 // by the shell suites that drive it (script/test/upgrade-scripts.sh,
-// script/test/dsh-upgrade.py, script/test/opencode-pnpm-upgrade.sh).
+// script/test/pinsuite/dshupgrade, script/test/opencode-pnpm-upgrade.sh).
 
 import (
 	"bytes"
