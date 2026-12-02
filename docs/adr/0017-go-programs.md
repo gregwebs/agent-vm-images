@@ -394,6 +394,81 @@ one are different artefacts, while a record a row requires is read through an ac
 that fails on a missing, unreadable or empty one instead of reading as "". #194's intermittent `EPERM` in
 the `sandbox-error` row is a named case citing the issue, never a skip.
 
+**The dsh preparation and install harness is Go (#266).** `script/test/dsh-prepare-lock.sh` is
+deleted and 53 of its 54 cases keep their names in `script/test/pinsuite/dshpreparelock`, over
+`pinsuite/harness` and importing nothing under `internal`; the 54th (`refresh-noop`) repeats
+another's argv and assertions exactly and is dropped rather than ported, #226's option-looking
+prefix is a case that freezes today's defect instead of fixing it, and five harness controls are
+the last: the package's own skip scan, which reads the syntax tree so a skip cannot hide in a
+method value and refuses a `reflect` import by its decoded path; the control over that scan; the
+control over the manager record's binding; the store-recording control; and the
+recovery-validation control. 60 in all, graded against that roster every rotation, and a run that
+grades no rotation at all is a failure rather than an empty pass.
+
+Three of those controls exist because the first attempts at the same assertions compared outputs
+of the code under test with other outputs of the code under test, and the last round of that
+comparison was spelling. The fake manager parses its own argv the way a manager does -- options
+stop at `--`, `--opt VALUE` and `--opt=VALUE` are one option, the last occurrence wins, a trailing
+option with no value is refused rather than keeping the earlier one -- and records the store it
+would use. Which scratch is this invocation's is not a driver value either: the manager records
+every child the invocation created under the fixture root the suite owns, links included, and
+resolves it, so HOME, the four XDG roots, TMPDIR and the store are each required to be inside that
+one child as spelled, as resolved *and* free of a link -- a `store` or a `cache` that is a symlink
+to a shared directory keeps its spelling and changes where the bytes go, and a decoy scratch link
+is refused by name rather than certified.
+
+Each rule has the row that only it can refuse, and the pull request's table says so.
+`TestStoreRecording`'s `home-normalised` (`<scratch>/./home`) and `store-wrong-sibling`
+(`<scratch>/cache`) are the two spelling witnesses: their resolution is this invocation's own, so
+deleting a spelling comparison accepts them. `home-wrong-sibling` and `home-elsewhere` are refused
+by the resolution and link rules instead. `TestRecoveryValidation` is the recovery rule,
+`TestFactBinding` the record-binding and shortfall rule, and `TestSkipScan` the no-skip scan.
+
+The check is not a step a row remembers: `checkManagerState` is the only statement of the
+private-state rule, `runEntry` and `startEntry` run a shipped entry point and check it, `entry.Wait`
+checks before a row can see a result, and every *accessor* that returns manager evidence --
+`managerCalls`, `managerLines`, `callValue`, `callFacts`, `installCall`, `recordedEnv`,
+`recordedEnvValues`, `requireSeed` -- calls the validator first. That funnel is a property of the
+accessors, not a boundary: the fixture and the rows live in one package, so a row that reads the
+record file or `entry.process` directly can still obtain evidence the validator has not seen. The fix
+is a package boundary -- the record, the fake process and the validation move into
+`script/test/pinsuite/dshpreparelock/fixture`, exposing only validated values and keeping the record
+paths to itself -- and it is not done; a new row must go through the accessors, and a direct read is
+a defect of the row. The same holds for the source scan
+this replaced: it was deleted rather than repaired, because a scan for "who calls the harness" cannot
+be made sound.
+
+Each call's record is a terminated block, written before the work so a call the envelope kills still
+has one, and the block count must equal the number of invocations: a call whose environment was
+never recorded fails there instead of passing unchecked, and the shortfall is reported as a whole
+sentence rather than with a negative count. What a call learns later -- the payload it installed --
+is recorded in a fact block that names that call, and the parser accepts it only inside that call's
+window, once per call, once per key: a fact whose call's successor is open, or whose window has
+closed, is refused rather than attributed to a neighbour. For the *last* call there is no
+successor marker, so its facts are validated against the record's shape and not against when the
+process wrote them; that is a stated limit. The layout rows read `payload-manifest`,
+`payload-bin-entries`, `payload-bin-symlink`, `payload-dir` and `private-manager` from the install
+call's own facts -- the coupling a rename in the fake manager has to keep -- and `TestFactBinding` is
+the control over the binding and over the shortfall wording. The two signal rows assert the one record
+a killed call can carry, its working directory written before the work, because anything the manager
+learns afterwards may be lost to the kill.
+
+Everything real stays real: `project.py` and the shared module authorize and publish, the composed
+helper runs the policy and the staged graph's validation, the committed `check-runtime.mjs` owns
+the installed layout, and the status-3 row reaches an incomplete rollback through the real code
+path (a read-only prefix makes the forward write and the restore fail). The one fake is the
+package manager, confined to the fixture root, which keeps recording its argv, its environment,
+the store it would use and the payload it installed, and stays a shell program because it is a
+child of `run-pnpm.sh` and the property under test is what the driver and the envelope do with a
+manager's argv, streams and status. `npm`/`pnpm`/`npx` on the child's PATH are still sentinels.
+The suite carries a second knob the gate never sets: `AGENT_VM_DSHPREPARELOCK_WITNESS_STUB=1`
+replaces the composed helper with a program that exits 0, so every case whose subject is that
+helper must be red. A case that still passes there has no witness -- which is how two cases that
+only asserted "exit 0 and write nothing" were found before either was run against the real helper
+-- and the five cases whose subject runs *before* the helper (the entry point's own prefix, source
+and contract-dir refusals) are witnessed by deleting that rule instead, as are the controls whose
+subject is this package's own assertions.
+
 `recipe-contract dsh-install`, `dsh-prepare-lock` and `dsh-verify` replace the
 policy in `images/tools/dsh/{install-dsh.sh,prepare-lock.sh,verify-dsh.sh}`, which
 remain as entry points that resolve the composed helper through the shared

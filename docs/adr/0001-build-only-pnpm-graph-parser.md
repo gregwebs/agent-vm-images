@@ -243,7 +243,7 @@ the committed parser corpus against the retired oracle.
 | 7 | `python3 /tmp/avm-75/parity/compare.py --oracle … --binary …` | 98 exact, 83 diagnostic-only, 0 failures over every fixture × verb × kind, the environment matrix, `dsh-lock-update` and the derivation |
 | 8 | `node script/test/pnpm-lock-inputs.mjs` | both PASS lines, including the B2 raw-manifest refresh regression |
 | 9 | `node script/test/pnpm-migration-ledger.mjs --check` | matches its generator; the regenerated ledger differs only in `provenance.graphReader` |
-| 10 | `python3 script/test/dsh-project.py`, `bash script/test/dsh-prepare-lock.sh`, `bash script/test/dsh-verify.sh`, `/bin/bash script/test/upgrade-scripts.sh` | all pass |
+| 10 | `python3 script/test/dsh-project.py`, `go test ./script/test/pinsuite/dshpreparelock`, `go test ./script/test/pinsuite/dshverify`, `/bin/bash script/test/upgrade-scripts.sh` | all pass (the two dsh shell suites this row named were retired by #265 and #266; the Go suites stand in) |
 | 11 | `(cd script/test/image-sources && RUSTUP_TOOLCHAIN=1.98.1 cargo test --locked && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings)` | 30 tests pass, fmt clean, no warnings |
 | 12 | `actionlint .github/workflows/*.yml` | clean |
 | 13 | `bash script/test/contracts.sh --guard-only` | passes (30 Rust tests included) |

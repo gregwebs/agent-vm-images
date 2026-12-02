@@ -35,7 +35,7 @@ prefix, and `every_dsh_locked_package_carries_integrity` is the root/archive SRI
 guard), Go's `TestCommittedDshCheckFinal`, and `recipe-contract dsh-install` at build time.
 `bash script/build/base-inputs.sh --check` proves only that these inputs are not
 base inputs. The fixture suites (`pnpm-lock-inputs.mjs`, `pinsuite/dshverify`,
-`dsh-prepare-lock.sh`) run `check` on their own fixtures, not on this project. The
+`pinsuite/dshpreparelock`) run `check` on their own fixtures, not on this project. The
 Pi/bridge rows are **not** in it: the generator emits the
 dsh slice only, there is no consumer table behind it, and a Pi/bridge projection
 would need its own recorded measurements (manager transcripts and script payload
