@@ -3,8 +3,8 @@
 Editable Docker sources, independent of the agent-vm launcher:
 
 - **Base:** Debian 13, Bash, Node 22 (pinned release archive), GitHub CLI
-  (pinned release archive), Python, Docker prerequisites, diagnostic
-  utilities, zellij and pinned pnpm. No coding-agent CLI or fixed guest account.
+  (pinned release archive), Python, Docker engine with buildx (daemon not
+  started), diagnostic utilities, zellij and pinned pnpm. No coding-agent CLI or fixed guest account.
 - **Standard:** the base plus dsh, Pi, Codex, OpenCode, Claude, Copilot and agy;
   inherited base pnpm and Pi's two image-owned extension packages (the Claude
   bridge and the Antigravity provider) are also mandatory, as are zsh and the
