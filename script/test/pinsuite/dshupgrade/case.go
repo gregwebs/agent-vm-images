@@ -178,6 +178,21 @@ func (f *caseFixture) stageDerivation(repository string) {
 	}
 }
 
+// fixtureNames are every name a case's PATH must answer with the fixture, so that no
+// host executable can stand in for one: the fake's personas, the manager seam's
+// second copy, and the two manager sentinels (`pnpm`, `npx`) that record a violation
+// and exit 9. A name not here is a host tool the product genuinely needs (bash, jq,
+// timeout, ps, sleep, sha256sum); that list is declared in `hostTools` and a control
+// asserts the two lists are disjoint and that each fixture name resolves inside the
+// case's own bin directory.
+var fixtureNames = []string{
+	"npm", "pnpm", "npx", "pnpm-fixture", "cp", "rm", "docker", "python3", "git", "go", "avm-pin",
+}
+
+// hostTools are the names a case deliberately lets fall through to the host, with the
+// product's reason for each. They are the only names that may.
+var hostTools = []string{"bash", "jq", "timeout", "ps", "sleep", "sha256sum"}
+
 // stageTools installs the one fake binary and the names it answers under.
 func (f *caseFixture) stageTools() {
 	f.tools = filepath.Join(f.root, "bin")
@@ -186,7 +201,7 @@ func (f *caseFixture) stageTools() {
 	}
 	installed := filepath.Join(f.tools, "upgrade-tools")
 	copyRegular(f.t, suite.tools, installed)
-	for _, tool := range []string{"npm", "pnpm-fixture", "cp", "docker", "python3", "git", "go", "rm", "avm-pin"} {
+	for _, tool := range fixtureNames {
 		if err := os.Symlink("upgrade-tools", filepath.Join(f.tools, tool)); err != nil {
 			f.t.Fatalf("cannot install %s: %v", tool, err)
 		}

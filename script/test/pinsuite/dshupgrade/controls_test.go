@@ -8,6 +8,7 @@ import (
 	"go/printer"
 	"go/token"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -340,6 +341,36 @@ func TestFixtureToolsAreOffline(t *testing.T) {
 		if scanned == 0 {
 			t.Fatal("the scan read no source, so it is green over nothing")
 		}
+		// The PATH boundary, proved rather than assumed: for every name the fixture
+		// answers, a child resolving it through this case's PATH must get the case's own
+		// link -- not a host executable of the same name. A case whose PATH let `npx`
+		// through executed the host's and recorded four real invocations, one of them on
+		// a leg that asserts no child started.
+		fixture := newCase(t, "sentinel-boundary")
+		for _, name := range fixtureNames {
+			resolved, err := exec.LookPath(filepath.Join(fixture.tools, name))
+			if err != nil {
+				t.Fatalf("%s is not installed in the case's bin directory: %v", name, err)
+			}
+			if filepath.Dir(resolved) != fixture.tools {
+				t.Fatalf("%s resolves to %s, which is outside the case's bin directory", name, resolved)
+			}
+		}
+		// And the exempted names are exactly the declared list: a name that falls
+		// through to the host without a reason here is the defect above.
+		declared := map[string]bool{}
+		for _, name := range hostTools {
+			declared[name] = true
+		}
+		for _, name := range fixtureNames {
+			if declared[name] {
+				t.Fatalf("%s is both a fixture name and an exempted host tool", name)
+			}
+		}
+		if len(declared) != len(hostTools) {
+			t.Fatalf("the exempted list has duplicate entries: %v", hostTools)
+		}
+
 		// The control rows: the same scan over sources it must and must not refuse.
 		rows := []struct {
 			name   string

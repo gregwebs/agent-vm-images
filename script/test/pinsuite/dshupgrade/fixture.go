@@ -19,17 +19,19 @@
 // floor and must not look like one that did; and a run that grades no rotation
 // fails outright, which closes every filter shape this suite does not detect.
 //
-// What the Python cross-run used to catch, and no longer does. Until #267 the same
-// rows ran in two independently written harnesses against the same entry point, and
-// the second harness was a second opinion about the fixture: a manager graph edit, an
-// npm reply, a git `ls-files` resolution, a seed byte, an environment variable or a
-// seam spelled differently in one of them showed up as one suite red and the other
-// green. #267 made that comparison exact for one commit -- every one of the Python
-// suite's 88 invocations, inputs and outputs, against this suite's, byte for byte
-// after a stated normalisation -- and deleted it with the Python. Nothing compares
-// this fixture with an independent one now. Every expectation below is a committed
-// claim about the Go program, checked by this suite alone, and a fixture defect that
-// agrees with a product defect is no longer caught by a second fixture.
+// What two harnesses used to catch, and no longer do. Before #267 the Python suite was
+// the only harness for this workflow. During the port, this suite and that one ran as
+// two independently written harnesses against the same entry point, and the Python one
+// was a second opinion about the fixture: a manager graph edit, an npm reply, a git
+// `ls-files` resolution, a seed byte, an environment variable or a seam spelled
+// differently in one of them showed up as one suite red and the other green. For one
+// commit the parity harness made that comparison exact -- every one of the Python
+// suite's 88 invocations, inputs and outputs, against this suite's, byte for byte after
+// a stated normalisation -- and then the Python suite and the instrument were deleted
+// together. Nothing compares this fixture with an independent one now: every
+// expectation below is a committed claim about the Go program, checked by this suite
+// alone, and a fixture defect that agrees with a product defect is no longer caught by
+// a second fixture.
 //
 // Every path handed to a program is absolute, the suite root is resolved before
 // anything is staged in it, every absence is an `os.Lstat` at a path, and a
