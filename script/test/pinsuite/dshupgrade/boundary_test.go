@@ -119,6 +119,7 @@ func requireClosedPath(t *testing.T) {
 // refused, each naming what is wrong.
 func requireDockerStateShapes(t *testing.T) {
 	t.Helper()
+	fixture := newCase(t, "state-shapes")
 	rows := []struct {
 		name  string
 		body  string
@@ -136,7 +137,13 @@ func requireDockerStateShapes(t *testing.T) {
 		{"volume-left", `{"containers": [], "volume": "v"}`, "left a volume behind", false},
 	}
 	for _, row := range rows {
-		problems := dockerStateProblems([]byte(row.body))
+		// Through requireClean itself -- the function the rows call -- so the control is
+		// not exercising a helper its caller might not reach. A read-and-discard inside
+		// requireClean must redden here.
+		harness.WriteFile(t, fixture.state, []byte(row.body))
+		recorder := &recordingReporter{}
+		fixture.requireCleanWith(recorder)
+		problems := recorder.messages
 		if row.clean {
 			if len(problems) != 0 {
 				t.Fatalf("%s: a clean state was refused: %v", row.name, problems)

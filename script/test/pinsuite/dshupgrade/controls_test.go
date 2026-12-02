@@ -322,38 +322,26 @@ func TestOwnerLinesControl(t *testing.T) {
 func TestFixtureToolsAreOffline(t *testing.T) {
 	runCase(t, func(t *testing.T) {
 		// The closure, not this package's files: a blank `net/http` import in a package
-		// the binary links (the registry, say) is a network import too, and reading only
-		// `upgradetools/*.go` could not see it. `go list -deps` is the repo's precedent
-		// for this question (TestAVMPinDoesNotLinkTheDshStagePackage).
+		// the binary links (the registry, say) is a network import too. `go list -deps`
+		// answers the question about the *closure*, and `-f '{{.ImportPath}}'` keeps the
+		// answer to one path per line, so there is no stream decoding to get wrong.
 		repository := harness.Repository(t)
-		command := exec.Command("go", "list", "-deps", "-json", "./script/test/pinsuite/dshupgrade/upgradetools")
+		command := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}",
+			"./script/test/pinsuite/dshupgrade/upgradetools")
 		command.Dir = repository
 		command.Env = append(os.Environ(), "GOFLAGS=-mod=vendor", "GOTOOLCHAIN=go1.27.3")
 		output, err := command.Output()
 		if err != nil {
 			t.Fatalf("cannot list the fixture binary's dependencies: %v", err)
 		}
-		scanned := 0
-		decoder := json.NewDecoder(bytes.NewReader(output))
-		for decoder.More() {
-			var entry struct {
-				ImportPath string
-				Standard   bool
-			}
-			if err := decoder.Decode(&entry); err != nil {
-				t.Fatalf("cannot decode go list output: %v", err)
-			}
-			scanned++
-			if entry.Standard {
-				continue
-			}
-			if entry.ImportPath == "net" || strings.HasPrefix(entry.ImportPath, "net/") ||
-				entry.ImportPath == "crypto/tls" {
-				t.Errorf("the fixture binary links %s, and it is offline: no persona may reach the network", entry.ImportPath)
-			}
-		}
-		if scanned == 0 {
+		packages := strings.Fields(string(output))
+		if len(packages) == 0 {
 			t.Fatal("the closure scan read no package, so it is green over nothing")
+		}
+		for _, path := range packages {
+			if path == "net" || strings.HasPrefix(path, "net/") || path == "crypto/tls" {
+				t.Errorf("the fixture binary links %s, and it is offline: no persona may reach the network", path)
+			}
 		}
 
 		// The source scan stays as the control over the closure scan: the same
