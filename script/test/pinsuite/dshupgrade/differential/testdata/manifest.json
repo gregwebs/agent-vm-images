@@ -1,0 +1,35 @@
+{
+  "baseline_sha256": "0c5cfbfa3b86ba9c560f9ae6c249fde88f90f3408d19ef1bb3eb39d1d59a2daf",
+  "invocations": 88,
+  "case_dirs": 80,
+  "pass_lines": 49,
+  "goos": "darwin",
+  "goarch": "arm64",
+  "python3": "Python 3.15.0",
+  "sources": {
+    "avm-pin": "5bdd4077b1faab0b01f967504dce2966ddafdfb96c17ba3d4e8af757a5a1cfca",
+    "recipe-contract": "0753ccada122b0ed7f6ff54c79345bde80e5ecfc8d0c845eaa9e11d4da827f80"
+  },
+  "files": {
+    "go.mod": "70438eaf31b42cdfcf6ca735749c7bea94af70baeeb4c59dba85272c03feec8a",
+    "go.sum": "2f88a17e45ad2289805f4f8cc134a489e86004b563393e2c9f378d88727fcbce",
+    "images/standard/Dockerfile": "25be6b8bdaea4b5205bb1f515428508990ca3d89696d08cf15c913a96e848257",
+    "images/tools/pnpm-host-manager.py": "62e6fb7336e783e76141b925b775025009980811782b4909e698adc696826695",
+    "images/tools/pnpm-project.py": "085e583ee7faf2bbbc540a42f5b59662f5e5e46fd56b4ec3d552194a4052909e",
+    "script/test/dsh-upgrade-differential.py": "89dfa2e0c3d05b7980916145c7368c1628fe7dcf0cf7f3419584b69694e555f4",
+    "script/test/dsh-upgrade.py": "40b0ebc7e0910d3184738e42c3a7354b47096815ee0001dc788effbb4d6b07b6",
+    "script/test/fixtures/dsh/upgrade-tools.py": "c6bdf5ad15cace50ed4af81ed62edaf4ad71246f54aa4945b65d6afa1be25c31",
+    "script/test/host-watchdog.py": "6545fb31d19ff4aed845cd844036bfd0ff34e8c3c0d70b45048c734cb713f621",
+    "script/test/standard-node-consumers-self-test.py": "f8dd10e823aeda97bc624740b04aaf33615da8836160a4f65971dc8139ba3a42",
+    "script/test/standard-node-consumers.py": "feba155b6f8234cd9eb6e4ebe00d516f4427f67dd6e208d83e6ac7ff42bbbfe9",
+    "script/test/standard-node-consumers.sh": "1e15153eab30e8e0a58fea699f9204f64526a71f240c3875dd1aaee2a4a8f415",
+    "script/test/standard-node-dsh.py": "37948749c66c05f446c237358cec097a91e3133ade809210b5713796b4f5635c",
+    "vendor/modules.txt": "5ee1bc1f4e8978565c2eead84648161874f75e301af7f1743da9a5fd47ce7758"
+  },
+  "trees": {
+    "images/pnpm": "7ded8c2daa2b688363026d71e770d8d1998c0c3f70ad2ee2204bf5518a73d2f6",
+    "images/tools/dsh": "ebc727f0a6036cba11ddf35008b67ae72f54356b8fda5bf0a30c22e4dd92d3e4",
+    "script/build": "f01b4b7a0ad44d085bd6ee093388b7dc5e8fbf8fabd3beccff4c49b6b4862249",
+    "script/test/fixtures/pnpm-lock/derivation": "9f028d30d8a267bb0837747d060cc5f3da77f71cce9d192bedc60c87a9a8f012"
+  }
+}
