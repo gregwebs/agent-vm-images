@@ -592,3 +592,8 @@ func withExtra(object *orderedjson.Object) *orderedjson.Object {
 func (f *caseFixture) entryPointArgv(args []string) []string {
 	return append([]string{"dsh-upgrade", "--project", f.prefix}, args...)
 }
+
+// entryPointOf is that argv as the recorder joins it.
+func (f *caseFixture) entryPointOf(args []string) string {
+	return strings.Join(f.entryPointArgv(args), " ")
+}

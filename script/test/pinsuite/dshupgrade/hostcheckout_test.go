@@ -119,16 +119,20 @@ func TestHostCheckout(t *testing.T) {
 	})
 }
 
-// requireFirstEventIsAVMPin is L2's second half: each leg's first event is the
-// policy handing itself to the writer, so a leg that began with a build would be
-// visible here rather than only in a reader's head.
+// requireFirstEventIsAVMPin is L2's second half: each leg's *first* event is the policy
+// handing itself to the writer, and it is identified by its full recorded argv, so a leg
+// that began with a build -- or with a nested recorder invocation -- is visible here
+// rather than only in a reader's head.
 func requireFirstEventIsAVMPin(t *testing.T, what string, out outcome) {
 	t.Helper()
 	if len(out.events) == 0 {
 		t.Fatalf("%s recorded no events at all", what)
 	}
-	if !isEntryPoint(out.events[0]) {
-		t.Fatalf("%s begins with %s %s, not the policy's own invocation",
-			what, out.events[0].Kind, string(out.events[0].Value))
+	// Equality of the full recorded argv, not a prefix: a nested `avm-pin dsh-upgrade …`
+	// placed first is the same family and a different process, and a prefix test would
+	// accept it.
+	if got := eventArgvOf(out.events[0]); got != out.entryPoint {
+		t.Fatalf("%s begins with %s %s (%q), not the policy's own invocation %q",
+			what, out.events[0].Kind, string(out.events[0].Value), got, out.entryPoint)
 	}
 }

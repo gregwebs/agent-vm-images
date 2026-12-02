@@ -385,23 +385,24 @@ func requireObject(t *testing.T, value orderedjson.Value, where string) *ordered
 	return object
 }
 
-// entryPointInvocation is the argv value the entry point records for itself: the
-// recorder joins its arguments with one space, and the policy passes `dsh-upgrade
-// --project <prefix>` before the caller's own argv.
-const entryPointPrefix = "dsh-upgrade "
-
-// isEntryPoint reports whether an event is the entry point's own invocation. Identity
-// by *invocation*, not by kind: a second `avm-pin` call (a `--help`, say) has the same
-// kind as the entry point, so a kind test cannot tell them apart.
-func isEntryPoint(event eventlog.Event) bool {
+// The rule every event comparison in this suite follows.
+//
+// An event identifies a process only by its **full recorded argv**; a kind identifies a
+// class, and a prefix identifies a family. Nothing else may stand in. A nested
+// `avm-pin dsh-upgrade --help` is the same kind and the same prefix as the entry point
+// and a different process, so a kind test or a prefix test removes it from the child
+// list instead of counting it -- which is a false green over every row that says no
+// child ran.
+// eventArgv is the recorder's joined argv, which is how an invocation is identified.
+func eventArgv(event eventlog.Event) (string, bool) {
 	if event.Kind != eventlog.KindAVMPin {
-		return false
+		return "", false
 	}
 	var argv []string
 	if err := json.Unmarshal(event.Value, &argv); err != nil || len(argv) != 1 {
-		return false
+		return "", false
 	}
-	return strings.HasPrefix(argv[0], entryPointPrefix)
+	return argv[0], true
 }
 
 // children are the events of every fixture-mediated child the run started,
@@ -417,10 +418,15 @@ func isEntryPoint(event eventlog.Event) bool {
 // `curl --version` on a closed PATH (status 127, the child cannot run at all).
 func children(out outcome) []eventlog.Event {
 	var started []eventlog.Event
+	removed := false
 	for _, event := range out.events {
-		if !isEntryPoint(event) {
-			started = append(started, event)
+		if !removed {
+			if argv, isRecorder := eventArgv(event); isRecorder && argv == out.entryPoint {
+				removed = true
+				continue
+			}
 		}
+		started = append(started, event)
 	}
 	return started
 }
@@ -444,17 +450,16 @@ func requireOnlyEntryPointEvents(t *testing.T, out outcome, wantArgv []string) {
 		t.Fatalf("the refused run recorded %d events, want exactly the entry point's own invocation (%s)",
 			len(out.events), strings.Join(wantArgv, " "))
 	}
-	if !isEntryPoint(out.events[0]) {
-		t.Fatalf("the run's only event is %s %s, not the entry point's own invocation",
-			out.events[0].Kind, string(out.events[0].Value))
+	if got, want := eventArgvOf(out.events[0]), strings.Join(wantArgv, " "); got != want {
+		t.Fatalf("the run's only event is %s %s (%q), want the entry point's own invocation %q",
+			out.events[0].Kind, string(out.events[0].Value), got, want)
 	}
-	var recorded []string
-	if err := json.Unmarshal(out.events[0].Value, &recorded); err != nil || len(recorded) != 1 {
-		t.Fatalf("the entry point's event value is not the joined argv: %s", string(out.events[0].Value))
-	}
-	if got, want := recorded[0], strings.Join(wantArgv, " "); got != want {
-		t.Fatalf("the entry point was invoked as %q, want %q", got, want)
-	}
+}
+
+// eventArgvOf is eventArgv or the empty string, for a message that prints what it got.
+func eventArgvOf(event eventlog.Event) string {
+	argv, _ := eventArgv(event)
+	return argv
 }
 
 // childKinds names the kinds a run started, for a "no fixture-mediated child" failure.

@@ -177,13 +177,49 @@ func (r *recordingReporter) Fatalf(format string, args ...any) {
 // argv and must write at least one event -- a violation counts, because a refused call
 // is still a recorded call. `rm` was the counterexample: it exec'd the real program
 // and recorded nothing, so a fixture-mediated `rm` before a refusal was invisible.
+// personaKind is the event kind each persona writes when its call is answered. A
+// violation is an event too, so the control also requires the kind: removing a persona's
+// normal recorder and leaving its refusal would otherwise satisfy "records something".
+var personaKind = map[string]eventlog.Kind{
+	"pnpm-fixture": eventlog.KindPNPM,
+	"npm":          eventlog.KindNPM,
+	"go":           eventlog.KindGo,
+	"git":          eventlog.KindGit,
+	"cp":           eventlog.KindCP,
+	"rm":           eventlog.KindRM,
+	"docker":       eventlog.KindDocker,
+	"python3":      eventlog.KindPython3,
+	"avm-pin":      eventlog.KindAVMPin,
+	"recipe-build": eventlog.KindRecipeBuild,
+}
+
+// personaProbe is an argv each persona answers with its own recorder. A probe that the
+// persona refuses is not the claim being checked: "every fixture call is recorded" is
+// about the calls the fixture *answers*.
+var personaProbe = map[string][]string{
+	"pnpm-fixture": {"--version"},
+	"npm":          {"view", "@deepseek-ai/dsh", "dist-tags", "versions", "--json"},
+	"go":           {"version", "/x/go1.27.3"},
+	"git":          {"status"},
+	"cp":           {"a", "b"},
+	"rm":           {"-f", "/tmp/nonexistent-267"},
+	"docker":       {"context", "show"},
+	"python3":      {"-c", "pass"},
+	"avm-pin":      {"--help"},
+	"recipe-build": {"--help"},
+}
+
 func requireEveryPersonaRecorded(t *testing.T) {
 	t.Helper()
 	fixture := newCase(t, "persona-events")
 	for _, persona := range fixturenames.Personas {
 		harness.WriteFile(t, fixture.log, nil)
+		probe, known := personaProbe[persona]
+		if !known {
+			t.Fatalf("the persona %s has no probe, so the claim it records is unchecked", persona)
+		}
 		harness.Run(t, harness.Spec{
-			Argv:  []string{filepath.Join(fixture.tools, persona), "version"},
+			Argv:  append([]string{filepath.Join(fixture.tools, persona)}, probe...),
 			Dir:   fixture.root,
 			Env:   fixture.env,
 			Clean: true,
@@ -194,6 +230,11 @@ func requireEveryPersonaRecorded(t *testing.T) {
 		}
 		if len(log.Events) == 0 {
 			t.Fatalf("the persona %s recorded nothing: a fixture-mediated call that leaves no event is invisible to every row", persona)
+		}
+		want := personaKind[persona]
+		if got := log.Events[0].Kind; got != want {
+			t.Fatalf("the persona %s recorded a %q event (%s), want %q: the trivial probe must exercise the persona's own recorder, not its refusal",
+				persona, got, string(log.Events[0].Value), want)
 		}
 	}
 }

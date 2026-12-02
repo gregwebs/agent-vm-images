@@ -35,6 +35,10 @@ type outcome struct {
 	status int
 	output string
 	events []eventlog.Event
+	// entryPoint is the argv this case built for the recorder: `dsh-upgrade --project
+	// <prefix>` and the row's own arguments. `children` removes exactly the event that
+	// matches it, and nothing else that merely looks like the entry point.
+	entryPoint string
 }
 
 // run starts the entry point and waits for it, then validates before returning:
@@ -56,7 +60,7 @@ func (f *caseFixture) run(inv invocation) outcome {
 	spec, _ := f.spec(inv)
 	result := harness.Run(f.t, spec)
 	f.validate(result.Output, inv, f.createdCopies())
-	return f.outcome(result.Status, result.Output)
+	return f.outcome(result.Status, result.Output, inv)
 }
 
 // runUntilPaused starts the entry point and delivers SIGTERM at the window the
@@ -109,7 +113,7 @@ func (f *caseFixture) runUntil(inv invocation, ready func(*harness.Process) bool
 	process.Signal(syscall.SIGTERM)
 	result := process.Wait(f.t)
 	f.validate(result.Output, inv, f.createdCopies())
-	return f.outcome(result.Status, result.Output)
+	return f.outcome(result.Status, result.Output, inv)
 }
 
 // prepareRun resets the two pieces of state every invocation starts from: the
@@ -196,13 +200,13 @@ func (f *caseFixture) gateSuccessLine() string {
 }
 
 // outcome reads the log and returns the validated values.
-func (f *caseFixture) outcome(status int, output string) outcome {
+func (f *caseFixture) outcome(status int, output string, inv invocation) outcome {
 	f.t.Helper()
 	log, err := eventlog.Read(f.log)
 	if err != nil {
 		f.t.Fatalf("%v", err)
 	}
-	return outcome{status: status, output: output, events: log.Events}
+	return outcome{status: status, output: output, events: log.Events, entryPoint: f.entryPointOf(inv.args)}
 }
 
 // copiesLog is the publication's own record of what it copied, at the path the
