@@ -36,7 +36,7 @@ func TestRules(t *testing.T) {
 			t.Fatalf("the run recorded no avm-pin event\n%s", out.output)
 		}
 		if started := children(out); len(started) != 0 {
-			t.Fatalf("the refused run started children: %v\n%s", childKinds(started), out.output)
+			t.Fatalf("the refused run started fixture-mediated children: %v\n%s", childKinds(started), out.output)
 		}
 		fixture.unchanged()
 		fixture.requireClean()
@@ -58,7 +58,7 @@ func TestRules(t *testing.T) {
 			t.Fatalf("the run recorded no avm-pin event\n%s", out.output)
 		}
 		if started := children(out); len(started) != 0 {
-			t.Fatalf("the refused run started children: %v\n%s", childKinds(started), out.output)
+			t.Fatalf("the refused run started fixture-mediated children: %v\n%s", childKinds(started), out.output)
 		}
 		fixture.unchanged()
 		fixture.requireClean()
@@ -102,7 +102,7 @@ func TestRules(t *testing.T) {
 			t.Fatalf("the run recorded no avm-pin event\n%s", out.output)
 		}
 		if started := children(out); len(started) != 0 {
-			t.Fatalf("the refused run started children: %v\n%s", childKinds(started), out.output)
+			t.Fatalf("the refused run started fixture-mediated children: %v\n%s", childKinds(started), out.output)
 		}
 		fixture.unchanged()
 		fixture.requireClean()

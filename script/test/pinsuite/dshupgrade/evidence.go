@@ -288,7 +288,7 @@ type reporter interface {
 }
 
 // requireClean is the fake docker client's state: no container and no volume.
-func (f *caseFixture) requireClean() { f.requireCleanWith(f.t) }
+func (f *caseFixture) requireClean() { f.requireCleanWith(f.fail) }
 
 // requireCleanWith is requireClean against a reporter, so a control can put each
 // shape to the function the rows actually call rather than to its helper.
@@ -385,9 +385,17 @@ func requireObject(t *testing.T, value orderedjson.Value, where string) *ordered
 	return object
 }
 
-// children are the events of every child the run started, in order. The policy's
-// own event is not a child: the avm-pin line is the entry point handing itself to
-// the writer.
+// children are the events of every child the run started *through this case's PATH*,
+// in order. The policy's own event is not a child: the avm-pin line is the entry point
+// handing itself to the writer.
+//
+// The limit, stated where the claim is read: the fixture records a child because the
+// PATH routed its name to the fixture, so a subject that execs an *absolute* path with
+// its own PATH is outside this boundary and no event, sentinel or closed PATH can see
+// it. Confinement at the OS level is #288; a userspace harness cannot make this claim
+// stronger. What it can do is keep the two directions it *can* see red -- the `npx`
+// sentinel (a PATH lookup routed to the fixture, which records a violation) and
+// `curl --version` on a closed PATH (status 127, the child cannot run at all).
 func children(out outcome) []eventlog.Event {
 	var started []eventlog.Event
 	for _, event := range out.events {
@@ -398,7 +406,7 @@ func children(out outcome) []eventlog.Event {
 	return started
 }
 
-// childKinds names the kinds a run started, for a "zero children" failure.
+// childKinds names the kinds a run started, for a "no fixture-mediated child" failure.
 func childKinds(events []eventlog.Event) []string {
 	kinds := make([]string, 0, len(events))
 	for _, event := range events {

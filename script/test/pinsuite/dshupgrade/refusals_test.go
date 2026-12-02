@@ -117,7 +117,7 @@ func TestRefusals(t *testing.T) {
 			if row.noStart {
 				for _, kind := range []eventlog.Kind{eventlog.KindNPM, eventlog.KindPNPM, eventlog.KindDocker} {
 					if hasKind(out.events, kind) {
-						t.Fatalf("the refused run started children: %v\n%s", childKinds(children(out)), out.output)
+						t.Fatalf("the refused run started fixture-mediated children: %v\n%s", childKinds(children(out)), out.output)
 					}
 				}
 			}

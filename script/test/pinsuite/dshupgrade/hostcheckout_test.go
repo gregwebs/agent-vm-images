@@ -73,7 +73,7 @@ func TestHostCheckout(t *testing.T) {
 		requireContains(t, leg3.output, "--pnpm must equal the reviewed base pin")
 		requireFirstEventIsAVMPin(t, "leg 3", leg3)
 		if refused := children(leg3); len(refused) != 0 {
-			t.Fatalf("the refused run started children: %v\n%s", childKinds(refused), leg3.output)
+			t.Fatalf("the refused run started fixture-mediated children: %v\n%s", childKinds(refused), leg3.output)
 		}
 		// No scratch left at the case root: the scratch lives directly under the case
 		// root because TMPDIR is the case, which legs 1-2 proved.

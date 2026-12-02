@@ -79,6 +79,10 @@ type caseFixture struct {
 	// copiesBefore is the copy log's identity before a run: unexported state of one
 	// invocation, used to tell "this run published" from "a previous leg did".
 	copiesBefore os.FileInfo
+	// fail is where a require helper reports. It is the case's *testing.T in a case,
+	// and a recorder in the control that drives requireClean with a bad state on
+	// purpose -- so the control exercises the public wrapper, not a seam beside it.
+	fail reporter
 }
 
 // newCase stages one case directory. The directory is removed first, with 0700
@@ -138,6 +142,7 @@ func newCase(t *testing.T, name string) *caseFixture {
 	fixture.state = filepath.Join(fixture.root, "docker.json")
 	// What the publication was handed, and the order in which it copied.
 	fixture.capture = filepath.Join(fixture.root, "capture")
+	fixture.fail = t
 	fixture.env = fixture.caseEnv()
 	return fixture
 }
@@ -264,8 +269,9 @@ func (f *caseFixture) caseEnv() map[string]string {
 		environment[name] = value
 	}
 	// One element, the case's own bin directory: a name that is not in it is not found,
-	// which is what makes "no child started" and "the host's program did not run"
-	// measurable rather than hopeful.
+	// which is what makes "no fixture-mediated child started" and "the host's program
+	// did not run" measurable rather than hopeful. It does not bound execution by
+	// absolute path: see the limit stated on `children` in evidence.go, and #288.
 	environment["PATH"] = f.tools
 	environment["TMPDIR"] = f.root
 	environment["AGENT_VM_FIXTURE_ROOT"] = f.root

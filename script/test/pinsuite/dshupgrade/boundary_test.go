@@ -142,7 +142,8 @@ func requireDockerStateShapes(t *testing.T) {
 		// requireClean must redden here.
 		harness.WriteFile(t, fixture.state, []byte(row.body))
 		recorder := &recordingReporter{}
-		fixture.requireCleanWith(recorder)
+		fixture.fail = recorder
+		fixture.requireClean()
 		problems := recorder.messages
 		if row.clean {
 			if len(problems) != 0 {
