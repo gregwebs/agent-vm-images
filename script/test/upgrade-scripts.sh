@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
-# Black-box tests for the tool-layer upgrade scripts
-# (images/tools/pi/upgrade-pi.sh, images/tools/dsh/upgrade-dsh.sh,
-# images/tools/pi/bridge/upgrade-bridge.sh) and the shared resolver they source
-# (script/build/npm-pin.sh).
+# Black-box tests for the tool-layer upgrade scripts that remain
+# (images/tools/pi/upgrade-pi.sh, images/tools/pi/bridge/upgrade-bridge.sh,
+# images/tools/pi/antigravity/upgrade-antigravity.sh) and the shared resolver they
+# source (script/build/npm-pin.sh).
+#
+# The dsh upgrade workflow is not here: it is a Go case table in
+# script/test/pinsuite/dshupgrade (#267), which drives images/tools/dsh/upgrade-dsh.sh
+# itself. The `dsh` staging below and its `dsh)` branches are unused by any row since
+# #263 and are left for a follow-up issue rather than removed here.
 #
 # No registry and no network: a fake `npm` first on PATH answers `view` from a
 # small fixture registry and, for `install --package-lock-only`, rewrites the
@@ -785,8 +790,6 @@ set -e
 assert_status_fail
 assert_contains "$RUN_OUTPUT" "runtime injection is unsupported"
 assert_files_unchanged pi
-
-python3 "$REPO_ROOT/script/test/dsh-upgrade.py"
 
 # --- the resolver itself: exact-version membership, npm's one-version shape --
 # The end-to-end cases above resolve the committed pin through the `latest`

@@ -494,7 +494,7 @@ func repin(t *testing.T, prefix string) {
 
 // reviewedMapBefore is the committed side of a reviewed-map upgrade: the
 // derivation fixture with a complete committed map and the effective declaration
-// edges that map is verified against (script/test/dsh-upgrade.py:73-89). The
+// edges that map is verified against (script/test/pinsuite/dshupgrade (TestCordis)). The
 // unmodified fixture is not a valid *before*: it has no overrides and a locked
 // project must carry the complete map.
 func reviewedMapBefore(t *testing.T) string {

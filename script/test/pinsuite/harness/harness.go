@@ -287,6 +287,13 @@ type Spec struct {
 	// developer's shell arrives with the child, so the absence cases name a clean
 	// environment instead of listing what they hope is unset.
 	Clean bool
+	// Combined sends stdout and stderr to one file, so the order of the two
+	// streams survives into Result.Output. A suite that compares the position of
+	// two lines -- a consumer harness's success line and the publication's report --
+	// cannot make that claim over two buffers read in whatever order the reader
+	// chooses. It is a file rather than a pipe so that a descendant inheriting the
+	// descriptor cannot hold Wait open.
+	Combined bool
 }
 
 // Result is everything a case asserts on: the status and the two streams.
@@ -296,6 +303,10 @@ type Result struct {
 	Status int
 	Stdout string
 	Stderr string
+	// Output is the combined stream when Spec.Combined was set: the two
+	// streams' bytes in the order they were written. Stdout and Stderr are empty
+	// then, so a case cannot read half the evidence and believe it is whole.
+	Output string
 }
 
 // Run executes a child process and captures its streams. A status other than
@@ -323,8 +334,20 @@ func run(r Reporter, spec Spec, timeout time.Duration) Result {
 		command.Stdin = strings.NewReader(spec.Stdin)
 	}
 	var stdout, stderr bytes.Buffer
-	command.Stdout = &stdout
-	command.Stderr = &stderr
+	var combined *os.File
+	if spec.Combined {
+		combined, err = os.CreateTemp("", "pinsuite-combined.")
+		if err != nil {
+			r.Fatalf("cannot create the combined output file: %v", err)
+		}
+		defer func() {
+			_ = combined.Close()
+			_ = os.Remove(combined.Name())
+		}()
+		command.Stdout, command.Stderr = combined, combined
+	} else {
+		command.Stdout, command.Stderr = &stdout, &stderr
+	}
 	result := Result{Argv: spec.Argv, Dir: spec.Dir}
 	if err := command.Start(); err != nil {
 		r.Fatalf("cannot start %s: %v", strings.Join(spec.Argv, " "), err)
@@ -334,6 +357,9 @@ func run(r Reporter, spec Spec, timeout time.Duration) Result {
 	select {
 	case err := <-done:
 		result.Stdout, result.Stderr = stdout.String(), stderr.String()
+		if spec.Combined {
+			result.Output = combinedText(r, combined)
+		}
 		if err == nil {
 			return result
 		}
@@ -380,13 +406,14 @@ func environment(spec Spec) []string {
 // needs the process before it exits, and one place that builds the environment
 // keeps the two from drifting apart.
 type Process struct {
-	command *exec.Cmd
-	argv    []string
-	dir     string
-	stdout  bytes.Buffer
-	stderr  bytes.Buffer
-	done    chan error
-	ended   chan struct{}
+	command  *exec.Cmd
+	argv     []string
+	dir      string
+	stdout   bytes.Buffer
+	stderr   bytes.Buffer
+	combined *os.File
+	done     chan error
+	ended    chan struct{}
 }
 
 // Start launches a child and returns it while it is still running.
@@ -414,7 +441,16 @@ func Start(r Reporter, spec Spec) *Process {
 	if spec.Stdin != "" {
 		process.command.Stdin = strings.NewReader(spec.Stdin)
 	}
-	process.command.Stdout, process.command.Stderr = &process.stdout, &process.stderr
+	if spec.Combined {
+		combined, err := os.CreateTemp("", "pinsuite-combined.")
+		if err != nil {
+			r.Fatalf("cannot create the combined output file: %v", err)
+		}
+		process.combined = combined
+		process.command.Stdout, process.command.Stderr = combined, combined
+	} else {
+		process.command.Stdout, process.command.Stderr = &process.stdout, &process.stderr
+	}
 	if err := process.command.Start(); err != nil {
 		r.Fatalf("cannot start %s: %v", strings.Join(spec.Argv, " "), err)
 	}
@@ -424,7 +460,14 @@ func Start(r Reporter, spec Spec) *Process {
 		process.done <- process.command.Wait()
 		close(process.ended)
 	}()
-	r.Cleanup(func() { process.stop(r) })
+	r.Cleanup(func() {
+		process.stop(r)
+		if process.combined != nil {
+			name := process.combined.Name()
+			_ = process.combined.Close()
+			_ = os.Remove(name)
+		}
+	})
 	return process
 }
 
@@ -491,6 +534,9 @@ func (p *Process) Wait(r Reporter) Result {
 	select {
 	case err := <-p.done:
 		result.Stdout, result.Stderr = p.stdout.String(), p.stderr.String()
+		if p.combined != nil {
+			result.Output = p.Output()
+		}
 		if err == nil {
 			return result
 		}
@@ -508,8 +554,36 @@ func (p *Process) Wait(r Reporter) Result {
 	}
 }
 
+// Output is the combined stream's bytes written so far. It exists for the cases
+// that wait for a line a running child prints: a case that reads the file cannot
+// race a buffer that is only filled when the child ends.
+func (p *Process) Output() string {
+	if p.combined == nil {
+		return ""
+	}
+	body, err := os.ReadFile(p.combined.Name())
+	if err != nil {
+		return ""
+	}
+	return string(body)
+}
+
+// combinedText reads the combined stream back after the child ended.
+func combinedText(r Reporter, combined *os.File) string {
+	r.Helper()
+	body, err := os.ReadFile(combined.Name())
+	if err != nil {
+		r.Fatalf("cannot read the combined output: %v", err)
+	}
+	return string(body)
+}
+
 // Report renders the command and its streams for a failure message.
 func (r Result) Report() string {
+	if r.Output != "" || (r.Stdout == "" && r.Stderr == "") {
+		return fmt.Sprintf("command: %s\nstatus: %d\noutput:\n%s",
+			strings.Join(r.Argv, " "), r.Status, strings.TrimRight(r.Output, "\n"))
+	}
 	return fmt.Sprintf("command: %s\nstatus: %d\nstdout:\n%s\nstderr:\n%s",
 		strings.Join(r.Argv, " "), r.Status, strings.TrimRight(r.Stdout, "\n"),
 		strings.TrimRight(r.Stderr, "\n"))

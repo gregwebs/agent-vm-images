@@ -469,6 +469,20 @@ only asserted "exit 0 and write nothing" were found before either was run agains
 and contract-dir refusals) are witnessed by deleting that rule instead, as are the controls whose
 subject is this package's own assertions.
 
+**The dsh upgrade harness is Go (#267).** `script/test/dsh-upgrade.py` and its fake
+`script/test/fixtures/dsh/upgrade-tools.py` are deleted. Each of the Python suite's 80 case
+directories is a Go case in `script/test/pinsuite/dshupgrade`, over `pinsuite/harness` and
+importing nothing under `internal`, and five controls make 85, graded against that roster
+every rotation; P1-P6 are named cases and the 20-cell rollback matrix is counted per
+rotation. The fake is one multi-call Go binary; docker and python3 still hand over to the
+consumers' self-test's Python fakes, because those are the one model of the focused gate's
+daemon and python3 is a prerequisite of the subject until #62. A call the fake refuses is a
+violation that fails the run, so a refusal row cannot pass on a fake's own exit 1. Before
+the deletion a frozen parity harness compared every one of the Python suite's 88 invocations
+with the Go suite's -- inputs and outputs, byte for byte after a stated normalisation, per
+rotation -- and was deleted with the Python: it was a port-time instrument, not ADR 0004's
+byte parity, and nothing re-checks the fixture against an independent one now.
+
 `recipe-contract dsh-install`, `dsh-prepare-lock` and `dsh-verify` replace the
 policy in `images/tools/dsh/{install-dsh.sh,prepare-lock.sh,verify-dsh.sh}`, which
 remain as entry points that resolve the composed helper through the shared
@@ -651,7 +665,8 @@ nested manager alive.
 `script/build/avm-pin.sh` builds or incrementally rebuilds the writer before any argv is
 parsed, so a refused invocation has already paid that build. The ordering rule the suites
 hold is about the upgrade's children — the recipe-contract build, the manager, npm, docker,
-git and python3 — and the host-checkout row records zero of them before a refusal. The
+git and python3 — and the host-checkout case of `pinsuite/dshupgrade` records zero of them
+before a refusal. The
 self-build is the price of one binary owning the policy, and it is stated here rather than
 counted as a violation.
 
