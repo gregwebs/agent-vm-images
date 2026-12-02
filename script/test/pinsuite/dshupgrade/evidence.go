@@ -1,0 +1,444 @@
+package dshupgrade
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/eventlog"
+	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/orderedjson"
+	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
+)
+
+// The three lines an undecided or incomplete outcome prints, and the one a failed
+// scratch removal prints. They are the owner's own words, so a case compares
+// them literally and reads the directory out of them rather than deriving it.
+const (
+	retainedPrefix = "recovery material retained at "
+	ownerPrefix    = "owner scratch retained at "
+	cleanupPrefix  = "owner scratch cleanup failed ("
+)
+
+// requireRecord reads a file a case asserts on, refusing a missing, unreadable or
+// empty one.
+//
+// An assertion green over an artefact that is missing, empty or the wrong shape
+// is the failure mode this accessor exists to prevent: a `copies.log` that does
+// not exist would otherwise yield an empty walk, which equals the walk of a
+// publication that copied nothing.
+func requireRecord(t interface {
+	Helper()
+	Fatalf(string, ...any)
+}, path string) []byte {
+	t.Helper()
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("the record %s is missing: %v", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("the record %s is not a regular file", path)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the record %s cannot be read: %v", path, err)
+	}
+	if len(body) == 0 {
+		t.Fatalf("the record %s is empty", path)
+	}
+	return body
+}
+
+// copies is the destination indices the publication's own copy hook recorded, in
+// order, for one kind of step.
+//
+// Every line must be one of the three documented shapes: an unrecognised line is
+// a failure rather than a line to skip, because a hook that started writing a
+// fourth shape would otherwise compare as a shorter walk.
+func (f *caseFixture) copies(kind string) []int {
+	f.t.Helper()
+	body := requireRecord(f.t, f.copiesLog())
+	indices := []int{}
+	for index, line := range strings.Split(strings.TrimRight(string(body), "\n"), "\n") {
+		fields := strings.Split(line, " ")
+		if len(fields) != 2 {
+			f.t.Fatalf("the copy log line %d is %q, want a step and one index", index+1, line)
+		}
+		step, position := fields[0], fields[1]
+		switch step {
+		case "backup", "publish", "restore":
+		default:
+			f.t.Fatalf("the copy log line %d names the unknown step %q", index+1, step)
+		}
+		number := 0
+		if _, err := fmt.Sscanf(position, "%d", &number); err != nil {
+			f.t.Fatalf("the copy log line %d has the index %q, which is not a number", index+1, position)
+		}
+		if step == kind {
+			indices = append(indices, number)
+		}
+	}
+	return indices
+}
+
+// copySteps is every step the copy log recorded, in order, as "step index". It is
+// what a case asserts on when the subject is the absence of a step.
+func (f *caseFixture) copySteps() []string {
+	f.t.Helper()
+	body := requireRecord(f.t, f.copiesLog())
+	steps := []string{}
+	for _, line := range strings.Split(strings.TrimRight(string(body), "\n"), "\n") {
+		if strings.TrimSpace(line) != "" {
+			steps = append(steps, line)
+		}
+	}
+	return steps
+}
+
+// destinations is the five targets the publication was handed, in order.
+func (f *caseFixture) destinations() []string {
+	f.t.Helper()
+	body := requireRecord(f.t, filepath.Join(f.capture, "destinations.json"))
+	var recorded []string
+	if err := json.Unmarshal(body, &recorded); err != nil {
+		f.t.Fatalf("the destinations record is not a JSON string list: %v", err)
+	}
+	return recorded
+}
+
+// ownerReport is the owner's own lines, split by what they say.
+type ownerReport struct {
+	retained string
+	owner    string
+	cleanup  []string
+}
+
+// ownerLines reads the owner's three lines and reports every way the output is
+// not zero-or-one-of-a-kind.
+//
+// A helper that folded a collection to its first element is how a case reports
+// "one line" over an output that printed two, so two lines of one kind is a
+// problem rather than "the first one", and a relative path is a problem: the
+// owner printed an absolute directory or it printed something else.
+func ownerLines(output string) (ownerReport, []string) {
+	var report ownerReport
+	var problems []string
+	for _, line := range strings.Split(output, "\n") {
+		switch {
+		case strings.HasPrefix(line, retainedPrefix):
+			if report.retained != "" {
+				problems = append(problems, fmt.Sprintf(`two %q lines must be refused`, retainedPrefix))
+				continue
+			}
+			path, problem := ownerPath(line, retainedPrefix)
+			if problem != "" {
+				problems = append(problems, problem)
+				continue
+			}
+			report.retained = path
+		case strings.HasPrefix(line, ownerPrefix):
+			if report.owner != "" {
+				problems = append(problems, fmt.Sprintf(`two %q lines must be refused`, ownerPrefix))
+				continue
+			}
+			path, problem := ownerPath(line, ownerPrefix)
+			if problem != "" {
+				problems = append(problems, problem)
+				continue
+			}
+			report.owner = path
+		case strings.HasPrefix(line, cleanupPrefix):
+			// `owner scratch cleanup failed (<reason>; <path> left behind)`.
+			report.cleanup = append(report.cleanup, line)
+		}
+	}
+	return report, problems
+}
+
+// ownerPath is one line's directory, which must be absolute.
+func ownerPath(line, prefix string) (string, string) {
+	path := strings.TrimPrefix(line, prefix)
+	path = strings.TrimSuffix(path, " left behind")
+	if !filepath.IsAbs(path) {
+		return "", fmt.Sprintf("the line %q does not name an absolute directory", line)
+	}
+	return path, ""
+}
+
+// ownerReportOrFail is ownerLines for a case.
+func ownerReportOrFail(t *testing.T, output string) ownerReport {
+	t.Helper()
+	report, problems := ownerLines(output)
+	for _, problem := range problems {
+		t.Fatalf("%s\n%s", problem, output)
+	}
+	return report
+}
+
+// observedScratch is every `<case>/dsh-upgrade.<digits>` that prefixes a string in
+// any event this run recorded: the scratch directories the run itself named.
+//
+// It replaces the Python suite's five checks for `pin-publish.*` at the case root,
+// which were vacuous: the publication's work directory lives inside the owner's
+// scratch, so a check at the root could never see it.
+func observedScratch(t *testing.T, events []eventlog.Event, root string) []string {
+	t.Helper()
+	found := map[string]bool{}
+	var scratch []string
+	var walk func(value any)
+	walk = func(value any) {
+		switch typed := value.(type) {
+		case string:
+			marker := root + string(os.PathSeparator)
+			at := strings.Index(typed, marker+"dsh-upgrade.")
+			if at < 0 {
+				return
+			}
+			rest := typed[at+len(marker):]
+			if cut := strings.IndexAny(rest, string(os.PathSeparator)); cut >= 0 {
+				rest = rest[:cut]
+			}
+			if !scratchName(rest) || found[rest] {
+				return
+			}
+			found[rest] = true
+			scratch = append(scratch, rest)
+		case map[string]any:
+			for _, item := range typed {
+				walk(item)
+			}
+		case []any:
+			for _, item := range typed {
+				walk(item)
+			}
+		}
+	}
+	for _, event := range events {
+		var decoded any
+		decoder := json.NewDecoder(strings.NewReader(string(event.Value)))
+		decoder.UseNumber()
+		if err := decoder.Decode(&decoded); err != nil {
+			t.Fatalf("an event's value is not JSON: %v", err)
+		}
+		walk(decoded)
+	}
+	sort.Strings(scratch)
+	return scratch
+}
+
+// scratchName reports whether a leaf is `dsh-upgrade.<digits>`.
+func scratchName(leaf string) bool {
+	if !strings.HasPrefix(leaf, "dsh-upgrade.") {
+		return false
+	}
+	digits := strings.TrimPrefix(leaf, "dsh-upgrade.")
+	if digits == "" {
+		return false
+	}
+	for _, character := range digits {
+		if character < '0' || character > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// requireScratchGone requires at least one scratch directory this run named, and
+// every one of them gone by `os.Lstat`.
+func requireScratchGone(t *testing.T, events []eventlog.Event, root string) {
+	t.Helper()
+	for _, problem := range scratchProblems(t, events, root) {
+		t.Fatalf("%s", problem)
+	}
+}
+
+// scratchProblems is the check requireScratchGone runs, as values: at least one
+// scratch directory this run named, and every one of them gone.
+func scratchProblems(t *testing.T, events []eventlog.Event, root string) []string {
+	t.Helper()
+	scratch := observedScratch(t, events, root)
+	if len(scratch) == 0 {
+		return []string{fmt.Sprintf("the run named no scratch directory under %s, so its absence is not measured", root)}
+	}
+	var problems []string
+	for _, path := range scratch {
+		if _, err := os.Lstat(path); err == nil {
+			problems = append(problems, fmt.Sprintf("the run's scratch %s survived", path))
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			problems = append(problems, fmt.Sprintf("cannot inspect %s: %v", path, err))
+		}
+	}
+	return problems
+}
+
+// requireClean is the fake docker client's state: no container and no volume.
+func (f *caseFixture) requireClean() {
+	f.t.Helper()
+	body := requireRecord(f.t, f.state)
+	var state struct {
+		Commands   []any  `json:"commands"`
+		Containers []any  `json:"containers"`
+		Volume     any    `json:"volume"`
+		Network    any    `json:"network"`
+	}
+	if err := json.Unmarshal(body, &state); err != nil {
+		f.t.Fatalf("the docker state is not JSON: %v", err)
+	}
+	if len(state.Containers) > 0 || state.Volume != nil {
+		f.t.Fatalf("the docker client left state behind: %s", strings.TrimSpace(string(body)))
+	}
+}
+
+// publishedWorkspace is the published workspace map, decoded through the composed
+// helper's own parser: the grammar has one owner.
+func (f *caseFixture) publishedWorkspace() *orderedjson.Object {
+	f.t.Helper()
+	helper := filepath.Join(f.nativeContract, "recipe-contract")
+	result := exec.Command(helper, "pnpm-yaml", f.targets[2])
+	body, err := result.Output()
+	if err != nil {
+		f.t.Fatalf("cannot read the published workspace: %v", err)
+	}
+	value, err := orderedjson.Decode(body)
+	if err != nil {
+		f.t.Fatalf("the published workspace is not JSON: %v", err)
+	}
+	return requireObject(f.t, value, "the published workspace")
+}
+
+// requireObject is the object, or a failure naming what was there instead.
+func requireObject(t *testing.T, value orderedjson.Value, where string) *orderedjson.Object {
+	t.Helper()
+	object, err := orderedjson.ObjectValue(value, where)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	return object
+}
+
+// children are the events of every child the run started, in order. The policy's
+// own event is not a child: the avm-pin line is the entry point handing itself to
+// the writer.
+func children(out outcome) []eventlog.Event {
+	var started []eventlog.Event
+	for _, event := range out.events {
+		if event.Kind != eventlog.KindAVMPin {
+			started = append(started, event)
+		}
+	}
+	return started
+}
+
+// childKinds names the kinds a run started, for a "zero children" failure.
+func childKinds(events []eventlog.Event) []string {
+	kinds := make([]string, 0, len(events))
+	for _, event := range events {
+		kinds = append(kinds, string(event.Kind))
+	}
+	return kinds
+}
+
+// hasKind reports whether a run started a child of one kind.
+func hasKind(events []eventlog.Event, kind eventlog.Kind) bool {
+	for _, event := range events {
+		if event.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// managerRoles is the classification sequence of the manager calls.
+func managerRoles(out outcome) []eventlog.Role {
+	var roles []eventlog.Role
+	for _, event := range out.events {
+		if event.Kind == eventlog.KindPNPM {
+			roles = append(roles, event.Role)
+		}
+	}
+	return roles
+}
+
+// npmQueries is every npm argv recorded under one role.
+func npmQueries(t *testing.T, out outcome, role eventlog.Role) [][]string {
+	t.Helper()
+	queries := [][]string{}
+	for _, event := range out.events {
+		if event.Kind != eventlog.KindNPM || event.Role != role {
+			continue
+		}
+		var argv []string
+		if err := json.Unmarshal(event.Value, &argv); err != nil {
+			t.Fatalf("an npm event's value is not an argv: %v", err)
+		}
+		queries = append(queries, argv)
+	}
+	return queries
+}
+
+// dockerConfigs is the client configuration directory of every docker call, with
+// nil for "the caller named none".
+func dockerConfigs(t *testing.T, out outcome) []*string {
+	t.Helper()
+	configs := []*string{}
+	for _, event := range out.events {
+		if event.Kind != eventlog.KindDocker {
+			continue
+		}
+		var value struct {
+			Args   []string `json:"args"`
+			Config *string  `json:"config"`
+		}
+		if err := json.Unmarshal(event.Value, &value); err != nil {
+			t.Fatalf("a docker event's value is not the recorded shape: %v", err)
+		}
+		configs = append(configs, value.Config)
+	}
+	return configs
+}
+
+// goCalls is every go argv recorded.
+func goCalls(t *testing.T, out outcome) [][]string {
+	t.Helper()
+	calls := [][]string{}
+	for _, event := range out.events {
+		if event.Kind != eventlog.KindGo {
+			continue
+		}
+		var argv []string
+		if err := json.Unmarshal(event.Value, &argv); err != nil {
+			t.Fatalf("a go event's value is not an argv: %v", err)
+		}
+		calls = append(calls, argv)
+	}
+	return calls
+}
+
+// requireOne is the exactly-one rule: a collection a case asserts "one" about must
+// have one element, so a helper cannot fold it to its first.
+func requireOne[T any](t *testing.T, items []T, what string) T {
+	t.Helper()
+	if len(items) != 1 {
+		t.Fatalf("%s is %d values, want exactly one", what, len(items))
+	}
+	return items[0]
+}
+
+// requireExactlyOneQuery is requireOne over an npm query role, with the failure
+// text naming the role and the queries.
+func requireExactlyOneQuery(t *testing.T, out outcome, role eventlog.Role) []string {
+	t.Helper()
+	queries := npmQueries(t, out, role)
+	if len(queries) != 1 {
+		t.Fatalf("npm %s queries %v, want exactly one", role, queries)
+	}
+	return queries[0]
+}
+
+var _ = harness.ReadFile
