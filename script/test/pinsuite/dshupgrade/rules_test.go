@@ -17,12 +17,12 @@ import (
 //
 // Every row leaves the five sources untouched and records the same event log, so a
 // rule that moves below a child is visible here rather than only in a review. Each
-// negative names its premise in place: "no child started" is only a measurement
+// negative names its premise in place: "no fixture-mediated child started" is only a measurement
 // over a run whose policy event is present, and "the gate did not run" is only one
 // over a run that reached the resolutions.
 func TestRules(t *testing.T) {
 	// 1. Runtime injection: a Node preload would make every later check
-	// untrustworthy, so it is refused before any child.
+	// untrustworthy, so it is refused before any fixture-mediated child.
 	run(t, "runtime-injection", func(t *testing.T) {
 		fixture := newCase(t, "runtime-injection")
 		fixture.env["NODE_OPTIONS"] = "--require=/tmp/evil.js"
@@ -31,7 +31,7 @@ func TestRules(t *testing.T) {
 			t.Fatalf("status %d, want 1\n%s", out.status, out.output)
 		}
 		requireContains(t, out.output, "runtime injection is unsupported")
-		// Premise: the policy ran, so the empty child list is a measurement.
+		// Premise: the policy ran, so the empty fixture-mediated child list is a measurement.
 		if !hasKind(out.events, eventlog.KindAVMPin) {
 			t.Fatalf("the run recorded no avm-pin event\n%s", out.output)
 		}

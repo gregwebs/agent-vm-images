@@ -1,5 +1,5 @@
 // Command upgradetools is the dsh upgrade fixture: one multi-call binary that
-// answers every child the shipped entry point starts.
+// answers every persona the shipped entry point starts through the case PATH.
 //
 // A persona is selected by the name it was invoked under (`filepath.Base(os.Args[0])`),
 // which is how the fixture installs itself: each case symlinks the names it needs

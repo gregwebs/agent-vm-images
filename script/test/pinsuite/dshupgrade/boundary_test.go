@@ -18,7 +18,7 @@ import (
 // directory. Every name the fixture answers and every host program the suite needs is
 // installed there; a name that is in neither is *not found* rather than "the host's".
 // That is the property: an open PATH let a host `npx` run four times, once on a leg
-// that asserts no child started, and no list named it because the list only
+// that asserts no fixture-mediated child started, and no list named it because the list only
 // enumerated what it expected.
 func requireClosedPath(t *testing.T) {
 	t.Helper()

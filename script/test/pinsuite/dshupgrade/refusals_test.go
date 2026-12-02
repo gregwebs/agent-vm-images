@@ -101,9 +101,10 @@ func TestRefusals(t *testing.T) {
 			if out.status != row.status {
 				t.Fatalf("status %d, want %d\n%s", out.status, row.status, out.output)
 			}
-			// The premise for every negative in this table: the policy ran at all.
-			// Without it a fixture that started nothing would satisfy "the refused
-			// run started children: []".
+			// The premise for every negative in this table: the policy ran at all, and it
+			// is the *only* thing that ran. The whole event list is asserted, not a
+			// filtered view of it: a fixture-mediated `python3` child before a refusal is
+			// a child, and a kind list would not have looked.
 			if !hasKind(out.events, eventlog.KindAVMPin) {
 				t.Fatalf("the run recorded no avm-pin event, so its refusals are not measured\n%s", out.output)
 			}
@@ -115,11 +116,7 @@ func TestRefusals(t *testing.T) {
 				requireAbsentText(t, out.output, line)
 			}
 			if row.noStart {
-				for _, kind := range []eventlog.Kind{eventlog.KindNPM, eventlog.KindPNPM, eventlog.KindDocker} {
-					if hasKind(out.events, kind) {
-						t.Fatalf("the refused run started fixture-mediated children: %v\n%s", childKinds(children(out)), out.output)
-					}
-				}
+				requireOnlyEntryPointEvents(t, out)
 			}
 			fixture.unchanged()
 			fixture.requireClean()

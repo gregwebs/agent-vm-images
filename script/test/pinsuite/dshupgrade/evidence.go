@@ -385,7 +385,7 @@ func requireObject(t *testing.T, value orderedjson.Value, where string) *ordered
 	return object
 }
 
-// children are the events of every child the run started *through this case's PATH*,
+// children are the events of every fixture-mediated child the run started,
 // in order. The policy's own event is not a child: the avm-pin line is the entry point
 // handing itself to the writer.
 //
@@ -404,6 +404,24 @@ func children(out outcome) []eventlog.Event {
 		}
 	}
 	return started
+}
+
+// requireOnlyEntryPointEvents asserts a refused run's *whole* event list: every event
+// must be the entry point's own recorder (`avm-pin`), the first must be that recorder,
+// and any other event fails naming it. A kind list ("no npm, pnpm or docker") is a
+// second reading of the grammar that the next persona is added to without anyone
+// noticing -- a fixture-mediated `python3` child before a refusal is exactly that.
+func requireOnlyEntryPointEvents(t *testing.T, out outcome) {
+	t.Helper()
+	if len(out.events) == 0 {
+		t.Fatalf("the run recorded no events at all, so its refusals are not measured")
+	}
+	for index, event := range out.events {
+		if event.Kind != eventlog.KindAVMPin {
+			t.Fatalf("the refused run recorded a %q event (number %d) %s: a refused run may start no fixture-mediated child",
+				event.Kind, index+1, string(event.Value))
+		}
+	}
 }
 
 // childKinds names the kinds a run started, for a "no fixture-mediated child" failure.

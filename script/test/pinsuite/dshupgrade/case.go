@@ -269,9 +269,11 @@ func (f *caseFixture) caseEnv() map[string]string {
 		environment[name] = value
 	}
 	// One element, the case's own bin directory: a name that is not in it is not found,
-	// which is what makes "no fixture-mediated child started" and "the host's program
-	// did not run" measurable rather than hopeful. It does not bound execution by
-	// absolute path: see the limit stated on `children` in evidence.go, and #288.
+	// which is what makes "no fixture-mediated child started" measurable rather than
+	// hopeful: a name is answered by the case's own copy or it is not found. A linked
+	// host tool is not a persona, so its invocation is not recorded at all -- that is
+	// the limit stated on `children` in evidence.go, not a claim that no program ran.
+	// It does not bound execution by absolute path either: see #288.
 	environment["PATH"] = f.tools
 	environment["TMPDIR"] = f.root
 	environment["AGENT_VM_FIXTURE_ROOT"] = f.root
