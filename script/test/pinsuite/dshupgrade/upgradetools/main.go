@@ -32,6 +32,7 @@ import (
 	"syscall"
 
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/eventlog"
+	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/fixturenames"
 )
 
 // The self-test that owns the fake docker client and the fake python3. The
@@ -84,7 +85,9 @@ func dispatch(name string, arguments []string) (int, error) {
 		fmt.Fprintf(os.Stderr, "upgrade-tools: %s\n", message)
 		return 9, nil
 	default:
-		return 0, fmt.Errorf("unexpected fake tool %q", name)
+		// The registry in `dshupgrade/fixturenames` is the one list of names this
+		// binary answers under; the suite installs and checks what it declares.
+		return 0, fmt.Errorf("unexpected fake tool %q (not one of %v)", name, fixturenames.All())
 	}
 }
 

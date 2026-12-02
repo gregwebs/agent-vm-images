@@ -68,3 +68,41 @@ func requireClosedPath(t *testing.T) {
 		}
 	}
 }
+
+// TestDockerStateShapes is the control for requireClean's shape check: `{}`, a file
+// missing one member, `{"containers":[]}`, an empty file and malformed JSON are all
+// refused, each naming what is wrong.
+func requireDockerStateShapes(t *testing.T) {
+	t.Helper()
+	rows := []struct {
+		name  string
+		body  string
+		want  string
+		clean bool
+	}{
+		{"clean", `{"commands": [], "containers": [], "volume": null, "network": null}`, "", true},
+		{"empty-object", `{}`, "no `containers` member", false},
+		{"only-containers", `{"containers": []}`, "no `volume` member", false},
+		{"zero-containers-key", `{"containers": [], "volume": null, "network": null}`, "", true},
+		{"empty-file", ``, "not a JSON object", false},
+		{"malformed", `{"containers": `, "not a JSON object", false},
+		{"wrong-type", `{"containers": 3, "volume": null}`, "not a list", false},
+		{"container-left", `{"containers": [{"id": "x"}], "volume": null}`, "left 1 container", false},
+		{"volume-left", `{"containers": [], "volume": "v"}`, "left a volume behind", false},
+	}
+	for _, row := range rows {
+		problems := dockerStateProblems([]byte(row.body))
+		if row.clean {
+			if len(problems) != 0 {
+				t.Fatalf("%s: a clean state was refused: %v", row.name, problems)
+			}
+			continue
+		}
+		if len(problems) == 0 {
+			t.Fatalf("%s: %s was accepted", row.name, row.body)
+		}
+		if !strings.Contains(strings.Join(problems, " "), row.want) {
+			t.Fatalf("%s: the refusal %v does not name %q", row.name, problems, row.want)
+		}
+	}
+}

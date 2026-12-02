@@ -286,19 +286,40 @@ func scratchProblems(t *testing.T, events []eventlog.Event, root string) []strin
 // requireClean is the fake docker client's state: no container and no volume.
 func (f *caseFixture) requireClean() {
 	f.t.Helper()
-	body := requireRecord(f.t, f.state)
-	var state struct {
-		Commands   []any `json:"commands"`
-		Containers []any `json:"containers"`
-		Volume     any   `json:"volume"`
-		Network    any   `json:"network"`
+	for _, problem := range dockerStateProblems(requireRecord(f.t, f.state)) {
+		f.t.Fatalf("%s", problem)
 	}
+}
+
+// dockerStateProblems is the check requireClean runs, as values, so a control can put
+// each shape to it. Both members must be *present* and of the expected shape before
+// they can be empty: a struct decode turns an absent member into nil, which made `{}`
+// and `{"containers":[]}` pass as "no state left behind".
+func dockerStateProblems(body []byte) []string {
+	var state map[string]any
 	if err := json.Unmarshal(body, &state); err != nil {
-		f.t.Fatalf("the docker state is not JSON: %v", err)
+		return []string{fmt.Sprintf("the docker state is not a JSON object: %v", err)}
 	}
-	if len(state.Containers) > 0 || state.Volume != nil {
-		f.t.Fatalf("the docker client left state behind: %s", strings.TrimSpace(string(body)))
+	containers, present := state["containers"]
+	if !present {
+		return []string{fmt.Sprintf("the docker state has no `containers` member: %s", strings.TrimSpace(string(body)))}
 	}
+	list, isList := containers.([]any)
+	if !isList {
+		return []string{fmt.Sprintf("the docker state's `containers` is %T, not a list", containers)}
+	}
+	volume, present := state["volume"]
+	if !present {
+		return []string{fmt.Sprintf("the docker state has no `volume` member: %s", strings.TrimSpace(string(body)))}
+	}
+	var problems []string
+	if len(list) > 0 {
+		problems = append(problems, fmt.Sprintf("the docker client left %d container(s) behind", len(list)))
+	}
+	if volume != nil {
+		problems = append(problems, fmt.Sprintf("the docker client left a volume behind: %v", volume))
+	}
+	return problems
 }
 
 // dockerState is the fake docker client's state file, through requireRecord.

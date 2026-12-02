@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/fixturenames"
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/orderedjson"
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
 )
@@ -186,9 +187,10 @@ func (f *caseFixture) stageDerivation(repository string) {
 // timeout, ps, sleep, sha256sum); that list is declared in `hostTools` and a control
 // asserts the two lists are disjoint and that each fixture name resolves inside the
 // case's own bin directory.
-var fixtureNames = []string{
-	"npm", "pnpm", "npx", "pnpm-fixture", "cp", "rm", "docker", "python3", "git", "go", "avm-pin",
-}
+// fixtureNames is the registry's list, not a second copy of it: a persona declared
+// there is installed here, and the boundary control checks every one. Deleting a name
+// from a hand-written copy would have made it unchecked while the control still passed.
+var fixtureNames = fixturenames.All()
 
 // hostTools are the host programs a case's PATH exposes *inside* the fixture bin. The
 // list is a record of what the suite needed, not holes punched in a boundary: each one
