@@ -51,6 +51,7 @@ fi
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/dshupgrade-differential.")
 # A failed run keeps its records, so the failure can be diagnosed from what the
 # recorder actually wrote rather than from a re-run.
+status=0
 trap 'status=$?; if [ "$status" -eq 0 ] && [ "${DSHUPGRADE_KEEP_RECORDS:-}" = "" ]; then rm -rf "$scratch"; else printf "%s: records kept in %s\n" "$(basename "$0")" "$scratch" >&2; fi' EXIT
 
 tool="$scratch/dshupgrade-differential"
@@ -141,8 +142,11 @@ case "$command" in
     ;;
   --check)
     record_python "$scratch/python.jsonl"
+    # freeze writes a manifest beside the baseline it just wrote, so `--check` gives
+    # it a scratch manifest: a check must not rewrite the committed one. (It did, once,
+    # which is how this line was found.)
     "$tool" freeze --root "$root" --records "$scratch/python.jsonl" \
-      --baseline "$scratch/baseline.jsonl" --manifest "$manifest"
+      --baseline "$scratch/baseline.jsonl" --manifest "$scratch/manifest.json"
     # Reproducibility: the recorder must re-take the committed baseline byte for
     # byte before the Go side is compared, so a Go match is a match against the
     # bytes that were recorded and reviewed.
