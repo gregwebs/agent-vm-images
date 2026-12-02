@@ -16,6 +16,16 @@
 #              is development mode, and it says in its own line that it is not a
 #              gate.
 #
+# Two artefacts, both scratch, and for one reason: a check must not write a tracked
+# file. `--freeze` writes the baseline and the manifest it is given; `--check` writes
+# both under the scratch directory and only *compares* the baseline with the committed
+# one, because a command whose name says "check" and whose effect is to rewrite the
+# recorded measurement is the same class as a test that writes into the source tree.
+# (It did, once, which is why this is written down.)
+#
+# The pinned PATH below is part of the recorded environment -- the header carries it --
+# so changing this list changes the baseline and means a re-freeze, deliberately.
+#
 # Nothing here decides what "the same" means: the census, the normaliser and the
 # comparator are packages with their own controls.
 set -euo pipefail
