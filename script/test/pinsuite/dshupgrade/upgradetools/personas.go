@@ -295,7 +295,11 @@ func recipeBuild(arguments []string) (int, error) {
 	if len(arguments) == 0 {
 		return 0, fmt.Errorf("the recipe-build wrapper was given no program to run")
 	}
-	if err := record(eventlog.KindRecipeBuild, "", []string{strings.Join(arguments, " ")}); err != nil {
+	// The event is the caller's arguments, not the wrapper's: the wrapper is handed the
+	// real script first (that is how it knows what to run), and the record is what the
+	// caller asked for, which is what the Python wrapper logged as "$*".
+	caller := arguments[1:]
+	if err := record(eventlog.KindRecipeBuild, "", []string{strings.Join(caller, " ")}); err != nil {
 		return 0, err
 	}
 	argv := []string{"/bin/bash"}

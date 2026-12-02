@@ -327,10 +327,9 @@ for scratch in %s/dsh-upgrade.*; do
 done
 printf 'fast-gate-consumers: %%s docker-config=%%s\n' "$*" "${DOCKER_CONFIG-<unset>}"
 `, f.root)
+	// No chmod: the Python row wrote the text over the copied gate and left the mode
+	// alone, and the pre-run census compares modes.
 	harness.WriteFile(f.t, filepath.Join(f.root, "script/test/standard-node-consumers.sh"), []byte(script))
-	if err := os.Chmod(filepath.Join(f.root, "script/test/standard-node-consumers.sh"), 0o755); err != nil {
-		f.t.Fatalf("cannot make the gate executable: %v", err)
-	}
 }
 
 // dockerfileWithLabel is the original Dockerfile with its dsh label fallback set

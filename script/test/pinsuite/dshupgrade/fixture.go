@@ -316,8 +316,10 @@ func rotationWord(count int) string {
 
 // run is t.Run with this suite's census: the body is one case, and it counts when
 // the body returns normally.
-func run(t *testing.T, name string, body func(*testing.T)) {
-	t.Run(name, func(t *testing.T) {
+// It returns whether the case's body returned true, which is how the rollback
+// matrix counts the cells that completed.
+func run(t *testing.T, name string, body func(*testing.T)) bool {
+	return t.Run(name, func(t *testing.T) {
 		suite.census.register(t.Name())
 		body(t)
 		suite.census.complete(t.Name())

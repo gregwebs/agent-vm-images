@@ -470,3 +470,6 @@ func requireExactlyOneQuery(t *testing.T, out outcome, role eventlog.Role) []str
 }
 
 var _ = harness.ReadFile
+
+// jsonUnmarshal decodes one fixture file into a value.
+func jsonUnmarshal(body []byte, value any) error { return json.Unmarshal(body, value) }
