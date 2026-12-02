@@ -41,6 +41,10 @@ import (
 const consumersSelfTest = "script/test/standard-node-consumers-self-test.py"
 
 func main() {
+	for _, problem := range registryProblems() {
+		fmt.Fprintf(os.Stderr, "upgrade-tools: %s\n", problem)
+		os.Exit(1)
+	}
 	name := filepath.Base(os.Args[0])
 	arguments := os.Args[1:]
 	status, err := dispatch(name, arguments)
@@ -50,45 +54,71 @@ func main() {
 	os.Exit(status)
 }
 
-// dispatch runs one persona. An error is a violation: the call is not one the
-// fixture can answer, so it is recorded as such and the process fails.
-func dispatch(name string, arguments []string) (int, error) {
-	switch name {
-	case "pnpm-fixture":
-		return manager(arguments)
-	case "npm":
-		return npm(arguments)
-	case "go":
-		return goTool(arguments)
-	case "git":
-		return gitTool(arguments)
-	case "cp":
-		return copyTool(arguments)
-	case "rm":
-		return removeTool(arguments)
-	case "docker":
-		return dockerTool(arguments)
-	case "python3":
-		return pythonTool(arguments)
-	case "avm-pin":
-		return avmPin(arguments)
-	case "recipe-build":
-		return recipeBuild(arguments)
-	case "pnpm", "npx":
-		// A PATH manager is never the reviewed one. The sentinel records the
-		// defect and exits 9, so a case that expects zero manager calls and a case
-		// that expects the authorized fake both see it.
-		message := fmt.Sprintf("a PATH %s is never the reviewed manager (%s)", name, strings.Join(arguments, " "))
-		if err := eventlog.Violate(logPath(), eventlog.KindViolation, message); err != nil {
-			return 0, err
+// handlers is the per-persona behaviour, keyed by the registry's names. It is a map
+// rather than a switch so that the registry and the behaviour can be compared: a
+// persona with no handler, or a handler for a name the registry does not declare, is
+// refused at startup instead of falling through to "unexpected fake tool" at run time.
+var handlers = map[string]func([]string) (int, error){
+	"pnpm-fixture": manager,
+	"npm":          npm,
+	"go":           goTool,
+	"git":          gitTool,
+	"cp":           copyTool,
+	"rm":           removeTool,
+	"docker":       dockerTool,
+	"python3":      pythonTool,
+	"avm-pin":      avmPin,
+	"recipe-build": recipeBuild,
+}
+
+// registryProblems is the registry and the handlers against each other, both ways.
+func registryProblems() []string {
+	var problems []string
+	declared := map[string]bool{}
+	for _, name := range fixturenames.Personas {
+		declared[name] = true
+		if _, handled := handlers[name]; !handled {
+			problems = append(problems, fmt.Sprintf("the registry declares the persona %q and this binary has no handler for it", name))
 		}
-		fmt.Fprintf(os.Stderr, "upgrade-tools: %s\n", message)
-		return 9, nil
-	default:
-		// The registry in `dshupgrade/fixturenames` is the one list of names this
-		// binary answers under; the suite installs and checks what it declares.
-		return 0, fmt.Errorf("unexpected fake tool %q (not one of %v)", name, fixturenames.All())
 	}
+	for name := range handlers {
+		if !declared[name] {
+			problems = append(problems, fmt.Sprintf("this binary handles %q, which the registry does not declare as a persona", name))
+		}
+	}
+	for _, name := range fixturenames.Sentinels {
+		if declared[name] {
+			problems = append(problems, fmt.Sprintf("%q is both a persona and a sentinel", name))
+		}
+		if _, handled := handlers[name]; handled {
+			problems = append(problems, fmt.Sprintf("%q is a sentinel and this binary also handles it as a persona", name))
+		}
+	}
+	return problems
+}
+
+// dispatch runs one persona. The selection is the registry's: a sentinel is a
+// violation, a persona is its handler, and any other name is the unexpected-tool
+// refusal -- there is no second list of names to keep in step.
+func dispatch(name string, arguments []string) (int, error) {
+	for _, sentinel := range fixturenames.Sentinels {
+		if name == sentinel {
+			// A PATH manager is never the reviewed one. The sentinel records the defect
+			// and exits 9, so a case that expects zero manager calls and a case that
+			// expects the authorized fake both see it.
+			message := fmt.Sprintf("a PATH %s is never the reviewed manager (%s)", name, strings.Join(arguments, " "))
+			if err := eventlog.Violate(logPath(), eventlog.KindViolation, message); err != nil {
+				return 0, err
+			}
+			fmt.Fprintf(os.Stderr, "upgrade-tools: %s\n", message)
+			return 9, nil
+		}
+	}
+	handler, known := handlers[name]
+	if !known {
+		return 0, fmt.Errorf("unexpected fake tool %q: not a persona or a sentinel in dshupgrade/fixturenames", name)
+	}
+	return handler(arguments)
 }
 
 // violate records the call the fixture refused and exits 1. The event is written

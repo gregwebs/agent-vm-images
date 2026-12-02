@@ -321,6 +321,43 @@ func TestOwnerLinesControl(t *testing.T) {
 // path would miss the same package written in backticks.
 func TestFixtureToolsAreOffline(t *testing.T) {
 	runCase(t, func(t *testing.T) {
+		// The closure, not this package's files: a blank `net/http` import in a package
+		// the binary links (the registry, say) is a network import too, and reading only
+		// `upgradetools/*.go` could not see it. `go list -deps` is the repo's precedent
+		// for this question (TestAVMPinDoesNotLinkTheDshStagePackage).
+		repository := harness.Repository(t)
+		command := exec.Command("go", "list", "-deps", "-json", "./script/test/pinsuite/dshupgrade/upgradetools")
+		command.Dir = repository
+		command.Env = append(os.Environ(), "GOFLAGS=-mod=vendor", "GOTOOLCHAIN=go1.27.3")
+		output, err := command.Output()
+		if err != nil {
+			t.Fatalf("cannot list the fixture binary's dependencies: %v", err)
+		}
+		scanned := 0
+		decoder := json.NewDecoder(bytes.NewReader(output))
+		for decoder.More() {
+			var entry struct {
+				ImportPath string
+				Standard   bool
+			}
+			if err := decoder.Decode(&entry); err != nil {
+				t.Fatalf("cannot decode go list output: %v", err)
+			}
+			scanned++
+			if entry.Standard {
+				continue
+			}
+			if entry.ImportPath == "net" || strings.HasPrefix(entry.ImportPath, "net/") ||
+				entry.ImportPath == "crypto/tls" {
+				t.Errorf("the fixture binary links %s, and it is offline: no persona may reach the network", entry.ImportPath)
+			}
+		}
+		if scanned == 0 {
+			t.Fatal("the closure scan read no package, so it is green over nothing")
+		}
+
+		// The source scan stays as the control over the closure scan: the same
+		// question asked of a file, so a scan that stopped reading reddens here.
 		_, thisFile, _, ok := runtime.Caller(0)
 		if !ok {
 			t.Fatal("cannot locate this package's own source")
@@ -330,7 +367,7 @@ func TestFixtureToolsAreOffline(t *testing.T) {
 		if err != nil {
 			t.Fatalf("cannot read the fake's package: %v", err)
 		}
-		scanned := 0
+		files := 0
 		for _, entry := range entries {
 			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
 				continue
@@ -340,52 +377,20 @@ func TestFixtureToolsAreOffline(t *testing.T) {
 			if err != nil {
 				t.Fatalf("cannot parse %s: %v", path, err)
 			}
-			scanned++
+			files++
 			for _, problem := range imported {
 				t.Errorf("%s", problem)
 			}
 		}
-		if scanned == 0 {
-			t.Fatal("the scan read no source, so it is green over nothing")
-		}
-		// The PATH boundary is this case's other half: a fake that is offline cannot
-		// reach the network, and a case whose PATH is closed cannot reach a host program
-		// that is neither the fixture nor a declared tool.
-		requireClosedPath(t)
-		// And the state file's shape: a decoder that accepts `{}` makes "no state left
-		// behind" green over a state file the fixture never wrote.
-		requireDockerStateShapes(t)
-		// The PATH boundary, proved rather than assumed: for every name the fixture
-		// answers, a child resolving it through this case's PATH must get the case's own
-		// link -- not a host executable of the same name. A case whose PATH let `npx`
-		// through executed the host's and recorded four real invocations, one of them on
-		// a leg that asserts no child started.
-		fixture := newCase(t, "sentinel-boundary")
-		for _, name := range fixtureNames {
-			resolved, err := exec.LookPath(filepath.Join(fixture.tools, name))
-			if err != nil {
-				t.Fatalf("%s is not installed in the case's bin directory: %v", name, err)
-			}
-			if filepath.Dir(resolved) != fixture.tools {
-				t.Fatalf("%s resolves to %s, which is outside the case's bin directory", name, resolved)
-			}
-		}
-		// And the exempted names are exactly the declared list: a name that falls
-		// through to the host without a reason here is the defect above.
-		declared := map[string]bool{}
-		for _, name := range hostTools {
-			declared[name] = true
-		}
-		for _, name := range fixtureNames {
-			if declared[name] {
-				t.Fatalf("%s is both a fixture name and an exempted host tool", name)
-			}
-		}
-		if len(declared) != len(hostTools) {
-			t.Fatalf("the exempted list has duplicate entries: %v", hostTools)
+		if files == 0 {
+			t.Fatal("the source scan read no source, so it is green over nothing")
 		}
 
-		// The control rows: the same scan over sources it must and must not refuse.
+		// The PATH boundary is this case's other half.
+		requireClosedPath(t)
+		requireDockerStateShapes(t)
+
+		// The control rows for the source scan.
 		rows := []struct {
 			name   string
 			source string

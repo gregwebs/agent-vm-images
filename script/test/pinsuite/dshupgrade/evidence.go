@@ -33,10 +33,7 @@ const (
 // is the failure mode this accessor exists to prevent: a `copies.log` that does
 // not exist would otherwise yield an empty walk, which equals the walk of a
 // publication that copied nothing.
-func requireRecord(t interface {
-	Helper()
-	Fatalf(string, ...any)
-}, path string) []byte {
+func requireRecord(t reporter, path string) []byte {
 	t.Helper()
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -283,11 +280,22 @@ func scratchProblems(t *testing.T, events []eventlog.Event, root string) []strin
 	return problems
 }
 
+// reporter is the failure surface the require helpers write to: *testing.T in a case,
+// and a recorder in the control that drives them with a bad state on purpose.
+type reporter interface {
+	Helper()
+	Fatalf(format string, args ...any)
+}
+
 // requireClean is the fake docker client's state: no container and no volume.
-func (f *caseFixture) requireClean() {
-	f.t.Helper()
-	for _, problem := range dockerStateProblems(requireRecord(f.t, f.state)) {
-		f.t.Fatalf("%s", problem)
+func (f *caseFixture) requireClean() { f.requireCleanWith(f.t) }
+
+// requireCleanWith is requireClean against a reporter, so a control can put each
+// shape to the function the rows actually call rather than to its helper.
+func (f *caseFixture) requireCleanWith(r reporter) {
+	r.Helper()
+	for _, problem := range dockerStateProblems(requireRecord(r, f.state)) {
+		r.Fatalf("%s", problem)
 	}
 }
 

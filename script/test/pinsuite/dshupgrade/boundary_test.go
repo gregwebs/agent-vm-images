@@ -1,11 +1,15 @@
 package dshupgrade
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/fixturenames"
+	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
 )
 
 // requireClosedPath is the case's PATH boundary, proved rather than assumed.
@@ -26,14 +30,36 @@ func requireClosedPath(t *testing.T) {
 	if path != fixture.tools {
 		t.Fatalf("the case's PATH is %q, not its own bin directory %q", path, fixture.tools)
 	}
+	// Identity, not location: `filepath.Dir` of a link is the link's own directory, so
+	// a name pointing at /usr/bin/true passed the location test. Each name must *be*
+	// the fixture binary -- a link whose target is the copy in this directory, or, for
+	// the manager seam's second copy, the same bytes as it.
+	installed := filepath.Join(fixture.tools, "upgrade-tools")
 	for _, name := range fixtureNames {
-		resolved, err := exec.LookPath(filepath.Join(fixture.tools, name))
+		path := filepath.Join(fixture.tools, name)
+		info, err := os.Lstat(path)
 		if err != nil {
 			t.Fatalf("the fixture name %s is not installed in %s: %v", name, fixture.tools, err)
 		}
-		if filepath.Dir(resolved) != fixture.tools {
-			t.Fatalf("the fixture name %s resolves to %s, outside the case's bin directory", name, resolved)
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(path)
+			if err != nil {
+				t.Fatalf("cannot read the link %s: %v", path, err)
+			}
+			if target != "upgrade-tools" {
+				t.Fatalf("%s is a link to %q, not to the fixture binary %s", name, target, installed)
+			}
+			continue
 		}
+		// The regular-file copy (the manager seam refuses symlink executables) must be
+		// the same bytes as the binary, so it is the fixture and not something else.
+		if info.Mode().IsRegular() {
+			if string(harness.ReadFile(t, path)) != string(harness.ReadFile(t, installed)) {
+				t.Fatalf("%s is a regular file that is not the fixture binary %s", name, installed)
+			}
+			continue
+		}
+		t.Fatalf("%s is neither a link to the fixture nor a copy of it", name)
 	}
 	for _, name := range hostTools {
 		resolved, err := exec.LookPath(filepath.Join(fixture.tools, name))
@@ -43,6 +69,25 @@ func requireClosedPath(t *testing.T) {
 		if filepath.Dir(resolved) != fixture.tools {
 			t.Fatalf("the host tool %s resolves to %s, outside the case's bin directory", name, resolved)
 		}
+	}
+	// The registry's exact roster, by name: deleting a name from it must redden here
+	// rather than silently shrink what is checked.
+	want := []string{"pnpm-fixture", "npm", "go", "git", "cp", "rm", "docker", "python3",
+		"avm-pin", "recipe-build", "pnpm", "npx"}
+	for _, name := range want {
+		found := false
+		for _, declared := range fixturenames.All() {
+			if declared == name {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("the fixture registry no longer declares %q", name)
+		}
+	}
+	if len(fixturenames.All()) != len(want) {
+		t.Fatalf("the fixture registry declares %d names, want exactly the %d reviewed ones: %v",
+			len(fixturenames.All()), len(want), fixturenames.All())
 	}
 	if len(fixtureNames) == 0 || len(hostTools) == 0 {
 		t.Fatalf("one of the two lists is empty, so the boundary is not enumerated")
@@ -105,4 +150,14 @@ func requireDockerStateShapes(t *testing.T) {
 			t.Fatalf("%s: the refusal %v does not name %q", row.name, problems, row.want)
 		}
 	}
+}
+
+// recordingReporter is a reporter that keeps what a require helper refused, so a
+// control can drive the helper's *caller* with a bad artefact and read the refusal.
+type recordingReporter struct{ messages []string }
+
+func (r *recordingReporter) Helper() {}
+
+func (r *recordingReporter) Fatalf(format string, args ...any) {
+	r.messages = append(r.messages, fmt.Sprintf(format, args...))
 }
