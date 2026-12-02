@@ -181,8 +181,10 @@ func ownerReportOrFail(t *testing.T, output string) ownerReport {
 	return report
 }
 
-// observedScratch is every `<case>/dsh-upgrade.<digits>` that prefixes a string in
-// any event this run recorded: the scratch directories the run itself named.
+// observedScratch is every absolute `<case>/dsh-upgrade.<digits>` that prefixes a
+// string in any event this run recorded: the scratch directories the run itself
+// named, as full paths. Deduplication is by path, not by basename, so two scratches
+// with the same name under different parents are two entries.
 //
 // It replaces the Python suite's five checks for `pin-publish.*` at the case root,
 // which were vacuous: the publication's work directory lives inside the owner's
@@ -200,15 +202,19 @@ func observedScratch(t *testing.T, events []eventlog.Event, root string) []strin
 			if at < 0 {
 				return
 			}
-			rest := typed[at+len(marker):]
-			if cut := strings.IndexAny(rest, string(os.PathSeparator)); cut >= 0 {
-				rest = rest[:cut]
+			// The whole path, root included: a basename would be resolved against this
+			// process's working directory by the `os.Lstat` below, find nothing, and
+			// report "gone" over a directory that never existed -- which is how these
+			// five rows were vacuous while passing.
+			path := typed[at:]
+			if cut := strings.IndexAny(path[len(marker):], string(os.PathSeparator)); cut >= 0 {
+				path = path[:len(marker)+cut]
 			}
-			if !scratchName(rest) || found[rest] {
+			if !scratchName(filepath.Base(path)) || found[path] {
 				return
 			}
-			found[rest] = true
-			scratch = append(scratch, rest)
+			found[path] = true
+			scratch = append(scratch, path)
 		case map[string]any:
 			for _, item := range typed {
 				walk(item)

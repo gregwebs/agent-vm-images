@@ -218,20 +218,43 @@ func TestEventLogControl(t *testing.T) {
 			!strings.Contains(problems[0], "named no scratch directory") {
 			t.Fatalf("a log without a scratch was accepted: %v", problems)
 		}
-		missing := filepath.Join(t.TempDir(), "gone")
+		// The survival direction is exercised over an absolute scratch under a
+		// temporary root, in exactly the shape a row passes: a directory that exists,
+		// named by an event as a full path. A control built from a relative name would
+		// pass while measuring nothing -- which is the defect this accessor had.
+		root := t.TempDir()
 		named := eventlog.Event{Kind: eventlog.KindPNPM, Value: json.RawMessage(
-			`{"args": [], "cwd": "/nowhere/dsh-upgrade.7", "env": {}}`)}
-		if problems := scratchProblems(t, []eventlog.Event{named}, "/nowhere"); len(problems) != 0 {
+			`{"args": [], "cwd": "` + root + `/dsh-upgrade.7", "env": {}}`)}
+		// Gone.
+		if problems := scratchProblems(t, []eventlog.Event{named}, root); len(problems) != 0 {
 			t.Fatalf("a scratch that is gone must read as gone: %v", problems)
 		}
-		if err := os.MkdirAll(filepath.Join("/nowhere", "dsh-upgrade.7"), 0o755); err == nil {
-			if problems := scratchProblems(t, []eventlog.Event{named}, "/nowhere"); len(problems) != 1 ||
-				!strings.Contains(problems[0], "survived") {
-				t.Fatalf("a surviving scratch was accepted: %v", problems)
-			}
-			_ = os.RemoveAll(filepath.Join("/nowhere", "dsh-upgrade.7"))
+		// Survived.
+		survivor := filepath.Join(root, "dsh-upgrade.7")
+		if err := os.MkdirAll(survivor, 0o755); err != nil {
+			t.Fatalf("cannot create the control's scratch: %v", err)
 		}
-		_ = missing
+		problems := scratchProblems(t, []eventlog.Event{named}, root)
+		if len(problems) != 1 || !strings.Contains(problems[0], "survived") ||
+			!strings.Contains(problems[0], survivor) {
+			t.Fatalf("a surviving scratch was accepted, or the path is not the run's: %v", problems)
+		}
+		// Two entries for two scratches, one entry for one named twice, and the entries
+		// are absolute: a dedupe by basename, or a relative entry, is the defect this
+		// accessor had.
+		other := eventlog.Event{Kind: eventlog.KindPNPM, Value: json.RawMessage(
+			`{"args": [], "cwd": "` + root + `/dsh-upgrade.8", "env": {}}`)}
+		if got := observedScratch(t, []eventlog.Event{named, other}, root); len(got) != 2 {
+			t.Fatalf("two scratches are %d entries, want two: %v", len(got), got)
+		}
+		if got := observedScratch(t, []eventlog.Event{named, named}, root); len(got) != 1 {
+			t.Fatalf("one scratch named twice is %d entries, want one: %v", len(got), got)
+		}
+		for _, path := range observedScratch(t, []eventlog.Event{named}, root) {
+			if !filepath.IsAbs(path) || path != survivor {
+				t.Fatalf("the entry is %q, want the absolute %q", path, survivor)
+			}
+		}
 	})
 }
 

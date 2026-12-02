@@ -21,9 +21,19 @@ import (
 // The Python rows checked for `pin-publish.*` and `dsh-upgrade.*` entries at the
 // case root, which for the publication's work directory was vacuous -- that
 // directory lives inside the owner scratch, so a check at the root could never see
-// it. The replacement is the opposite direction and is stated as such: every
-// scratch directory *this run's events named* is gone, with the run's own naming as
+// it. The replacement is the opposite direction: every scratch directory *this
+// run's events named* is gone, as an absolute path, with the run's own naming as
 // its premise.
+//
+// Two removers are on those paths and the rows are not interchangeable:
+// `(*Guard).removeScratch` removes the guard's own `options.Scratch` (the four
+// signals below and not P2), and `(*Transaction).removeScratch` removes the
+// transaction's `owner` directory (P2, and P6's leftover inside it). Skipping
+// either one reddens the rows named for it and leaves the others green:
+// `internal/publication/guard.go`'s skip reddens pre-publication-signal,
+// pre-publication-signal-term-error, adoption-race and nested-manager-escalation;
+// `internal/publication/publish.go`'s skip reddens P2 and P6. Both were taken; the
+// text is `the run's scratch <absolute path> survived`.
 func TestPrePublicationSignals(t *testing.T) {
 	// A signal while a child is running: the one owner cancels the run, ends the
 	// child's process group, removes the scratch and exits 128+N with the sources

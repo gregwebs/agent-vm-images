@@ -84,6 +84,9 @@ func TestPublicationWindows(t *testing.T) {
 		if backups == 0 {
 			t.Fatalf("the copy log records no backup step, so the seam stopped before the backup phase: %v", steps)
 		}
+		// The scratch here is the transaction's `owner` directory, not the guard's
+		// `options.Scratch`: skipping `(*Transaction).removeScratch`'s owner branch
+		// reddens this row and no signal row.
 		requireScratchGone(t, out.events, fixture.root)
 		fixture.requireClean()
 	})
