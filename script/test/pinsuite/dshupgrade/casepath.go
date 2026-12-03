@@ -2,31 +2,34 @@ package dshupgrade
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
-	"testing"
-
-	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
+	"syscall"
 )
 
-// casePath is a filesystem path proved to be inside one case's root.
+// casePath is a filesystem path a case owns: a name inside the case's root, verified
+// every time it is used.
 //
-// It exists because a lexical scan of a probe's argv is a second reading of path
-// syntax, not a proof of ownership: it cannot see a path in an environment value,
-// through a symlinked directory, in a bare `..`, or after the `=` of a flag. A
-// casePath has no constructor but the case's own `own`, which resolves the root,
-// resolves the target's parent chain with EvalSymlinks and refuses anything that lands
-// outside -- so a path that escapes cannot be constructed, and a table cannot hold one.
+// It holds a name, not an absolute string, and nothing executes what it holds: verify
+// resolves it again through the case root and refuses an escape or a link, so a forged
+// value -- and an unexported field is not private within a package (#284) -- is inert
+// wherever it is used. A row can therefore only pass a probe path that verified at the
+// moment it was passed, which is what a table of paths cannot otherwise promise.
 type casePath struct {
-	path string
+	// fixture is the case the path belongs to: the root is read from it at every use, so
+	// a path carries no copy of the root that could disagree with the case.
+	fixture *caseFixture
+	// relative is the name inside that case's root. text names it; it is never executed.
+	relative string
 }
 
 // pathState is what the constructor promises about the target: a path the case has
 // already written, or one the call creates, copies to or removes. That promise is the
-// only reason a missing target is allowed, so a mistyped relative name reddens where
-// it is named instead of failing later inside a child.
+// only reason a missing target is allowed, so a mistyped relative name reddens where it
+// is named instead of failing later inside a child.
 type pathState int
 
 const (
@@ -36,40 +39,82 @@ const (
 	beingCreated
 )
 
-// own resolves one case-relative name to a path inside this case's root. The name is
-// relative on purpose: an absolute one would be joined into the root and check
-// nothing, so it is refused as the mistake it is.
-func (f *caseFixture) own(t *testing.T, relative string, state pathState) casePath {
-	t.Helper()
-	if relative == "" || filepath.IsAbs(relative) {
-		t.Fatalf("%q is not a case-relative name: a probe path is named from the case root, not from the host", relative)
+// text names the path in a message: the case-relative name, because an absolute string
+// taken from here would be one nobody verified.
+func (p casePath) text() string { return p.relative }
+
+// verify resolves the path again, now, and reports a refusal through r. Every use goes
+// through it: the constructor runs it too, so construction and use cannot disagree.
+func (p casePath) verify(r reporter) string {
+	r.Helper()
+	resolved, problem := p.resolve()
+	if problem != "" {
+		r.Fatalf("%s", problem)
+		return ""
 	}
-	root := f.resolvedRoot(t)
-	resolved, err := resolveChain(filepath.Join(root, relative))
+	return resolved
+}
+
+// resolve is verify's work as a value, so the negative table puts every case to the
+// function the rows call rather than to a copy of its rule.
+func (p casePath) resolve() (string, string) {
+	if p.fixture == nil {
+		return "", fmt.Sprintf("the case path %q carries no case: only a case can say what it owns", p.relative)
+	}
+	if p.relative == "" || filepath.IsAbs(p.relative) {
+		return "", fmt.Sprintf("the case path %q is not a case-relative name: a probe path is named from the case root, not from the host", p.relative)
+	}
+	root, problem := p.fixture.resolveRoot()
+	if problem != "" {
+		return "", problem
+	}
+	link, problem := linkIn(root, p.relative)
+	if problem != "" {
+		return "", problem
+	}
+	if link != "" {
+		return "", fmt.Sprintf("the case path %q has the link %s in it: a link can mean something else by the time it is used, so a probe path is a name the case created", p.relative, link)
+	}
+	resolved, err := resolveChain(filepath.Join(root, p.relative))
 	if err != nil {
-		t.Fatalf("the case path %q cannot be resolved: %v", relative, err)
+		return "", fmt.Sprintf("the case path %q cannot be resolved: %v", p.relative, err)
 	}
 	if !insideRoot(root, resolved) {
-		t.Fatalf("the case path %q resolves to %q, outside the case root %q", relative, resolved, root)
+		return "", fmt.Sprintf("the case path %q resolves to %q, outside the case root %q", p.relative, resolved, root)
 	}
-	if state == mustExist {
-		_, err := os.Lstat(resolved)
+	return resolved, ""
+}
+
+// linkIn is the first component of the path that is a link, walking from the root so the
+// suite's own temporary directory's links are not mistakes. A name the call is about to
+// create is not a link; a dangling one is, and Lstat is what tells them apart.
+func linkIn(root, relative string) (string, string) {
+	current := root
+	for _, component := range strings.Split(relative, string(filepath.Separator)) {
+		if component == "" || component == "." {
+			continue
+		}
+		current = filepath.Join(current, component)
+		info, err := os.Lstat(current)
 		switch {
+		case err == nil && info.Mode()&os.ModeSymlink != 0:
+			return current, ""
 		case err == nil:
 		case errors.Is(err, fs.ErrNotExist):
-			t.Fatalf("the case path %q does not exist (%s), and this call does not create it", relative, resolved)
+			// The rest of the name does not exist yet: this call creates it, and a name
+			// that is not there is not a link. resolveChain refuses a link that is.
+			return "", ""
 		default:
-			t.Fatalf("cannot inspect the case path %q: %v", relative, err)
+			return "", fmt.Sprintf("cannot inspect the case path %q at %s: %v", relative, current, err)
 		}
 	}
-	return casePath{path: resolved}
+	return "", ""
 }
 
 // resolveChain resolves the part of a path that exists, links and all, and keeps the
-// leading names that do not exist yet as plain components: a call that creates a file
-// names one its directory does not hold yet, so the chain has to be resolved as far as
-// it goes. The path is cleaned before the call, so the remaining components cannot be
-// ".." -- they are names this call is about to create.
+// names that do not exist yet as plain components: a creating call names a file its
+// directory does not hold yet. The path is clean before the call, so the remaining
+// components cannot be "..".
 func resolveChain(path string) (string, error) {
 	missing := []string{}
 	for current := path; ; {
@@ -80,6 +125,13 @@ func resolveChain(path string) (string, error) {
 		if !errors.Is(err, fs.ErrNotExist) {
 			return "", err
 		}
+		// EvalSymlinks reports absence for two different things: a name that is not there,
+		// and a link whose target is not there. Lstat tells them apart, and the link is
+		// refused rather than read as "not created yet" -- following it is how a write
+		// lands outside the case.
+		if info, lstatErr := os.Lstat(current); lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("%s is a link whose target does not exist", current)
+		}
 		parent := filepath.Dir(current)
 		if parent == current {
 			return "", err
@@ -89,18 +141,33 @@ func resolveChain(path string) (string, error) {
 	}
 }
 
-// resolvedRoot is the case root with its links resolved, computed once: it is what
-// "inside the case" is measured against.
-func (f *caseFixture) resolvedRoot(t *testing.T) string {
-	t.Helper()
-	if f.realRoot == "" {
-		resolved, err := filepath.EvalSymlinks(f.root)
-		if err != nil {
-			t.Fatalf("cannot resolve the case root %s: %v", f.root, err)
-		}
-		f.realRoot = resolved
+// resolveRoot is the case root with its links resolved, computed once, and required to be
+// a directory the suite itself created: it is what "inside the case" is measured against,
+// so a forged fixture cannot move the boundary.
+func (f *caseFixture) resolveRoot() (string, string) {
+	if f.realRoot != "" {
+		return f.realRoot, ""
 	}
-	return f.realRoot
+	resolved, err := filepath.EvalSymlinks(f.root)
+	if err != nil {
+		return "", fmt.Sprintf("the case root %q must exist and resolve: %v", f.root, err)
+	}
+	if !insideRoot(suite.root, resolved) {
+		return "", fmt.Sprintf("the case root %q is not under the suite root %q: a case owns only what the suite created", resolved, suite.root)
+	}
+	f.realRoot = resolved
+	return resolved, ""
+}
+
+// resolvedRoot is resolveRoot against a reporter.
+func (f *caseFixture) resolvedRoot(r reporter) string {
+	r.Helper()
+	root, problem := f.resolveRoot()
+	if problem != "" {
+		r.Fatalf("%s", problem)
+		return ""
+	}
+	return root
 }
 
 // insideRoot reports whether a resolved absolute path is the root or below it.
@@ -108,55 +175,111 @@ func insideRoot(root, path string) bool {
 	return path == root || strings.HasPrefix(path, root+string(filepath.Separator))
 }
 
-// ownRoot is the case root itself, as the directory a call runs in.
-func (f *caseFixture) ownRoot(t *testing.T) casePath {
-	t.Helper()
-	return casePath{path: f.resolvedRoot(t)}
+// ownRoot is the case root itself, as the directory a call runs in. It is built as the
+// name "." rather than through own, because the root is what own measures against; every
+// use verifies it, so the literal carries no authority.
+func (f *caseFixture) ownRoot(r reporter) casePath {
+	r.Helper()
+	return casePath{fixture: f, relative: "."}
 }
 
-// statePath is the fake docker client's state file as a case path: the client refuses
-// to start without it, so a probe that needs the client must be able to name it.
-func (f *caseFixture) statePath(t *testing.T) casePath {
-	t.Helper()
-	return f.own(t, dockerStateFile, beingCreated)
+// statePath is the fake docker client's state file as a case path: the client refuses to
+// start without it, so a probe that needs the client must be able to name it.
+func (f *caseFixture) statePath(r reporter) casePath {
+	r.Helper()
+	return f.own(r, dockerStateFile, beingCreated)
 }
 
-// text is the path as a child receives it.
-func (p casePath) text() string { return p.path }
+// own resolves one case-relative name and returns it as a casePath. Construction verifies
+// the same way every use does, and mustExist additionally requires the case to have
+// written it.
+func (f *caseFixture) own(r reporter, relative string, state pathState) casePath {
+	r.Helper()
+	path := casePath{fixture: f, relative: relative}
+	resolved := path.verify(r)
+	if resolved == "" {
+		return casePath{}
+	}
+	if state == mustExist {
+		_, err := os.Lstat(resolved)
+		switch {
+		case err == nil:
+		case errors.Is(err, fs.ErrNotExist):
+			r.Fatalf("the case path %q does not exist (%s), and this call does not create it", relative, resolved)
+		default:
+			r.Fatalf("cannot inspect the case path %q: %v", relative, err)
+		}
+	}
+	return path
+}
 
-// write stages bytes at the path, creating its directory. It is the only way a probe
-// writes, so a write cannot name a path no constructor validated.
-func (p casePath) write(t *testing.T, body []byte) {
-	t.Helper()
-	harness.WriteFile(t, p.path, body)
+// write stages bytes at the path, creating its directory. It verifies again, and creates
+// the file with O_NOFOLLOW, so a link at the final component is refused rather than
+// followed even if one appears between the check and this call.
+func (p casePath) write(r reporter, body []byte) {
+	r.Helper()
+	path := p.verify(r)
+	if path == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		r.Fatalf("cannot create the directory of %s: %v", path, err)
+		return
+	}
+	handle, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o644)
+	if err != nil {
+		r.Fatalf("cannot write %s: %v", path, err)
+		return
+	}
+	defer func() { _ = handle.Close() }()
+	if _, err := handle.Write(body); err != nil {
+		r.Fatalf("cannot write %s: %v", path, err)
+	}
 }
 
 // read is the bytes at the path.
-func (p casePath) read(t *testing.T) []byte {
-	t.Helper()
-	return harness.ReadFile(t, p.path)
+func (p casePath) read(r reporter) []byte {
+	r.Helper()
+	path := p.verify(r)
+	if path == "" {
+		return nil
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		r.Fatalf("cannot read %s: %v", path, err)
+		return nil
+	}
+	return body
 }
 
 // present reports whether the path exists, refusing every error but absence: an
 // unreadable directory reported as "gone" would make a precondition believe it.
-func (p casePath) present(t *testing.T) bool {
-	t.Helper()
-	_, err := os.Lstat(p.path)
+func (p casePath) present(r reporter) bool {
+	r.Helper()
+	path := p.verify(r)
+	if path == "" {
+		return false
+	}
+	_, err := os.Lstat(path)
 	switch {
 	case err == nil:
 		return true
 	case errors.Is(err, fs.ErrNotExist):
 		return false
 	default:
-		t.Fatalf("cannot inspect the case path %s: %v", p.path, err)
+		r.Fatalf("cannot inspect the case path %s: %v", path, err)
 		return false
 	}
 }
 
 // mkdir creates the path as a directory, so a call can run in it.
-func (p casePath) mkdir(t *testing.T) {
-	t.Helper()
-	if err := os.MkdirAll(p.path, 0o755); err != nil {
-		t.Fatalf("cannot create the case directory %s: %v", p.path, err)
+func (p casePath) mkdir(r reporter) {
+	r.Helper()
+	path := p.verify(r)
+	if path == "" {
+		return
+	}
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		r.Fatalf("cannot create the case directory %s: %v", path, err)
 	}
 }

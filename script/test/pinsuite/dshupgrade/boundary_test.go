@@ -188,11 +188,12 @@ var personaKind = map[string]eventlog.Kind{
 	"recipe-build": eventlog.KindRecipeBuild,
 }
 
-// probeValue is one string a probe's call passes: a casePath the constructor proved
-// inside the case root, or one of the declared literals. There is no third arm and no
-// bare string, so a path the case does not own has no representation in the table --
-// which a lexical scan of the argv cannot say, because the scan is a second reading of
-// path syntax rather than a proof of ownership.
+// probeValue is one value a probe's call passes: a casePath, which resolves and verifies
+// itself at every use, or one of the declared literals. There is no third arm and no bare
+// string, so a path the case does not own has no representation in the table -- which a
+// lexical scan of the argv cannot say, because the scan is a second reading of path
+// syntax rather than a proof of ownership. text names a value for a message; nothing
+// executes it.
 type probeValue interface {
 	text() string
 }
@@ -226,11 +227,20 @@ var probeLiterals = map[probeLiteral]string{
 
 // personaVariable is one variable a call adds to the case's environment. Its value is a
 // probeValue like any other, so a path in an environment value is a case path too: an
-// argv-only check cannot see one, and npm reads its configuration file's path from
-// there.
+// argv-only check cannot see one, and npm reads its configuration file's path from there.
 type personaVariable struct {
 	name  string
 	value probeValue
+}
+
+// personaVariables is every variable a probe may add, with the reason it is set. The name
+// is reviewed like the value: an undeclared name changes the child as much as an
+// undeclared value does, and a declared literal value under a name like PATH or HOME would
+// otherwise pass.
+var personaVariables = map[string]string{
+	"npm_config_registry":     "the reviewed registry the npm persona requires the query to be made against",
+	"npm_config_userconfig":   "the user configuration file the npm persona requires to exist and be empty",
+	"npm_config_globalconfig": "the global configuration file the npm persona requires to exist and be empty",
 }
 
 // personaCall is one call a persona answers: the directory it runs in, what it passes,
@@ -245,20 +255,24 @@ type personaCall struct {
 // environment plus the call's own, and nothing else. The call is validated here, once,
 // and the Spec this returns is the one that runs -- a row cannot stage against one
 // value and run another, because the row is built once.
-func (c personaCall) spec(t *testing.T, fixture *caseFixture, persona string) harness.Spec {
-	t.Helper()
-	root := fixture.resolvedRoot(t)
+func (c personaCall) spec(r reporter, fixture *caseFixture, persona string) harness.Spec {
+	r.Helper()
 	argv := make([]string, 0, len(c.argv)+1)
 	argv = append(argv, filepath.Join(fixture.tools, persona))
 	for index, value := range c.argv {
-		argv = append(argv, callText(t, root, persona, fmt.Sprintf("argument %d", index+1), value))
+		argv = append(argv, callText(r, persona, fmt.Sprintf("argument %d", index+1), value))
 	}
 	environment := make(map[string]string, len(fixture.env)+len(c.env))
 	for name, value := range fixture.env {
 		environment[name] = value
 	}
 	for _, variable := range c.env {
-		environment[variable.name] = callText(t, root, persona, variable.name, variable.value)
+		if _, declared := personaVariables[variable.name]; !declared {
+			r.Fatalf("the persona %s passes the undeclared variable %q: a variable's name shapes the child as much as its value, so personaVariables is where one is reviewed",
+				persona, variable.name)
+			continue
+		}
+		environment[variable.name] = callText(r, persona, variable.name, variable.value)
 	}
 	// The persona's behaviour must not depend on a knob in the developer's
 	// environment: the case harness pins these, so the probe does too.
@@ -266,33 +280,29 @@ func (c personaCall) spec(t *testing.T, fixture *caseFixture, persona string) ha
 	environment["AVM_FAKE_CASE"] = "positive"
 	return harness.Spec{
 		Argv:  argv,
-		Dir:   callText(t, root, persona, "its working directory", c.dir),
+		Dir:   callText(r, persona, "its working directory", c.dir),
 		Env:   environment,
 		Clean: true,
 	}
 }
 
-// callText is the string a child receives for one value: a case path that is still
-// inside this case's root, or a literal the declared set names. A casePath built by
-// hand inside this package is refused here by the same containment predicate the
-// constructor applies -- one predicate, not a second reading of path syntax.
-func callText(t *testing.T, root, persona, position string, value probeValue) string {
-	t.Helper()
+// callText is the string a child receives for one value: a case path verified now through
+// the case root, or a literal the declared set names. A case path built by hand inside
+// this package is therefore inert -- the string it holds is never executed -- and a
+// literal has to be reviewed in probeLiterals.
+func callText(r reporter, persona, position string, value probeValue) string {
+	r.Helper()
 	switch typed := value.(type) {
 	case casePath:
-		if typed.path == "" || !filepath.IsAbs(typed.path) || !insideRoot(root, typed.path) {
-			t.Fatalf("the persona %s passes %s %q, which is not a path inside the case root %q",
-				persona, position, typed.path, root)
-		}
-		return typed.path
+		return typed.verify(r)
 	case probeLiteral:
 		if _, declared := probeLiterals[typed]; !declared {
-			t.Fatalf("the persona %s passes %s the literal %q, which the declared set does not name: a path belongs in a case path inside the case root, and a literal needs its justification in probeLiterals",
+			r.Fatalf("the persona %s passes %s the literal %q, which the declared set does not name: a path belongs in a case path inside the case root, and a literal needs its justification in probeLiterals",
 				persona, position, string(typed))
 		}
 		return string(typed)
 	default:
-		t.Fatalf("the persona %s passes %s a %T, which is neither a case path nor a declared literal",
+		r.Fatalf("the persona %s passes %s a %T, which is neither a case path nor a declared literal",
 			persona, position, value)
 		return ""
 	}
@@ -301,9 +311,10 @@ func callText(t *testing.T, root, persona, position string, value probeValue) st
 // personaProbeRow is how one persona is asked a call it answers, what that call exits
 // with, and what an answered call must have done to the case's files.
 type personaProbeRow struct {
-	// call builds the answered call, and building it is what validates it: every path
-	// is a casePath the constructor proved inside the case root and every staging write
-	// goes through one, so nothing is written before the value that names it is owned.
+	// call builds the answered call, and building it is what validates it: every path is a
+	// casePath that verified itself when it was made and verifies again when it is used,
+	// and every staging write goes through one, so nothing is written before the path that
+	// names it is verified.
 	call func(t *testing.T, fixture *caseFixture) personaCall
 	// before asserts the call's precondition immediately before it runs, so an answer
 	// that did nothing is distinguishable from one that did the work whatever the
@@ -504,16 +515,204 @@ func tableNames[V any](table map[string]V) []string {
 	return names
 }
 
+// requirePathRefusals is the negative table over the case path: every way a probe path
+// was found to escape in review, each with the refusal this package now gives it. A rule
+// stated only in a comment is what failed here three times, so the cases are the rule --
+// and each case that was once accepted is a row, not prose.
+func requirePathRefusals(t *testing.T) {
+	t.Helper()
+	fixture := newCase(t, "path-refusals")
+	home := fixture.resolvedRoot(t)
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "sentinel"), []byte("outside bytes"), 0o600); err != nil {
+		t.Fatalf("cannot write the outside sentinel: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "inner"), 0o755); err != nil {
+		t.Fatalf("cannot create the case's inner directory: %v", err)
+	}
+	for _, link := range []struct{ name, target string }{
+		{"out-link", outside},
+		{"in-link", filepath.Join(home, "inner")},
+		{"dangling", filepath.Join(outside, "created-through-a-link")},
+	} {
+		if err := os.Symlink(link.target, filepath.Join(home, link.name)); err != nil {
+			t.Fatalf("cannot create the %s link: %v", link.name, err)
+		}
+	}
+	rows := []struct {
+		name    string
+		want    string
+		attempt func(r reporter)
+		// proof asserts the attempt left nothing outside the case. An attempt that is
+		// refused after it already acted is not refused.
+		proof func(t *testing.T)
+	}{
+		{
+			"forged-absolute", "is not a case-relative name",
+			func(r reporter) {
+				callText(r, "review", "argument 1", casePath{fixture: fixture, relative: "/etc/passwd"})
+			},
+			nil,
+		},
+		{
+			"forged-dotdot", "outside the case root",
+			func(r reporter) {
+				callText(r, "review", "argument 1", casePath{fixture: fixture, relative: ".."})
+			},
+			nil,
+		},
+		{
+			"forged-unclean", "outside the case root",
+			func(r reporter) {
+				callText(r, "review", "argument 1", casePath{fixture: fixture, relative: "../outside"})
+			},
+			nil,
+		},
+		{
+			// The round-2 prefix test accepted this and the copy ran, reading a file
+			// outside the case.
+			"forged-symlink-argument", "has the link",
+			func(r reporter) {
+				callText(r, "review", "argument 1", casePath{fixture: fixture, relative: "out-link/sentinel"})
+			},
+			nil,
+		},
+		{
+			"forged-write", "outside the case root",
+			func(r reporter) {
+				casePath{fixture: fixture, relative: "../staging"}.write(r, []byte("written outside"))
+			},
+			func(t *testing.T) {
+				if _, err := os.Lstat(filepath.Join(filepath.Dir(home), "staging")); err == nil {
+					t.Fatalf("a forged case path wrote outside the case")
+				}
+			},
+		},
+		{
+			"forged-case-root", "is not under the suite root",
+			func(r reporter) {
+				(&caseFixture{root: outside}).own(r, "staging", beingCreated)
+			},
+			func(t *testing.T) {
+				if _, err := os.Lstat(filepath.Join(outside, "staging")); err == nil {
+					t.Fatalf("a forged case root let the case own a directory outside the suite's own")
+				}
+			},
+		},
+		{
+			"literal-argument", "does not name",
+			func(r reporter) {
+				personaCall{dir: fixture.ownRoot(r), argv: []probeValue{probeLiteral("undeclared-argument")}}.spec(r, fixture, "git")
+			},
+			nil,
+		},
+		{
+			"literal-variable-value", "does not name",
+			func(r reporter) {
+				personaCall{dir: fixture.ownRoot(r), env: []personaVariable{
+					{"npm_config_registry", probeLiteral("undeclared-value")},
+				}}.spec(r, fixture, "npm")
+			},
+			nil,
+		},
+		{
+			"literal-working-directory", "does not name",
+			func(r reporter) {
+				callText(r, "git", "its working directory", probeLiteral("undeclared-directory"))
+			},
+			nil,
+		},
+		{
+			// A declared literal under an undeclared name changes the child as surely as
+			// an undeclared value does.
+			"undeclared-variable-name", "undeclared variable",
+			func(r reporter) {
+				personaCall{dir: fixture.ownRoot(r), env: []personaVariable{
+					{"PATH", probeLiteral("pass")},
+				}}.spec(r, fixture, "git")
+			},
+			nil,
+		},
+		{
+			"own-existing-link-outside", "has the link",
+			func(r reporter) { fixture.own(r, "out-link/sentinel", mustExist) },
+			nil,
+		},
+		{
+			// A link that points inside is still a link: what it points at can change
+			// between the check and the use.
+			"own-parent-link-inside", "has the link",
+			func(r reporter) { fixture.own(r, "in-link/new", beingCreated) },
+			nil,
+		},
+		{
+			"own-missing-root", "must exist and resolve",
+			func(r reporter) {
+				(&caseFixture{root: filepath.Join(outside, "missing-root")}).own(r, "child", beingCreated)
+			},
+			nil,
+		},
+		{
+			// Round 2 read the link as "not created yet" and the write followed it.
+			"own-dangling-link", "has the link",
+			func(r reporter) { fixture.own(r, "dangling", beingCreated) },
+			func(t *testing.T) {
+				if _, err := os.Lstat(filepath.Join(outside, "created-through-a-link")); err == nil {
+					t.Fatalf("a dangling link let a file be created outside the case")
+				}
+			},
+		},
+		{
+			// The same signal without the component walk: resolveChain is what a future
+			// caller of it gets, so its guard is a row too.
+			"chain-dangling-link", "is a link whose target does not exist",
+			func(r reporter) {
+				_, err := resolveChain(filepath.Join(home, "dangling"))
+				if err == nil {
+					r.Fatalf("resolveChain accepted a link whose target does not exist")
+					return
+				}
+				r.Fatalf("%v", err)
+			},
+			nil,
+		},
+	}
+	for _, row := range rows {
+		recorder := &recordingReporter{}
+		row.attempt(recorder)
+		if len(recorder.messages) == 0 {
+			t.Fatalf("%s: the attempt was accepted, and it must be refused with a message naming %q", row.name, row.want)
+		}
+		if !strings.Contains(strings.Join(recorder.messages, "; "), row.want) {
+			t.Fatalf("%s: the refusal is %q, and it must name %q", row.name, recorder.messages, row.want)
+		}
+		if row.proof != nil {
+			row.proof(t)
+		}
+	}
+	// The one shape a creating call must still name: a chain of directories it is about to
+	// create, written through the path, and therefore inside the case. If this stops
+	// working the table above has started refusing too much.
+	created := fixture.own(t, "missing/parents/child.txt", beingCreated)
+	created.write(t, []byte("inside"))
+	if got := string(created.read(t)); got != "inside" {
+		t.Fatalf("a creating path's write holds %q, want %q", got, "inside")
+	}
+}
+
 // requireEveryPersonaRecorded is the control that makes the fixture's own claim true:
 // `every fixture call is recorded` (fixture.go's header) is a fact this checks, not a
 // sentence it repeats. Each persona in the registry is invoked once with a call it
-// answers, built from paths the case proved it owns, and that call must exit with the
+// answers, built from paths the case verified it owns, and that call must exit with the
 // status the answer has and leave exactly one event, the persona's own. `rm` was the
 // counterexample twice: it exec'd the real program and recorded nothing, then recorded a
 // call whose probe named a fixed path no case owned.
 func requireEveryPersonaRecorded(t *testing.T) {
 	t.Helper()
 	requirePersonaTablesAgree(t)
+	// The grammar the rows are written in is exercised before the rows: a probe path that
+	// escapes has to be refused, not merely unrepresentable.
+	requirePathRefusals(t)
 	fixture := newCase(t, "persona-events")
 	for _, persona := range fixturenames.Personas {
 		harness.WriteFile(t, fixture.log, nil)
