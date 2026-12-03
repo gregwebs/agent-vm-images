@@ -552,6 +552,8 @@ func requirePathRefusals(t *testing.T) {
 	}
 	aFile := fixture.own(t, "inner/a-file", beingCreated)
 	fixture.write(t, aFile, []byte("a file, so a child below it is ENOTDIR"))
+	siblingHome := sibling.resolvedRoot(t)
+	siblingDirectory := sibling.own(t, "made-elsewhere", beingCreated)
 	outsideStaging := filepath.Join(filepath.Dir(home), "staging")
 	forged := &caseFixture{root: outside}
 	rows := []struct {
@@ -624,6 +626,47 @@ func requirePathRefusals(t *testing.T) {
 			func(t *testing.T) {
 				if body := string(sibling.read(t, siblingVictim)); body != "sibling bytes" {
 					t.Fatalf("the sibling case's file holds %q, not the bytes it was written with", body)
+				}
+			},
+		},
+		{
+			// The read is a fixture method too: another case's file is not readable from
+			// here, and the attempt returning bytes at all would be the leak.
+			"sibling-case-read", []string{"the read of the case path", "only usable where it was built"},
+			func(r reporter) {
+				if body := fixture.read(r, siblingVictim); len(body) != 0 {
+					r.Fatalf("the read returned %q from another case", body)
+				}
+			},
+			func(t *testing.T) {
+				if body := string(sibling.read(t, siblingVictim)); body != "sibling bytes" {
+					t.Fatalf("the sibling case's file holds %q after the refusal, not the bytes it was written with", body)
+				}
+			},
+		},
+		{
+			// And the directory: it is the receiver that decides which case a directory is
+			// made in, so this must not appear in the sibling.
+			"sibling-case-mkdir", []string{"the case will not make the directory", "only usable where it was built"},
+			func(r reporter) { fixture.mkdir(r, siblingDirectory) },
+			func(t *testing.T) {
+				if problem := absenceProblem(filepath.Join(siblingHome, "made-elsewhere")); problem != "" {
+					t.Fatalf("the sibling case gained a directory: %s", problem)
+				}
+			},
+		},
+		{
+			// And the inspection: whether a path exists is not a question another case's
+			// file may answer.
+			"sibling-case-present", []string{"the case will not inspect the path", "only usable where it was built"},
+			func(r reporter) {
+				if fixture.present(r, siblingVictim) {
+					r.Fatalf("the inspection reported another case's file present")
+				}
+			},
+			func(t *testing.T) {
+				if body := string(sibling.read(t, siblingVictim)); body != "sibling bytes" {
+					t.Fatalf("the sibling case's file holds %q after the refusal, not the bytes it was written with", body)
 				}
 			},
 		},

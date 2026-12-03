@@ -255,6 +255,14 @@ func (f *caseFixture) own(r reporter, relative string, state pathState) casePath
 // on. A path built for one case cannot be written, read or inspected while handling
 // another -- the binding is the method's receiver, not a comparison the caller could skip.
 //
+// Every method that takes a casePath is a place where that binding can be undone, so each
+// one needs its own row in requirePathRefusals AND its own recorded mutation. There are
+// four -- write, read, mkdir, present -- and each has both (the mutation takes the active
+// case from the path instead of the receiver, and only that method's row reddens). A fifth
+// method has to arrive with a fifth row: the rule is the rows, not this sentence. The
+// package split in #284 is what would remove the need, by making the binding a
+// compile-time one.
+//
 // write stages bytes at the path, creating its directory. It resolves again, and creates
 // the file with O_NOFOLLOW, so a link at the final component is refused rather than
 // followed even if one appears between the check and this call.
