@@ -63,11 +63,14 @@ func (p casePath) usable(r reporter, active *caseFixture, op string) (string, bo
 	return resolved, true
 }
 
-// verify is the call's use of a path: the value a child receives.
-func (p casePath) verify(r reporter, active *caseFixture) string {
+// verify is the call's use of a path: the value a child receives, and whether it could be
+// resolved. The bool is not decoration. A caller that kept the string alone would build its
+// subject from "" when the value was refused -- and Lstat("") is ENOENT, which a proof reads
+// as "nothing was written". A proof whose subject could not be verified must fail, not pass
+// over a subject it never had.
+func (p casePath) verify(r reporter, active *caseFixture) (string, bool) {
 	r.Helper()
-	resolved, _ := p.usable(r, active, fmt.Sprintf("the call cannot use the case path %q", p.relative))
-	return resolved
+	return p.usable(r, active, fmt.Sprintf("the call cannot use the case path %q", p.relative))
 }
 
 // resolve is verify's work as a value, so the negative table puts every case to the

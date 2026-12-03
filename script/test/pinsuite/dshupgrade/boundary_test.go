@@ -295,7 +295,13 @@ func callText(r reporter, active *caseFixture, persona, position string, value p
 	r.Helper()
 	switch typed := value.(type) {
 	case casePath:
-		return typed.verify(r, active)
+		resolved, ok := typed.verify(r, active)
+		if !ok {
+			// The refusal is already reported; the call has no value to pass, and says so
+			// rather than handing on the empty string as if it were one.
+			return ""
+		}
+		return resolved
 	case probeLiteral:
 		if _, declared := probeLiterals[typed]; !declared {
 			r.Fatalf("the persona %s passes %s the literal %q, which the declared set does not name: a path belongs in a case path inside the case root, and a literal needs its justification in probeLiterals",
@@ -660,7 +666,15 @@ func requirePathRefusals(t *testing.T) {
 			"sibling-case-mkdir", []string{"the case will not make the directory", "only usable where it was built"},
 			func(r reporter) { fixture.mkdir(r, siblingDirectory) },
 			func(t *testing.T) {
-				if problem := absenceProblem(siblingDirectory.verify(t, sibling)); problem != "" {
+				// The proof cannot borrow the row's recorder -- it has to fail the test -- so it
+				// collects the refusal here and fails with it, rather than testing a subject it
+				// could not resolve.
+				refused := &recordingReporter{}
+				subject, ok := siblingDirectory.verify(refused, sibling)
+				if !ok {
+					t.Fatalf("the proof's subject could not be verified: %s", strings.Join(refused.messages, "; "))
+				}
+				if problem := absenceProblem(subject); problem != "" {
 					t.Fatalf("the sibling case gained a directory: %s", problem)
 				}
 			},
@@ -800,7 +814,12 @@ func requirePathRefusals(t *testing.T) {
 			// Lstat under a file is ENOTDIR, which is not absence.
 			"notdir-is-not-absence", []string{"cannot tell whether", "not a directory"},
 			func(r reporter) {
-				if problem := absenceProblem(filepath.Join(aFile.verify(r, fixture), "child")); problem == "" {
+				subject, ok := aFile.verify(r, fixture)
+				if !ok {
+					r.Fatalf("the proof's subject could not be verified: %s", aFile.text())
+					return
+				}
+				if problem := absenceProblem(filepath.Join(subject, "child")); problem == "" {
 					r.Fatalf("a non-ENOENT error was read as absence")
 					return
 				} else {
