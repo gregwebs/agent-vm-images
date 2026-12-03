@@ -37,6 +37,13 @@
 // anything is staged in it, every absence is an `os.Lstat` at a path, and a
 // required record is read through an accessor that refuses a missing, unreadable
 // or empty file.
+//
+// The case path type is an ownership device, not a boundary: it holds a name that resolves
+// again through the case root at every use and refuses a value built for another case,
+// which keeps an accidental misuse out and makes ownership explicit. It is not a boundary
+// against code in this package, where an unexported field is not private and a literal can
+// build any fixture or any suite root; a package split is what would make it one, and that
+// is #284.
 package dshupgrade
 
 import (

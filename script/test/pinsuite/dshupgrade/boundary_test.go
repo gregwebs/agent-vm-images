@@ -314,8 +314,8 @@ func callText(r reporter, active *caseFixture, persona, position string, value p
 type personaProbeRow struct {
 	// call builds the answered call, and building it is what validates it: every path is a
 	// casePath that verified itself when it was made and verifies again when it is used,
-	// and every staging write goes through one, so nothing is written before the path that
-	// names it is verified.
+	// and every staging write goes through the fixture with one, so nothing is written
+	// before the path that names it is verified in the case doing the write.
 	call func(t *testing.T, fixture *caseFixture) personaCall
 	// before asserts the call's precondition immediately before it runs, so an answer
 	// that did nothing is distinguishable from one that did the work whatever the
@@ -353,12 +353,12 @@ var personaProbe = map[string]personaProbeRow{
 	"npm": {
 		call: func(t *testing.T, fixture *caseFixture) personaCall {
 			dir := fixture.own(t, "persona-probe/npm", beingCreated)
-			dir.mkdir(t)
-			fixture.own(t, "persona-probe/npm/package.json", beingCreated).write(t, []byte(`{"private": true}`))
+			fixture.mkdir(t, dir)
+			fixture.write(t, fixture.own(t, "persona-probe/npm/package.json", beingCreated), []byte(`{"private": true}`))
 			userConfig := fixture.own(t, "persona-probe/npm/npmrc", beingCreated)
-			userConfig.write(t, nil)
+			fixture.write(t, userConfig, nil)
 			globalConfig := fixture.own(t, "persona-probe/npm/npmrc-global", beingCreated)
-			globalConfig.write(t, nil)
+			fixture.write(t, globalConfig, nil)
 			return personaCall{
 				dir: dir,
 				argv: []probeValue{probeLiteral("view"), probeLiteral("@deepseek-ai/dsh"),
@@ -377,7 +377,7 @@ var personaProbe = map[string]personaProbeRow{
 	"go": {
 		call: func(t *testing.T, fixture *caseFixture) personaCall {
 			binary := fixture.own(t, "persona-probe/go/consumer-binary", beingCreated)
-			binary.write(t, []byte("fixture consumer binary\n"))
+			fixture.write(t, binary, []byte("fixture consumer binary\n"))
 			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{probeLiteral("version"), binary}}
 		},
 	},
@@ -395,19 +395,19 @@ var personaProbe = map[string]personaProbeRow{
 	"cp": {
 		call: func(t *testing.T, fixture *caseFixture) personaCall {
 			source := fixture.own(t, "persona-probe/cp/source.txt", beingCreated)
-			source.write(t, []byte(probeSource))
+			fixture.write(t, source, []byte(probeSource))
 			destination := fixture.own(t, "persona-probe/cp/destination.txt", beingCreated)
 			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{source, destination}}
 		},
 		before: func(t *testing.T, fixture *caseFixture) {
 			destination := fixture.own(t, "persona-probe/cp/destination.txt", beingCreated)
-			if destination.present(t) {
+			if fixture.present(t, destination) {
 				t.Fatalf("the cp probe's destination %s already exists before the copy: a copy that did nothing would hold whatever it holds", destination.text())
 			}
 		},
 		check: func(t *testing.T, fixture *caseFixture) {
 			destination := fixture.own(t, "persona-probe/cp/destination.txt", beingCreated)
-			if copied := string(destination.read(t)); copied != probeSource {
+			if copied := string(fixture.read(t, destination)); copied != probeSource {
 				t.Fatalf("the cp probe's destination holds %q, not the source %q it was asked to copy", copied, probeSource)
 			}
 		},
@@ -419,18 +419,18 @@ var personaProbe = map[string]personaProbeRow{
 	"rm": {
 		call: func(t *testing.T, fixture *caseFixture) personaCall {
 			victim := fixture.own(t, "persona-probe/rm/scratch.txt", beingCreated)
-			victim.write(t, []byte(probeSource))
+			fixture.write(t, victim, []byte(probeSource))
 			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{probeLiteral("-f"), victim}}
 		},
 		before: func(t *testing.T, fixture *caseFixture) {
 			victim := fixture.own(t, "persona-probe/rm/scratch.txt", beingCreated)
-			if !victim.present(t) {
+			if !fixture.present(t, victim) {
 				t.Fatalf("the rm probe's file %s is already gone before the call: a removal that did nothing would be unobservable", victim.text())
 			}
 		},
 		check: func(t *testing.T, fixture *caseFixture) {
 			victim := fixture.own(t, "persona-probe/rm/scratch.txt", beingCreated)
-			if victim.present(t) {
+			if fixture.present(t, victim) {
 				t.Fatalf("the rm probe's file %s survived: the recorder fired and the removal did nothing", victim.text())
 			}
 		},
@@ -440,7 +440,7 @@ var personaProbe = map[string]personaProbeRow{
 	// handover answered `context show`; it does not prove a daemon ran.
 	"docker": {
 		call: func(t *testing.T, fixture *caseFixture) personaCall {
-			fixture.statePath(t).write(t, []byte(cleanDockerState))
+			fixture.write(t, fixture.statePath(t), []byte(cleanDockerState))
 			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{probeLiteral("context"), probeLiteral("show")}}
 		},
 	},
@@ -467,7 +467,7 @@ var personaProbe = map[string]personaProbeRow{
 	"recipe-build": {
 		call: func(t *testing.T, fixture *caseFixture) personaCall {
 			adapter := fixture.own(t, "persona-probe/recipe-build/adapter.sh", beingCreated)
-			adapter.write(t, []byte("#!/usr/bin/env bash\nset -euo pipefail\nprintf 'fixture adapter\\n'\n"))
+			fixture.write(t, adapter, []byte("#!/usr/bin/env bash\nset -euo pipefail\nprintf 'fixture adapter\\n'\n"))
 			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{adapter}}
 		},
 	},
@@ -533,7 +533,7 @@ func requirePathRefusals(t *testing.T) {
 	home := fixture.resolvedRoot(t)
 	sibling := newCase(t, "path-refusals-sibling")
 	siblingVictim := sibling.own(t, "victim.txt", beingCreated)
-	siblingVictim.write(t, []byte("sibling bytes"))
+	sibling.write(t, siblingVictim, []byte("sibling bytes"))
 	outside := t.TempDir()
 	if err := os.WriteFile(filepath.Join(outside, "sentinel"), []byte("outside bytes"), 0o600); err != nil {
 		t.Fatalf("cannot write the outside sentinel: %v", err)
@@ -551,33 +551,33 @@ func requirePathRefusals(t *testing.T) {
 		}
 	}
 	aFile := fixture.own(t, "inner/a-file", beingCreated)
-	aFile.write(t, []byte("a file, so a child below it is ENOTDIR"))
+	fixture.write(t, aFile, []byte("a file, so a child below it is ENOTDIR"))
 	outsideStaging := filepath.Join(filepath.Dir(home), "staging")
 	forged := &caseFixture{root: outside}
 	rows := []struct {
 		name    string
-		want    string
+		want    []string
 		attempt func(r reporter)
 		// proof asserts the attempt left its target untouched. Absence is decided by
 		// absenceProblem, so an error that is not ENOENT reddens instead of counting.
 		proof func(t *testing.T)
 	}{
 		{
-			"forged-absolute", "is not a case-relative name",
+			"forged-absolute", []string{"the call cannot use the case path", "is not a case-relative name"},
 			func(r reporter) {
 				callText(r, fixture, "review", "argument 1", casePath{fixture: fixture, relative: "/etc/passwd"})
 			},
 			nil,
 		},
 		{
-			"forged-dotdot", "outside the case root",
+			"forged-dotdot", []string{"outside the case root"},
 			func(r reporter) {
 				callText(r, fixture, "review", "argument 1", casePath{fixture: fixture, relative: ".."})
 			},
 			nil,
 		},
 		{
-			"forged-unclean", "outside the case root",
+			"forged-unclean", []string{"outside the case root"},
 			func(r reporter) {
 				callText(r, fixture, "review", "argument 1", casePath{fixture: fixture, relative: "../outside"})
 			},
@@ -586,16 +586,16 @@ func requirePathRefusals(t *testing.T) {
 		{
 			// The round-2 prefix test accepted this and the copy ran, reading a file
 			// outside the case.
-			"forged-symlink-argument", "has the link",
+			"forged-symlink-argument", []string{"the call cannot use the case path", "has the link"},
 			func(r reporter) {
 				callText(r, fixture, "review", "argument 1", casePath{fixture: fixture, relative: "out-link/sentinel"})
 			},
 			nil,
 		},
 		{
-			"forged-write", "outside the case root",
+			"forged-write", []string{"the write to the case path", "outside the case root"},
 			func(r reporter) {
-				casePath{fixture: fixture, relative: "../staging"}.write(r, []byte("written outside"))
+				fixture.write(r, casePath{fixture: fixture, relative: "../staging"}, []byte("written outside"))
 			},
 			func(t *testing.T) {
 				if problem := absenceProblem(outsideStaging); problem != "" {
@@ -606,23 +606,34 @@ func requirePathRefusals(t *testing.T) {
 		{
 			// A path built for one case is a real file there; the other case's call must
 			// not be able to delete it.
-			"sibling-case-path", "only usable where it was built",
+			"sibling-case-path", []string{"the call cannot use the case path", "only usable where it was built"},
 			func(r reporter) {
 				personaCall{dir: fixture.ownRoot(r), argv: []probeValue{siblingVictim}}.spec(r, fixture, "rm")
 			},
 			func(t *testing.T) {
-				if body := string(siblingVictim.read(t)); body != "sibling bytes" {
+				if body := string(sibling.read(t, siblingVictim)); body != "sibling bytes" {
 					t.Fatalf("the sibling case's file holds %q after the refusal, not the bytes it was written with", body)
 				}
 			},
 		},
 		{
-			// The root is resolved on every use, so a forged fixture cannot hand itself a
-			// root the suite did not create -- the write is what is attempted, because that
-			// is what the proof below is about.
-			"forged-case-root", "is not under the suite root",
+			// The write is a fixture method, so its receiver is the active case: a path
+			// that verifies in its own case is still refused here.
+			"sibling-case-write", []string{"the write to the case path", "only usable where it was built"},
+			func(r reporter) { fixture.write(r, siblingVictim, []byte("case b wrote case a")) },
+			func(t *testing.T) {
+				if body := string(sibling.read(t, siblingVictim)); body != "sibling bytes" {
+					t.Fatalf("the sibling case's file holds %q, not the bytes it was written with", body)
+				}
+			},
+		},
+		{
+			// The root is resolved on every use, so the ordinary forged fixture cannot
+			// hand itself a root the suite did not create -- the write is what is attempted,
+			// because that is what the proof below is about.
+			"forged-case-root", []string{"the write to the case path", "is not under the suite root"},
 			func(r reporter) {
-				casePath{fixture: forged, relative: "staging"}.write(r, []byte("escaped"))
+				forged.write(r, casePath{fixture: forged, relative: "staging"}, []byte("escaped"))
 			},
 			func(t *testing.T) {
 				if problem := absenceProblem(filepath.Join(outside, "staging")); problem != "" {
@@ -631,14 +642,14 @@ func requirePathRefusals(t *testing.T) {
 			},
 		},
 		{
-			"literal-argument", "does not name",
+			"literal-argument", []string{"argument 1", "does not name"},
 			func(r reporter) {
 				personaCall{dir: fixture.ownRoot(r), argv: []probeValue{probeLiteral("undeclared-argument")}}.spec(r, fixture, "git")
 			},
 			nil,
 		},
 		{
-			"literal-variable-value", "does not name",
+			"literal-variable-value", []string{"npm_config_registry", "does not name"},
 			func(r reporter) {
 				personaCall{dir: fixture.ownRoot(r), env: []personaVariable{
 					{"npm_config_registry", probeLiteral("undeclared-value")},
@@ -650,7 +661,7 @@ func requirePathRefusals(t *testing.T) {
 			// personaCall's directory is statically a casePath, so a literal cannot be put
 			// in the typed Dir: this row exercises the same callText arm through the
 			// directory position, not through spec.
-			"literal-working-directory", "does not name",
+			"literal-working-directory", []string{"its working directory", "does not name"},
 			func(r reporter) {
 				callText(r, fixture, "git", "its working directory", probeLiteral("undeclared-directory"))
 			},
@@ -659,7 +670,7 @@ func requirePathRefusals(t *testing.T) {
 		{
 			// A declared literal under an undeclared name changes the child as surely as
 			// an undeclared value does.
-			"undeclared-variable-name", "undeclared variable",
+			"undeclared-variable-name", []string{"undeclared variable", "PATH"},
 			func(r reporter) {
 				personaCall{dir: fixture.ownRoot(r), env: []personaVariable{
 					{"PATH", probeLiteral("pass")},
@@ -668,41 +679,59 @@ func requirePathRefusals(t *testing.T) {
 			nil,
 		},
 		{
-			"own-existing-link-outside", "has the link",
+			"own-existing-link-outside", []string{"the case will not construct the path", "has the link"},
 			func(r reporter) { fixture.own(r, "out-link/sentinel", mustExist) },
 			nil,
 		},
 		{
 			// A link that points inside is still a link: what it points at can change
 			// between the check and the use.
-			"own-parent-link-inside", "has the link",
+			"own-parent-link-inside", []string{"the case will not construct the path", "has the link"},
 			func(r reporter) { fixture.own(r, "in-link/new", beingCreated) },
 			nil,
 		},
 		{
-			"own-missing-root", "must exist and resolve",
+			"own-missing-root", []string{"the case will not construct the path", "must exist and resolve"},
 			func(r reporter) {
 				(&caseFixture{root: filepath.Join(outside, "missing-root")}).own(r, "child", beingCreated)
 			},
 			nil,
 		},
 		{
-			// Round 2 read the link as "not created yet" and the write followed it.
-			"own-dangling-link", "has the link",
+			// The constructor alone: round 2 read the link as "not created yet" and a
+			// later write repeated the expected sentence, which is how bypassing this
+			// guard left the suite green. It has its own voice now.
+			"own-dangling-link", []string{"the case will not construct the path", "has the link"},
+			func(r reporter) { fixture.own(r, "dangling", beingCreated) },
+			func(t *testing.T) {
+				if problem := absenceProblem(filepath.Join(outside, "created-through-a-link")); problem != "" {
+					t.Fatalf("the refused construction created something outside the case: %s", problem)
+				}
+			},
+		},
+		{
+			// The write alone, on a path the constructor accepted before the link appeared:
+			// the constructor's row cannot pass because of this message, and this row cannot
+			// pass because of the constructor's.
+			"write-dangling-link", []string{"the write to the case path", "has the link"},
 			func(r reporter) {
-				fixture.own(r, "dangling", beingCreated)
-				casePath{fixture: fixture, relative: "dangling"}.write(r, []byte("escaped"))
+				path := fixture.own(r, "later-dangling", beingCreated)
+				if err := os.Symlink(filepath.Join(outside, "created-through-a-link"), filepath.Join(home, "later-dangling")); err != nil {
+					r.Fatalf("cannot put the link in place: %v", err)
+					return
+				}
+				fixture.write(r, path, []byte("escaped"))
 			},
 			func(t *testing.T) {
 				if problem := absenceProblem(filepath.Join(outside, "created-through-a-link")); problem != "" {
-					t.Fatalf("the dangling link created a file outside the case: %s", problem)
+					t.Fatalf("the write followed the link outside the case: %s", problem)
 				}
 			},
 		},
 		{
 			// The same signal without the component walk: resolveChain is what a future
 			// caller of it gets, so its guard is a row too.
-			"chain-dangling-link", "is a link whose target does not exist",
+			"chain-dangling-link", []string{"is a link whose target does not exist"},
 			func(r reporter) {
 				_, err := resolveChain(filepath.Join(home, "dangling"))
 				if err == nil {
@@ -716,7 +745,7 @@ func requirePathRefusals(t *testing.T) {
 		{
 			// A proof's absence check must not read a permission or type error as "gone":
 			// Lstat under a file is ENOTDIR, which is not absence.
-			"notdir-is-not-absence", "cannot tell whether",
+			"notdir-is-not-absence", []string{"cannot tell whether", "not a directory"},
 			func(r reporter) {
 				if problem := absenceProblem(filepath.Join(aFile.verify(r, fixture), "child")); problem == "" {
 					r.Fatalf("a non-ENOENT error was read as absence")
@@ -732,10 +761,13 @@ func requirePathRefusals(t *testing.T) {
 		recorder := &recordingReporter{}
 		row.attempt(recorder)
 		if len(recorder.messages) == 0 {
-			t.Fatalf("%s: the attempt was accepted, and it must be refused with a message naming %q", row.name, row.want)
+			t.Fatalf("%s: the attempt was accepted, and it must be refused with messages naming %v", row.name, row.want)
 		}
-		if !strings.Contains(strings.Join(recorder.messages, "; "), row.want) {
-			t.Fatalf("%s: the refusal is %q, and it must name %q", row.name, recorder.messages, row.want)
+		refusal := strings.Join(recorder.messages, "; ")
+		for _, want := range row.want {
+			if !strings.Contains(refusal, want) {
+				t.Fatalf("%s: the refusal is %q, and it must name %q", row.name, recorder.messages, want)
+			}
 		}
 		if row.proof != nil {
 			row.proof(t)
@@ -745,8 +777,8 @@ func requirePathRefusals(t *testing.T) {
 	// create, written through the path, and therefore inside the case. If this stops
 	// working the table above has started refusing too much.
 	created := fixture.own(t, "missing/parents/child.txt", beingCreated)
-	created.write(t, []byte("inside"))
-	if got := string(created.read(t)); got != "inside" {
+	fixture.write(t, created, []byte("inside"))
+	if got := string(fixture.read(t, created)); got != "inside" {
 		t.Fatalf("a creating path's write holds %q, want %q", got, "inside")
 	}
 }
