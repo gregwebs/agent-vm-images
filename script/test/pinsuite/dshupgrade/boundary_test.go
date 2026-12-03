@@ -541,10 +541,14 @@ func requirePathRefusals(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, "inner"), 0o755); err != nil {
 		t.Fatalf("cannot create the case's inner directory: %v", err)
 	}
+	// The outside target a link would reach. It is named once, here, where the setup creates
+	// the means to reach it; a proof reads its subject back from the value under test instead
+	// of writing this name a second time (see linkTarget).
+	leakedFile := filepath.Join(outside, "created-through-a-link")
 	for _, link := range []struct{ name, target string }{
 		{"out-link", outside},
 		{"in-link", filepath.Join(home, "inner")},
-		{"dangling", filepath.Join(outside, "created-through-a-link")},
+		{"dangling", leakedFile},
 	} {
 		if err := os.Symlink(link.target, filepath.Join(home, link.name)); err != nil {
 			t.Fatalf("cannot create the %s link: %v", link.name, err)
@@ -552,10 +556,16 @@ func requirePathRefusals(t *testing.T) {
 	}
 	aFile := fixture.own(t, "inner/a-file", beingCreated)
 	fixture.write(t, aFile, []byte("a file, so a child below it is ENOTDIR"))
-	siblingHome := sibling.resolvedRoot(t)
 	siblingDirectory := sibling.own(t, "made-elsewhere", beingCreated)
-	outsideStaging := filepath.Join(filepath.Dir(home), "staging")
+	// The values the proofs are about: each is the thing the row attempts, and every proof
+	// derives its subject from one of these rather than from a name typed again.
+	escape := casePath{fixture: fixture, relative: "../staging"}
+	escapeTarget := filepath.Join(home, escape.text())
 	forged := &caseFixture{root: outside}
+	forgedStaging := casePath{fixture: forged, relative: "staging"}
+	forgedStagingTarget := filepath.Join(forged.root, forgedStaging.text())
+	dangling := casePath{fixture: fixture, relative: "dangling"}
+	laterDangling := casePath{fixture: fixture, relative: "later-dangling"}
 	rows := []struct {
 		name    string
 		want    []string
@@ -597,10 +607,10 @@ func requirePathRefusals(t *testing.T) {
 		{
 			"forged-write", []string{"the write to the case path", "outside the case root"},
 			func(r reporter) {
-				fixture.write(r, casePath{fixture: fixture, relative: "../staging"}, []byte("written outside"))
+				fixture.write(r, escape, []byte("written outside"))
 			},
 			func(t *testing.T) {
-				if problem := absenceProblem(outsideStaging); problem != "" {
+				if problem := absenceProblem(escapeTarget); problem != "" {
 					t.Fatalf("the forged case path wrote outside the case: %s", problem)
 				}
 			},
@@ -650,7 +660,7 @@ func requirePathRefusals(t *testing.T) {
 			"sibling-case-mkdir", []string{"the case will not make the directory", "only usable where it was built"},
 			func(r reporter) { fixture.mkdir(r, siblingDirectory) },
 			func(t *testing.T) {
-				if problem := absenceProblem(filepath.Join(siblingHome, "made-elsewhere")); problem != "" {
+				if problem := absenceProblem(siblingDirectory.verify(t, sibling)); problem != "" {
 					t.Fatalf("the sibling case gained a directory: %s", problem)
 				}
 			},
@@ -676,10 +686,10 @@ func requirePathRefusals(t *testing.T) {
 			// because that is what the proof below is about.
 			"forged-case-root", []string{"the write to the case path", "is not under the suite root"},
 			func(r reporter) {
-				forged.write(r, casePath{fixture: forged, relative: "staging"}, []byte("escaped"))
+				forged.write(r, forgedStaging, []byte("escaped"))
 			},
 			func(t *testing.T) {
-				if problem := absenceProblem(filepath.Join(outside, "staging")); problem != "" {
+				if problem := absenceProblem(forgedStagingTarget); problem != "" {
 					t.Fatalf("a forged case root wrote outside the suite: %s", problem)
 				}
 			},
@@ -745,9 +755,9 @@ func requirePathRefusals(t *testing.T) {
 			// later write repeated the expected sentence, which is how bypassing this
 			// guard left the suite green. It has its own voice now.
 			"own-dangling-link", []string{"the case will not construct the path", "has the link"},
-			func(r reporter) { fixture.own(r, "dangling", beingCreated) },
+			func(r reporter) { fixture.own(r, dangling.text(), beingCreated) },
 			func(t *testing.T) {
-				if problem := absenceProblem(filepath.Join(outside, "created-through-a-link")); problem != "" {
+				if problem := absenceProblem(linkTarget(t, dangling)); problem != "" {
 					t.Fatalf("the refused construction created something outside the case: %s", problem)
 				}
 			},
@@ -758,15 +768,15 @@ func requirePathRefusals(t *testing.T) {
 			// pass because of the constructor's.
 			"write-dangling-link", []string{"the write to the case path", "has the link"},
 			func(r reporter) {
-				path := fixture.own(r, "later-dangling", beingCreated)
-				if err := os.Symlink(filepath.Join(outside, "created-through-a-link"), filepath.Join(home, "later-dangling")); err != nil {
+				path := fixture.own(r, laterDangling.text(), beingCreated)
+				if err := os.Symlink(leakedFile, filepath.Join(home, laterDangling.text())); err != nil {
 					r.Fatalf("cannot put the link in place: %v", err)
 					return
 				}
 				fixture.write(r, path, []byte("escaped"))
 			},
 			func(t *testing.T) {
-				if problem := absenceProblem(filepath.Join(outside, "created-through-a-link")); problem != "" {
+				if problem := absenceProblem(linkTarget(t, laterDangling)); problem != "" {
 					t.Fatalf("the write followed the link outside the case: %s", problem)
 				}
 			},
@@ -824,6 +834,18 @@ func requirePathRefusals(t *testing.T) {
 	if got := string(fixture.read(t, created)); got != "inside" {
 		t.Fatalf("a creating path's write holds %q, want %q", got, "inside")
 	}
+}
+
+// linkTarget is what the link a case path names points at, read from the link itself. A proof
+// about what a link would have written outside must name the link's own target, not a second
+// copy of the name: a proof that recomputes its subject proves nothing.
+func linkTarget(t *testing.T, p casePath) string {
+	t.Helper()
+	target, err := os.Readlink(filepath.Join(p.fixture.resolvedRoot(t), p.text()))
+	if err != nil {
+		t.Fatalf("cannot read the link %s: %v", p.text(), err)
+	}
+	return target
 }
 
 // requireEveryPersonaRecorded is the control that makes the fixture's own claim true:
