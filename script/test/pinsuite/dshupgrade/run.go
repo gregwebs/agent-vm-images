@@ -121,6 +121,9 @@ func (f *caseFixture) runUntil(inv invocation, ready func(*harness.Process) bool
 // persona's probe use this one literal rather than two that can drift.
 const cleanDockerState = `{"commands": [], "containers": [], "volume": null, "network": null}`
 
+// dockerStateFile is where the fake docker client's state lives, inside the case root.
+const dockerStateFile = "docker.json"
+
 // prepareRun resets the two pieces of state every invocation starts from: the
 // event log and the fake docker client's state. It returns whether the capture
 // path already held a copy log, which is half of the "this run published" test.

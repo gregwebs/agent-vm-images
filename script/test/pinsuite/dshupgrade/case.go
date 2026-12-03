@@ -76,6 +76,10 @@ type caseFixture struct {
 	contract       string
 	tools          string
 	env            map[string]string
+	// realRoot is the root with its links resolved, computed on first use: it is what
+	// "inside the case" is measured against, so a symlinked case directory cannot
+	// stand for a path outside it.
+	realRoot string
 	// copiesBefore is the copy log's identity before a run: unexported state of one
 	// invocation, used to tell "this run published" from "a previous leg did".
 	copiesBefore os.FileInfo
@@ -139,7 +143,7 @@ func newCase(t *testing.T, name string) *caseFixture {
 		fixture.before = append(fixture.before, harness.ReadFile(t, target))
 	}
 	fixture.log = filepath.Join(fixture.root, "events.jsonl")
-	fixture.state = filepath.Join(fixture.root, "docker.json")
+	fixture.state = filepath.Join(fixture.root, dockerStateFile)
 	// What the publication was handed, and the order in which it copied.
 	fixture.capture = filepath.Join(fixture.root, "capture")
 	fixture.fail = t

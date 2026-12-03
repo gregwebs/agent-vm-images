@@ -1,9 +1,7 @@
 package dshupgrade
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -190,29 +188,133 @@ var personaKind = map[string]eventlog.Kind{
 	"recipe-build": eventlog.KindRecipeBuild,
 }
 
-// personaCall is one call a persona answers: the directory it runs in, its argv, and
-// the variables it needs on top of the case's own environment.
-type personaCall struct {
-	Dir  string
-	Argv []string
-	Env  map[string]string
+// probeValue is one string a probe's call passes: a casePath the constructor proved
+// inside the case root, or one of the declared literals. There is no third arm and no
+// bare string, so a path the case does not own has no representation in the table --
+// which a lexical scan of the argv cannot say, because the scan is a second reading of
+// path syntax rather than a proof of ownership.
+type probeValue interface {
+	text() string
 }
 
-// personaProbeRow is how one persona is asked a call it answers, what that call
-// exits with, and what an answered call must have done to the case's files.
-//
-// Every argument that names a path is a path this case created, and the working
-// directory is inside the case root, so a probe run on a shared host reaches nothing
-// the case does not own. That rule is invisible in the table, which is why
-// requireProbePathsOwned is a control over it.
+// probeLiteral is a word a probe passes that is not a path.
+type probeLiteral string
+
+func (l probeLiteral) text() string { return string(l) }
+
+// probeLiterals is every literal a probe may pass, each with the reason it is not a
+// path. The set is closed: a literal it does not name reddens as undeclared, so a row
+// cannot pass `--output=/tmp/escape` or any other path-shaped string, and adding a key
+// here is a reviewed change with its justification in the same place.
+var probeLiterals = map[probeLiteral]string{
+	"--version":                   "the manager's version query",
+	"version":                     "go's subcommand, and the manager's role for the same query",
+	"view":                        "npm's read-only query verb",
+	"@deepseek-ai/dsh":            "the npm package name the selection query names; a scope separator is not a path separator",
+	"dist-tags":                   "the npm query's member",
+	"versions":                    "the npm query's member",
+	"--json":                      "npm's reply format",
+	"https://registry.npmjs.org/": "the reviewed registry URL; a URL is not a filesystem path",
+	"status":                      "git's tracked-state query",
+	"-f":                          "rm's force flag, so a missing target is not an error",
+	"-c":                          "python3's flag: the next argument is the program",
+	"pass":                        "the program python3 runs; it does nothing",
+	"context":                     "docker's subcommand",
+	"show":                        "docker context's subcommand",
+	"--help":                      "the writer's help request, which writes nothing",
+}
+
+// personaVariable is one variable a call adds to the case's environment. Its value is a
+// probeValue like any other, so a path in an environment value is a case path too: an
+// argv-only check cannot see one, and npm reads its configuration file's path from
+// there.
+type personaVariable struct {
+	name  string
+	value probeValue
+}
+
+// personaCall is one call a persona answers: the directory it runs in, what it passes,
+// and the variables it needs on top of the case's own environment.
+type personaCall struct {
+	dir  casePath
+	argv []probeValue
+	env  []personaVariable
+}
+
+// spec builds the child from this call: the persona on PATH, its arguments, the case's
+// environment plus the call's own, and nothing else. The call is validated here, once,
+// and the Spec this returns is the one that runs -- a row cannot stage against one
+// value and run another, because the row is built once.
+func (c personaCall) spec(t *testing.T, fixture *caseFixture, persona string) harness.Spec {
+	t.Helper()
+	root := fixture.resolvedRoot(t)
+	argv := make([]string, 0, len(c.argv)+1)
+	argv = append(argv, filepath.Join(fixture.tools, persona))
+	for index, value := range c.argv {
+		argv = append(argv, callText(t, root, persona, fmt.Sprintf("argument %d", index+1), value))
+	}
+	environment := make(map[string]string, len(fixture.env)+len(c.env))
+	for name, value := range fixture.env {
+		environment[name] = value
+	}
+	for _, variable := range c.env {
+		environment[variable.name] = callText(t, root, persona, variable.name, variable.value)
+	}
+	// The persona's behaviour must not depend on a knob in the developer's
+	// environment: the case harness pins these, so the probe does too.
+	environment["DSH_TEST_MODE"] = ""
+	environment["AVM_FAKE_CASE"] = "positive"
+	return harness.Spec{
+		Argv:  argv,
+		Dir:   callText(t, root, persona, "its working directory", c.dir),
+		Env:   environment,
+		Clean: true,
+	}
+}
+
+// callText is the string a child receives for one value: a case path that is still
+// inside this case's root, or a literal the declared set names. A casePath built by
+// hand inside this package is refused here by the same containment predicate the
+// constructor applies -- one predicate, not a second reading of path syntax.
+func callText(t *testing.T, root, persona, position string, value probeValue) string {
+	t.Helper()
+	switch typed := value.(type) {
+	case casePath:
+		if typed.path == "" || !filepath.IsAbs(typed.path) || !insideRoot(root, typed.path) {
+			t.Fatalf("the persona %s passes %s %q, which is not a path inside the case root %q",
+				persona, position, typed.path, root)
+		}
+		return typed.path
+	case probeLiteral:
+		if _, declared := probeLiterals[typed]; !declared {
+			t.Fatalf("the persona %s passes %s the literal %q, which the declared set does not name: a path belongs in a case path inside the case root, and a literal needs its justification in probeLiterals",
+				persona, position, string(typed))
+		}
+		return string(typed)
+	default:
+		t.Fatalf("the persona %s passes %s a %T, which is neither a case path nor a declared literal",
+			persona, position, value)
+		return ""
+	}
+}
+
+// personaProbeRow is how one persona is asked a call it answers, what that call exits
+// with, and what an answered call must have done to the case's files.
 type personaProbeRow struct {
+	// call builds the answered call, and building it is what validates it: every path
+	// is a casePath the constructor proved inside the case root and every staging write
+	// goes through one, so nothing is written before the value that names it is owned.
 	call func(t *testing.T, fixture *caseFixture) personaCall
-	// status is what the answered call exits with. A discarded status left the old
-	// npm, cp and docker probes green while each exited 1.
+	// before asserts the call's precondition immediately before it runs, so an answer
+	// that did nothing is distinguishable from one that did the work whatever the
+	// staging left behind.
+	before func(t *testing.T, fixture *caseFixture)
+	// status is what the answered call exits with. Every persona here answers with 0,
+	// which is exactly what a discarded result used to hide: npm, cp and docker each
+	// recorded an event and exited 1, and the row passed.
 	status int
-	// check is what the answered call must have done to the case's files, for the
-	// probes that hand the work to the real program: their status alone does not tell
-	// an answered call from a refusal. Nil where the status is the whole evidence.
+	// check is what the answered call must have done to the case's files. Nil where the
+	// status is the whole evidence.
 	check func(t *testing.T, fixture *caseFixture)
 }
 
@@ -228,28 +330,31 @@ var personaProbe = map[string]personaProbeRow{
 	// The manager records its version check and prints it; it hands over to nothing.
 	"pnpm-fixture": {
 		call: func(t *testing.T, fixture *caseFixture) personaCall {
-			return personaCall{Dir: fixture.root, Argv: []string{"--version"}}
+			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{probeLiteral("--version")}}
 		},
 	},
-	// npm answers only in a directory whose package.json is private and beside two
-	// empty configuration files, so the probe stages those in the case and runs there.
-	// The row proves the dist-tags reply was answered and recorded; nothing about a
-	// real npm, which this suite never runs.
+	// npm answers only in a directory whose package.json is private and beside two empty
+	// configuration files, so the probe stages those in the case and runs there. The
+	// files are case paths and so are the two variables that name them. The row proves
+	// the dist-tags reply was answered and recorded; nothing about a real npm, which this
+	// suite never runs.
 	"npm": {
 		call: func(t *testing.T, fixture *caseFixture) personaCall {
-			dir := probeDirectory(t, fixture, "npm")
-			harness.WriteFile(t, filepath.Join(dir, "package.json"), []byte(`{"private": true}`))
-			userConfig := filepath.Join(dir, "npmrc")
-			harness.WriteFile(t, userConfig, nil)
-			globalConfig := filepath.Join(dir, "npmrc-global")
-			harness.WriteFile(t, globalConfig, nil)
+			dir := fixture.own(t, "persona-probe/npm", beingCreated)
+			dir.mkdir(t)
+			fixture.own(t, "persona-probe/npm/package.json", beingCreated).write(t, []byte(`{"private": true}`))
+			userConfig := fixture.own(t, "persona-probe/npm/npmrc", beingCreated)
+			userConfig.write(t, nil)
+			globalConfig := fixture.own(t, "persona-probe/npm/npmrc-global", beingCreated)
+			globalConfig.write(t, nil)
 			return personaCall{
-				Dir:  dir,
-				Argv: []string{"view", "@deepseek-ai/dsh", "dist-tags", "versions", "--json"},
-				Env: map[string]string{
-					"npm_config_registry":     "https://registry.npmjs.org/",
-					"npm_config_userconfig":   userConfig,
-					"npm_config_globalconfig": globalConfig,
+				dir: dir,
+				argv: []probeValue{probeLiteral("view"), probeLiteral("@deepseek-ai/dsh"),
+					probeLiteral("dist-tags"), probeLiteral("versions"), probeLiteral("--json")},
+				env: []personaVariable{
+					{"npm_config_registry", probeLiteral("https://registry.npmjs.org/")},
+					{"npm_config_userconfig", userConfig},
+					{"npm_config_globalconfig", globalConfig},
 				},
 			}
 		},
@@ -259,52 +364,62 @@ var personaProbe = map[string]personaProbeRow{
 	// compiled -- the fixture refuses a build by design.
 	"go": {
 		call: func(t *testing.T, fixture *caseFixture) personaCall {
-			binary := filepath.Join(probeDirectory(t, fixture, "go"), "consumer-binary")
-			harness.WriteFile(t, binary, []byte("fixture consumer binary\n"))
-			return personaCall{Dir: fixture.root, Argv: []string{"version", binary}}
+			binary := fixture.own(t, "persona-probe/go/consumer-binary", beingCreated)
+			binary.write(t, []byte("fixture consumer binary\n"))
+			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{probeLiteral("version"), binary}}
 		},
 	},
 	// git answers `status` with no output and no repository work: the row proves the
 	// status role was recorded under the persona's own kind.
 	"git": {
 		call: func(t *testing.T, fixture *caseFixture) personaCall {
-			return personaCall{Dir: fixture.root, Argv: []string{"status"}}
+			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{probeLiteral("status")}}
 		},
 	},
-	// cp records the pair and then becomes /bin/cp. The row proves the recorder fired
-	// and the copy ran -- a source the case did not create would exit 1 -- and the
-	// check reads the bytes back. It does not prove the product stages anything.
+	// cp records the pair and then becomes /bin/cp. The row proves the recorder fired and
+	// the copy ran, and the check reads the bytes back. The destination must be absent
+	// before the copy: a destination the row had already filled would let a no-op copy
+	// hold the expected bytes. It does not prove the product stages anything.
 	"cp": {
 		call: func(t *testing.T, fixture *caseFixture) personaCall {
-			dir := probeDirectory(t, fixture, "cp")
-			source := filepath.Join(dir, "source.txt")
-			harness.WriteFile(t, source, []byte(probeSource))
-			return personaCall{Dir: fixture.root, Argv: []string{source, filepath.Join(dir, "destination.txt")}}
+			source := fixture.own(t, "persona-probe/cp/source.txt", beingCreated)
+			source.write(t, []byte(probeSource))
+			destination := fixture.own(t, "persona-probe/cp/destination.txt", beingCreated)
+			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{source, destination}}
+		},
+		before: func(t *testing.T, fixture *caseFixture) {
+			destination := fixture.own(t, "persona-probe/cp/destination.txt", beingCreated)
+			if destination.present(t) {
+				t.Fatalf("the cp probe's destination %s already exists before the copy: a copy that did nothing would hold whatever it holds", destination.text())
+			}
 		},
 		check: func(t *testing.T, fixture *caseFixture) {
-			destination := filepath.Join(fixture.root, "persona-probe", "cp", "destination.txt")
-			if copied := string(harness.ReadFile(t, destination)); copied != probeSource {
+			destination := fixture.own(t, "persona-probe/cp/destination.txt", beingCreated)
+			if copied := string(destination.read(t)); copied != probeSource {
 				t.Fatalf("the cp probe's destination holds %q, not the source %q it was asked to copy", copied, probeSource)
 			}
 		},
 	},
 	// rm records the invocation and then becomes /bin/rm, so the row proves the recorder
 	// fired and the removal ran -- on a file the case created, never on a fixed path
-	// outside it. `-f` exits 0 whether or not the path exists, which is why the check
-	// requires the file gone rather than trusting the status.
+	// outside it. `-f` exits 0 whether or not the path exists, which is why the file must
+	// be there before the call and gone after it.
 	"rm": {
 		call: func(t *testing.T, fixture *caseFixture) personaCall {
-			victim := filepath.Join(probeDirectory(t, fixture, "rm"), "scratch.txt")
-			harness.WriteFile(t, victim, []byte(probeSource))
-			return personaCall{Dir: fixture.root, Argv: []string{"-f", victim}}
+			victim := fixture.own(t, "persona-probe/rm/scratch.txt", beingCreated)
+			victim.write(t, []byte(probeSource))
+			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{probeLiteral("-f"), victim}}
+		},
+		before: func(t *testing.T, fixture *caseFixture) {
+			victim := fixture.own(t, "persona-probe/rm/scratch.txt", beingCreated)
+			if !victim.present(t) {
+				t.Fatalf("the rm probe's file %s is already gone before the call: a removal that did nothing would be unobservable", victim.text())
+			}
 		},
 		check: func(t *testing.T, fixture *caseFixture) {
-			victim := filepath.Join(fixture.root, "persona-probe", "rm", "scratch.txt")
-			switch _, err := os.Lstat(victim); {
-			case err == nil:
-				t.Fatalf("the rm probe's file %s survived: the recorder fired and the removal did nothing", victim)
-			case !errors.Is(err, fs.ErrNotExist):
-				t.Fatalf("cannot tell whether the rm probe removed %s: %v", victim, err)
+			victim := fixture.own(t, "persona-probe/rm/scratch.txt", beingCreated)
+			if victim.present(t) {
+				t.Fatalf("the rm probe's file %s survived: the recorder fired and the removal did nothing", victim.text())
 			}
 		},
 	},
@@ -313,16 +428,16 @@ var personaProbe = map[string]personaProbeRow{
 	// handover answered `context show`; it does not prove a daemon ran.
 	"docker": {
 		call: func(t *testing.T, fixture *caseFixture) personaCall {
-			harness.WriteFile(t, fixture.state, []byte(cleanDockerState))
-			return personaCall{Dir: fixture.root, Argv: []string{"context", "show"}}
+			fixture.statePath(t).write(t, []byte(cleanDockerState))
+			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{probeLiteral("context"), probeLiteral("show")}}
 		},
 	},
-	// python3 records the call and hands over to the same self-test's fake python,
-	// which execs the real interpreter for `-c pass`. The row proves the recorder fired
-	// and the handover ran; it does not prove anything about the fake's oracle.
+	// python3 records the call and hands over to the same self-test's fake python, which
+	// execs the real interpreter for `-c pass`. The row proves the recorder fired and the
+	// handover ran; it does not prove anything about the fake's oracle.
 	"python3": {
 		call: func(t *testing.T, fixture *caseFixture) personaCall {
-			return personaCall{Dir: fixture.root, Argv: []string{"-c", "pass"}}
+			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{probeLiteral("-c"), probeLiteral("pass")}}
 		},
 	},
 	// avm-pin records the publication and becomes the fixture writer, which prints its
@@ -330,30 +445,20 @@ var personaProbe = map[string]personaProbeRow{
 	// answered; it does not prove a pin was written.
 	"avm-pin": {
 		call: func(t *testing.T, fixture *caseFixture) personaCall {
-			return personaCall{Dir: fixture.root, Argv: []string{"--help"}}
+			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{probeLiteral("--help")}}
 		},
 	},
-	// recipe-build is handed the real adapter first -- that is how it knows what to run
-	// -- and records the caller's arguments after it. The probe hands it a script the
-	// case created, so the bash handover runs without a build: the row proves the
-	// recorder and the handover, not the adapter.
+	// recipe-build is handed the real adapter first -- that is how it knows what to run --
+	// and records the caller's arguments after it. The probe hands it a script the case
+	// created, so the bash handover runs without a build: the row proves the recorder and
+	// the handover, not the adapter.
 	"recipe-build": {
 		call: func(t *testing.T, fixture *caseFixture) personaCall {
-			adapter := filepath.Join(probeDirectory(t, fixture, "recipe-build"), "adapter.sh")
-			harness.WriteFile(t, adapter, []byte("#!/usr/bin/env bash\nset -euo pipefail\nprintf 'fixture adapter\\n'\n"))
-			return personaCall{Dir: fixture.root, Argv: []string{adapter}}
+			adapter := fixture.own(t, "persona-probe/recipe-build/adapter.sh", beingCreated)
+			adapter.write(t, []byte("#!/usr/bin/env bash\nset -euo pipefail\nprintf 'fixture adapter\\n'\n"))
+			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{adapter}}
 		},
 	},
-}
-
-// probeDirectory stages one probe's inputs inside the case and returns the directory.
-func probeDirectory(t *testing.T, fixture *caseFixture, persona string) string {
-	t.Helper()
-	dir := filepath.Join(fixture.root, "persona-probe", persona)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatalf("cannot create the %s probe's directory: %v", persona, err)
-	}
-	return dir
 }
 
 // requirePersonaTablesAgree is the registry against both tables, both ways: a persona
@@ -399,92 +504,28 @@ func tableNames[V any](table map[string]V) []string {
 	return names
 }
 
-// requireProbePathsOwned is the control over the probe table: an argument that names a
-// path may only name a path the case created. The rule cannot be read off the table, so
-// it is measured -- `rm` carried a fixed path under /tmp that no case owned, and a
-// real /bin/rm would have deleted whatever another process kept there, while `cp`
-// carried two relative names resolved against whatever root it was started in.
-func requireProbePathsOwned(t *testing.T, fixture *caseFixture) {
-	t.Helper()
-	root := fixture.root
-	for _, persona := range fixturenames.Personas {
-		call := personaProbe[persona].call(t, fixture)
-		if call.Dir == "" || !insideCaseRoot(root, call.Dir) {
-			t.Fatalf("the %s probe runs in %q, which is not a directory inside the case root %q", persona, call.Dir, root)
-		}
-		for _, argument := range call.Argv {
-			if !pathShaped(argument) {
-				continue
-			}
-			resolved := argument
-			if !filepath.IsAbs(resolved) {
-				resolved = filepath.Join(call.Dir, resolved)
-			}
-			if !insideCaseRoot(root, resolved) {
-				t.Fatalf("the %s probe carries %q, which resolves to %q outside the case root %q: a probe may only name a path the case created",
-					persona, argument, resolved, root)
-			}
-		}
-	}
-}
-
-// pathShaped reports whether a probe argument looks like a filesystem path rather than
-// a flag or a bare word. A flag is not a path (the probes carry --version, -c and -f),
-// and a bare word is a name the program resolves itself.
-func pathShaped(argument string) bool {
-	if argument == "" || strings.HasPrefix(argument, "-") {
-		return false
-	}
-	return filepath.IsAbs(argument) || strings.ContainsRune(argument, filepath.Separator)
-}
-
-// insideCaseRoot reports whether a path resolves inside the case root. Cleaning is what
-// makes a relative argument unable to walk out with "..".
-func insideCaseRoot(root, path string) bool {
-	resolved := filepath.Clean(path)
-	if !filepath.IsAbs(resolved) {
-		return false
-	}
-	return resolved == root || strings.HasPrefix(resolved, root+string(filepath.Separator))
-}
-
 // requireEveryPersonaRecorded is the control that makes the fixture's own claim true:
 // `every fixture call is recorded` (fixture.go's header) is a fact this checks, not a
 // sentence it repeats. Each persona in the registry is invoked once with a call it
-// answers, and that call must exit with the status the answer has and leave exactly one
-// event, the persona's own: a refused probe proves nothing about the calls the fixture
-// answers, and a persona that records its own event and then a violation must redden
-// rather than pass on its first event. `rm` was the counterexample twice: it exec'd the
-// real program and recorded nothing, then recorded a call whose probe named a fixed path
-// no case owned.
+// answers, built from paths the case proved it owns, and that call must exit with the
+// status the answer has and leave exactly one event, the persona's own. `rm` was the
+// counterexample twice: it exec'd the real program and recorded nothing, then recorded a
+// call whose probe named a fixed path no case owned.
 func requireEveryPersonaRecorded(t *testing.T) {
 	t.Helper()
 	requirePersonaTablesAgree(t)
 	fixture := newCase(t, "persona-events")
-	// The table is checked before any probe runs: a probe naming a path outside the case
-	// would otherwise be run, not caught.
-	requireProbePathsOwned(t, fixture)
 	for _, persona := range fixturenames.Personas {
 		harness.WriteFile(t, fixture.log, nil)
 		row := personaProbe[persona]
+		// One build, validated, is the value that runs: a row cannot stage against one
+		// call and hand this loop another.
 		call := row.call(t, fixture)
-		environment := make(map[string]string, len(fixture.env)+len(call.Env))
-		for name, value := range fixture.env {
-			environment[name] = value
+		spec := call.spec(t, fixture, persona)
+		if row.before != nil {
+			row.before(t, fixture)
 		}
-		for name, value := range call.Env {
-			environment[name] = value
-		}
-		// The persona's behaviour must not depend on a knob in the developer's
-		// environment: the case harness pins these, so the probe does too.
-		environment["DSH_TEST_MODE"] = ""
-		environment["AVM_FAKE_CASE"] = "positive"
-		result := harness.Run(t, harness.Spec{
-			Argv:  append([]string{filepath.Join(fixture.tools, persona)}, call.Argv...),
-			Dir:   call.Dir,
-			Env:   environment,
-			Clean: true,
-		})
+		result := harness.Run(t, spec)
 		// The status is the half the old control discarded: npm, cp and docker each
 		// recorded an event and exited 1, and the row passed.
 		result.RequireStatus(t, row.status)
@@ -497,8 +538,13 @@ func requireEveryPersonaRecorded(t *testing.T) {
 			t.Fatalf("the persona %s recorded a violation (%s): the claim is about the calls the fixture answers, and a refusal is not one",
 				persona, strings.Join(log.Violations, "; "))
 		}
+		// One event describes this trivial invocation only. npm legitimately records
+		// `dist-tags` and `metadata` as two separate calls when the product asks both,
+		// and recipe-build runs a child adapter that records its own calls: a probe here
+		// asks one question, so a second event is a persona answering something nobody
+		// asked.
 		if len(log.Events) != 1 {
-			t.Fatalf("the persona %s recorded %d events, want exactly one %q event: a persona that records its own call and then a violation must redden rather than pass on its first event",
+			t.Fatalf("the persona %s recorded %d events, want exactly one %q event for this one invocation: a persona that records its own call and then something else must redden rather than pass on its first event",
 				persona, len(log.Events), want)
 		}
 		if got := log.Events[0].Kind; got != want {
