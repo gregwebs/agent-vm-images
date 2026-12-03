@@ -116,6 +116,11 @@ func (f *caseFixture) runUntil(inv invocation, ready func(*harness.Process) bool
 	return f.outcome(result.Status, result.Output, inv)
 }
 
+// cleanDockerState is the fake docker client's state before anything ran. The
+// client refuses to start without it, so both the run harness and the docker
+// persona's probe use this one literal rather than two that can drift.
+const cleanDockerState = `{"commands": [], "containers": [], "volume": null, "network": null}`
+
 // prepareRun resets the two pieces of state every invocation starts from: the
 // event log and the fake docker client's state. It returns whether the capture
 // path already held a copy log, which is half of the "this run published" test.
@@ -124,7 +129,7 @@ func (f *caseFixture) prepareRun() {
 	if err := os.WriteFile(f.log, nil, 0o644); err != nil {
 		f.t.Fatalf("cannot truncate the event log: %v", err)
 	}
-	harness.WriteFile(f.t, f.state, []byte(`{"commands": [], "containers": [], "volume": null, "network": null}`))
+	harness.WriteFile(f.t, f.state, []byte(cleanDockerState))
 	// The copy log's identity before the run: nil when the path is absent, which is
 	// the other half of "this run published".
 	info, err := os.Lstat(f.copiesLog())
