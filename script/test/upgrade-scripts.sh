@@ -4,11 +4,6 @@
 # images/tools/pi/antigravity/upgrade-antigravity.sh) and the shared resolver they
 # source (script/build/npm-pin.sh).
 #
-# The dsh upgrade workflow is not here: it is a Go case table in
-# script/test/pinsuite/dshupgrade (#267), which drives images/tools/dsh/upgrade-dsh.sh
-# itself. The `dsh` staging below and its `dsh)` branches are unused by any row since
-# #263 and are left for a follow-up issue rather than removed here.
-#
 # No registry and no network: a fake `npm` first on PATH answers `view` from a
 # small fixture registry and, for `install --package-lock-only`, rewrites the
 # lock in the working directory with a configurable jq filter. So the REAL
@@ -55,7 +50,6 @@ BASH_BIN="${BASH:-/bin/bash}"
 
 # The committed pins the fixture registry resolves to, so a re-pin is a no-op.
 PI_PIN="$(jq -r '.dependencies["@earendil-works/pi-coding-agent"]' "$REPO_ROOT/images/tools/pi/package.json")"
-DSH_PIN="$(jq -r '.dependencies["@deepseek-ai/dsh"]' "$REPO_ROOT/images/tools/dsh/package.json")"
 PNPM_PIN="$(jq -r .version "$REPO_ROOT/images/pnpm/pin.json")"
 BRIDGE_PIN="$(jq -r '.dependencies["pi-claude-bridge"]' "$REPO_ROOT/images/tools/pi/bridge/package.json")"
 PNPM_BUMP=12.0.0
@@ -175,8 +169,8 @@ new_case() {
     CAPTURE=$CASE/capture
     rm -rf "$CAPTURE"
     mkdir -p "$CASE/home" "$CASE/script/build" "$CASE/images/tools/pi/bridge" \
-        "$CASE/images/tools/pi/antigravity" "$CASE/images/tools/dsh" \
-        "$CASE/expected/pi" "$CASE/expected/dsh" "$CASE/expected/bridge" \
+        "$CASE/images/tools/pi/antigravity" \
+        "$CASE/expected/pi" "$CASE/expected/bridge" \
         "$CASE/expected/antigravity"
     cp "$REPO_ROOT/script/build/npm-pin.sh" "$CASE/script/build/"
     cp "$REPO_ROOT/script/build/dockerfile-label.sh" "$CASE/script/build/"
@@ -202,11 +196,6 @@ new_case() {
         cp "$bridge_dir/$name" "$CASE/images/tools/pi/bridge/$name"
         cp "$antigravity_dir/$name" "$CASE/images/tools/pi/antigravity/$name"
     done
-    cp "$REPO_ROOT/images/tools/dsh/upgrade-dsh.sh" \
-        "$REPO_ROOT/images/tools/dsh/package.json" "$REPO_ROOT/images/tools/dsh/pnpm-lock.yaml" \
-        "$REPO_ROOT/images/tools/dsh/pnpm-workspace.yaml" "$REPO_ROOT/images/tools/dsh/pnpm-inputs.sha256" \
-        "$REPO_ROOT/images/tools/dsh/prepare-lock.sh" \
-        "$CASE/images/tools/dsh/"
     mkdir -p "$CASE/images/standard" "$CASE/images/pnpm"
     cp "$REPO_ROOT/images/pnpm/pin.json" "$CASE/images/pnpm/pin.json"
     cp "$REPO_ROOT/images/standard/Dockerfile" "$CASE/images/standard/Dockerfile"
@@ -216,13 +205,10 @@ new_case() {
         cp "$CASE/images/tools/pi/bridge/$name" "$CASE/expected/bridge/$name"
         cp "$CASE/images/tools/pi/antigravity/$name" "$CASE/expected/antigravity/$name"
     done
-    cp "$CASE/images/tools/dsh/package.json" "$CASE/images/tools/dsh/pnpm-lock.yaml" \
-        "$CASE/images/tools/dsh/pnpm-workspace.yaml" "$CASE/images/tools/dsh/pnpm-inputs.sha256" "$CASE/expected/dsh/"
     # Dockerfile snapshots: the LABEL mirrors must not change on a failed run
     # either, and the bridge bump edits the PARENT pi Dockerfile.
     cp "$CASE/images/standard/Dockerfile" "$CASE/expected/pi/Dockerfile"
     cp "$CASE/images/standard/Dockerfile" "$CASE/expected/bridge/Dockerfile"
-    cp "$CASE/images/standard/Dockerfile" "$CASE/expected/dsh/Dockerfile"
     cp "$CASE/images/standard/Dockerfile" "$CASE/expected/antigravity/Dockerfile"
     # The staged prefixes live outside the fixture checkout, so the composed
     # helper must be the checkout's own `images/recipe-contract` directory: that
@@ -239,12 +225,11 @@ new_case() {
 # graph, so there is no npm `view … dist.integrity` refill to model.
 write_registry() {
     jq -n \
-        --arg pi "$PI_PIN" --arg dsh "$DSH_PIN" --arg pnpm "$PNPM_PIN" \
+        --arg pi "$PI_PIN" --arg pnpm "$PNPM_PIN" \
         --arg pnb "$PNPM_BUMP" --arg bridge "$BRIDGE_PIN" '
         {
           packages: {
             "@earendil-works/pi-coding-agent": {"dist-tags": {latest: $pi, next: $pi}, "versions": [$pi]},
-            "@deepseek-ai/dsh": {"dist-tags": {latest: $dsh, next: $dsh}, "versions": [$dsh]},
             "pnpm": {"dist-tags": {latest: $pnpm, next: $pnpm}, "versions": [$pnpm, $pnb]},
             "pi-claude-bridge": {"dist-tags": {latest: $bridge, next: $bridge}, "versions": [$bridge]}
           }
@@ -329,7 +314,6 @@ run_upgrade_signalled() {
 project_dir() {
     case "$1" in
         pi) printf 'images/tools/pi' ;;
-        dsh) printf 'images/tools/dsh' ;;
         bridge) printf 'images/tools/pi/bridge' ;;
         antigravity) printf 'images/tools/pi/antigravity' ;;
         *) fail "unknown project $1" ;;
@@ -340,9 +324,7 @@ assert_files_unchanged() {
     local which="$1" base exp dockerfile
     base=$(project_dir "$which")
     dockerfile="$CASE/images/standard/Dockerfile"
-    local inputs=("${MIGRATED_INPUTS[@]}")
-    [ "$which" = dsh ] && inputs=(package.json pnpm-lock.yaml pnpm-workspace.yaml pnpm-inputs.sha256)
-    for exp in "${inputs[@]}"; do
+    for exp in "${MIGRATED_INPUTS[@]}"; do
         cmp -s "$CASE/expected/$which/$exp" "$CASE/$base/$exp" \
             || fail "$which/$exp changed (expected byte-identical)"
     done
@@ -523,7 +505,7 @@ retained_path() {
 
 # assert_retained_publication WHICH STAGED: the owner printed both directories, the
 # complete backup set is the pre-publication bytes, and the staged inputs are still in
-# the owner's scratch. STAGED names the staged subdirectory (final for dsh).
+# the owner's scratch. STAGED names the staged subdirectory.
 assert_retained_publication() { # $1 which, $2 staged relative path
     local which="$1" staged="$2" work owner index
     work=$(retained_path "$RUN_OUTPUT" 'recovery material retained at')
