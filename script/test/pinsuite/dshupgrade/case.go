@@ -139,7 +139,7 @@ func newCase(t *testing.T, name string) *caseFixture {
 		fixture.before = append(fixture.before, harness.ReadFile(t, target))
 	}
 	fixture.log = filepath.Join(fixture.root, "events.jsonl")
-	fixture.state = filepath.Join(fixture.root, "docker.json")
+	fixture.state = filepath.Join(fixture.root, dockerStateFile)
 	// What the publication was handed, and the order in which it copied.
 	fixture.capture = filepath.Join(fixture.root, "capture")
 	fixture.fail = t
