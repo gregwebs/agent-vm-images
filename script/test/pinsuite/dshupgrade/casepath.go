@@ -10,14 +10,15 @@ import (
 	"syscall"
 )
 
-// casePath is a filesystem path a case owns: a name inside the case's root, verified
-// every time it is used.
+// casePath is a filesystem path a case owns: a name inside the case's root, verified in
+// the case that is using it every time it is used.
 //
 // It holds a name, not an absolute string, and nothing executes what it holds: verify
-// resolves it again through the case root and refuses an escape or a link, so a forged
-// value -- and an unexported field is not private within a package (#284) -- is inert
-// wherever it is used. A row can therefore only pass a probe path that verified at the
-// moment it was passed, which is what a table of paths cannot otherwise promise.
+// resolves it again through the case root, refuses an escape or a link, and refuses the
+// value in any case but the one it was built for. A forged value -- and an unexported
+// field is not private within a package (#284) -- is inert wherever it is used, and a
+// sibling case's real file cannot be handed to this case's call. Binding each path to its
+// case is what a table of paths can actually promise.
 type casePath struct {
 	// fixture is the case the path belongs to: the root is read from it at every use, so
 	// a path carries no copy of the root that could disagree with the case.
@@ -43,11 +44,17 @@ const (
 // taken from here would be one nobody verified.
 func (p casePath) text() string { return p.relative }
 
-// verify resolves the path again, now, and reports a refusal through r. Every use goes
-// through it: the constructor runs it too, so construction and use cannot disagree.
-func (p casePath) verify(r reporter) string {
+// verify resolves the path again, now, for the case that is using it, and reports a
+// refusal through r. Every use goes through it: the constructor runs it too, so
+// construction and use cannot disagree.
+//
+// active is the case whose call is using the value. A path built for one case is refused
+// in another's call: verification that only consults the fixture inside the value would
+// accept a path from a sibling case, which is a real file the wrong invocation would
+// delete.
+func (p casePath) verify(r reporter, active *caseFixture) string {
 	r.Helper()
-	resolved, problem := p.resolve()
+	resolved, problem := p.resolve(active)
 	if problem != "" {
 		r.Fatalf("%s", problem)
 		return ""
@@ -57,9 +64,13 @@ func (p casePath) verify(r reporter) string {
 
 // resolve is verify's work as a value, so the negative table puts every case to the
 // function the rows call rather than to a copy of its rule.
-func (p casePath) resolve() (string, string) {
-	if p.fixture == nil {
+func (p casePath) resolve(active *caseFixture) (string, string) {
+	if p.fixture == nil || active == nil {
 		return "", fmt.Sprintf("the case path %q carries no case: only a case can say what it owns", p.relative)
+	}
+	if p.fixture != active {
+		return "", fmt.Sprintf("the case path %q belongs to the case %q and is used in the call of the case %q: a path is only usable where it was built",
+			p.relative, p.fixture.root, active.root)
 	}
 	if p.relative == "" || filepath.IsAbs(p.relative) {
 		return "", fmt.Sprintf("the case path %q is not a case-relative name: a probe path is named from the case root, not from the host", p.relative)
@@ -141,12 +152,16 @@ func resolveChain(path string) (string, error) {
 	}
 }
 
-// resolveRoot is the case root with its links resolved, computed once, and required to be
-// a directory the suite itself created: it is what "inside the case" is measured against,
-// so a forged fixture cannot move the boundary.
+// resolveRoot is the case root with its links resolved and required to be a directory the
+// suite itself created: it is what "inside the case" is measured against.
+//
+// It is resolved on every use and never cached. A cache is a proof stored in a field, and
+// an unexported field is not private within a package (#284): a literal that fills the
+// cache is accepted without ever resolving the root, which is how a forged fixture wrote
+// outside the suite. One EvalSymlinks per use costs nothing beside the children it guards.
 func (f *caseFixture) resolveRoot() (string, string) {
-	if f.realRoot != "" {
-		return f.realRoot, ""
+	if f == nil {
+		return "", "the case path carries no case: only a case can say what it owns"
 	}
 	resolved, err := filepath.EvalSymlinks(f.root)
 	if err != nil {
@@ -155,7 +170,6 @@ func (f *caseFixture) resolveRoot() (string, string) {
 	if !insideRoot(suite.root, resolved) {
 		return "", fmt.Sprintf("the case root %q is not under the suite root %q: a case owns only what the suite created", resolved, suite.root)
 	}
-	f.realRoot = resolved
 	return resolved, ""
 }
 
@@ -168,6 +182,21 @@ func (f *caseFixture) resolvedRoot(r reporter) string {
 		return ""
 	}
 	return root
+}
+
+// absenceProblem is "" when the path does not exist, and the reason it cannot be read as
+// absent otherwise. Only ENOENT is absence: a permission or I/O error read as "gone" would
+// make a proof of "nothing was written" believe itself.
+func absenceProblem(path string) string {
+	_, err := os.Lstat(path)
+	switch {
+	case err == nil:
+		return fmt.Sprintf("%s exists", path)
+	case errors.Is(err, fs.ErrNotExist):
+		return ""
+	default:
+		return fmt.Sprintf("cannot tell whether %s is absent: %v", path, err)
+	}
 }
 
 // insideRoot reports whether a resolved absolute path is the root or below it.
@@ -196,7 +225,7 @@ func (f *caseFixture) statePath(r reporter) casePath {
 func (f *caseFixture) own(r reporter, relative string, state pathState) casePath {
 	r.Helper()
 	path := casePath{fixture: f, relative: relative}
-	resolved := path.verify(r)
+	resolved := path.verify(r, f)
 	if resolved == "" {
 		return casePath{}
 	}
@@ -216,9 +245,17 @@ func (f *caseFixture) own(r reporter, relative string, state pathState) casePath
 // write stages bytes at the path, creating its directory. It verifies again, and creates
 // the file with O_NOFOLLOW, so a link at the final component is refused rather than
 // followed even if one appears between the check and this call.
+//
+// The limit, stated where `write` is read: O_NOFOLLOW is a property of the final component,
+// not of the whole operation. An intermediate directory replaced by a link between the
+// check and the MkdirAll/open would be followed, and read and mkdir inherit that limit.
+// Confining a hostile concurrent writer needs descriptor-relative traversal (openat with
+// O_BENEATH, or a handle per component), which this suite does not do and does not need:
+// the claim here is about the calls the fixture makes in one case under the suite's own
+// temporary root, not confinement against a process racing the suite inside it.
 func (p casePath) write(r reporter, body []byte) {
 	r.Helper()
-	path := p.verify(r)
+	path := p.verify(r, p.fixture)
 	if path == "" {
 		return
 	}
@@ -240,7 +277,7 @@ func (p casePath) write(r reporter, body []byte) {
 // read is the bytes at the path.
 func (p casePath) read(r reporter) []byte {
 	r.Helper()
-	path := p.verify(r)
+	path := p.verify(r, p.fixture)
 	if path == "" {
 		return nil
 	}
@@ -256,7 +293,7 @@ func (p casePath) read(r reporter) []byte {
 // unreadable directory reported as "gone" would make a precondition believe it.
 func (p casePath) present(r reporter) bool {
 	r.Helper()
-	path := p.verify(r)
+	path := p.verify(r, p.fixture)
 	if path == "" {
 		return false
 	}
@@ -275,7 +312,7 @@ func (p casePath) present(r reporter) bool {
 // mkdir creates the path as a directory, so a call can run in it.
 func (p casePath) mkdir(r reporter) {
 	r.Helper()
-	path := p.verify(r)
+	path := p.verify(r, p.fixture)
 	if path == "" {
 		return
 	}

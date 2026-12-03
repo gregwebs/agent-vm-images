@@ -260,7 +260,7 @@ func (c personaCall) spec(r reporter, fixture *caseFixture, persona string) harn
 	argv := make([]string, 0, len(c.argv)+1)
 	argv = append(argv, filepath.Join(fixture.tools, persona))
 	for index, value := range c.argv {
-		argv = append(argv, callText(r, persona, fmt.Sprintf("argument %d", index+1), value))
+		argv = append(argv, callText(r, fixture, persona, fmt.Sprintf("argument %d", index+1), value))
 	}
 	environment := make(map[string]string, len(fixture.env)+len(c.env))
 	for name, value := range fixture.env {
@@ -272,7 +272,7 @@ func (c personaCall) spec(r reporter, fixture *caseFixture, persona string) harn
 				persona, variable.name)
 			continue
 		}
-		environment[variable.name] = callText(r, persona, variable.name, variable.value)
+		environment[variable.name] = callText(r, fixture, persona, variable.name, variable.value)
 	}
 	// The persona's behaviour must not depend on a knob in the developer's
 	// environment: the case harness pins these, so the probe does too.
@@ -280,21 +280,22 @@ func (c personaCall) spec(r reporter, fixture *caseFixture, persona string) harn
 	environment["AVM_FAKE_CASE"] = "positive"
 	return harness.Spec{
 		Argv:  argv,
-		Dir:   callText(r, persona, "its working directory", c.dir),
+		Dir:   callText(r, fixture, persona, "its working directory", c.dir),
 		Env:   environment,
 		Clean: true,
 	}
 }
 
-// callText is the string a child receives for one value: a case path verified now through
-// the case root, or a literal the declared set names. A case path built by hand inside
-// this package is therefore inert -- the string it holds is never executed -- and a
-// literal has to be reviewed in probeLiterals.
-func callText(r reporter, persona, position string, value probeValue) string {
+// callText is the string a child receives for one value: a case path verified now for the
+// case whose call is using it, or a literal the declared set names. A case path built by
+// hand inside this package is therefore inert -- the string it holds is never executed --
+// a path built for another case is refused here, and a literal has to be reviewed in
+// probeLiterals.
+func callText(r reporter, active *caseFixture, persona, position string, value probeValue) string {
 	r.Helper()
 	switch typed := value.(type) {
 	case casePath:
-		return typed.verify(r)
+		return typed.verify(r, active)
 	case probeLiteral:
 		if _, declared := probeLiterals[typed]; !declared {
 			r.Fatalf("the persona %s passes %s the literal %q, which the declared set does not name: a path belongs in a case path inside the case root, and a literal needs its justification in probeLiterals",
@@ -517,12 +518,22 @@ func tableNames[V any](table map[string]V) []string {
 
 // requirePathRefusals is the negative table over the case path: every way a probe path
 // was found to escape in review, each with the refusal this package now gives it. A rule
+// requirePathRefusals is the negative table over the case path: every way a probe path
+// was found to escape in review, each with the refusal this package now gives it. A rule
 // stated only in a comment is what failed here three times, so the cases are the rule --
 // and each case that was once accepted is a row, not prose.
+//
+// A row drives the function a probe uses with a recording reporter, so the refusal is the
+// one a row would get. Where the point is that nothing happened, the row attempts the
+// prohibited operation through the value that must be refused and then proves the target
+// untouched -- an absence check over an attempt that never happened proves nothing.
 func requirePathRefusals(t *testing.T) {
 	t.Helper()
 	fixture := newCase(t, "path-refusals")
 	home := fixture.resolvedRoot(t)
+	sibling := newCase(t, "path-refusals-sibling")
+	siblingVictim := sibling.own(t, "victim.txt", beingCreated)
+	siblingVictim.write(t, []byte("sibling bytes"))
 	outside := t.TempDir()
 	if err := os.WriteFile(filepath.Join(outside, "sentinel"), []byte("outside bytes"), 0o600); err != nil {
 		t.Fatalf("cannot write the outside sentinel: %v", err)
@@ -539,32 +550,36 @@ func requirePathRefusals(t *testing.T) {
 			t.Fatalf("cannot create the %s link: %v", link.name, err)
 		}
 	}
+	aFile := fixture.own(t, "inner/a-file", beingCreated)
+	aFile.write(t, []byte("a file, so a child below it is ENOTDIR"))
+	outsideStaging := filepath.Join(filepath.Dir(home), "staging")
+	forged := &caseFixture{root: outside}
 	rows := []struct {
 		name    string
 		want    string
 		attempt func(r reporter)
-		// proof asserts the attempt left nothing outside the case. An attempt that is
-		// refused after it already acted is not refused.
+		// proof asserts the attempt left its target untouched. Absence is decided by
+		// absenceProblem, so an error that is not ENOENT reddens instead of counting.
 		proof func(t *testing.T)
 	}{
 		{
 			"forged-absolute", "is not a case-relative name",
 			func(r reporter) {
-				callText(r, "review", "argument 1", casePath{fixture: fixture, relative: "/etc/passwd"})
+				callText(r, fixture, "review", "argument 1", casePath{fixture: fixture, relative: "/etc/passwd"})
 			},
 			nil,
 		},
 		{
 			"forged-dotdot", "outside the case root",
 			func(r reporter) {
-				callText(r, "review", "argument 1", casePath{fixture: fixture, relative: ".."})
+				callText(r, fixture, "review", "argument 1", casePath{fixture: fixture, relative: ".."})
 			},
 			nil,
 		},
 		{
 			"forged-unclean", "outside the case root",
 			func(r reporter) {
-				callText(r, "review", "argument 1", casePath{fixture: fixture, relative: "../outside"})
+				callText(r, fixture, "review", "argument 1", casePath{fixture: fixture, relative: "../outside"})
 			},
 			nil,
 		},
@@ -573,7 +588,7 @@ func requirePathRefusals(t *testing.T) {
 			// outside the case.
 			"forged-symlink-argument", "has the link",
 			func(r reporter) {
-				callText(r, "review", "argument 1", casePath{fixture: fixture, relative: "out-link/sentinel"})
+				callText(r, fixture, "review", "argument 1", casePath{fixture: fixture, relative: "out-link/sentinel"})
 			},
 			nil,
 		},
@@ -583,19 +598,35 @@ func requirePathRefusals(t *testing.T) {
 				casePath{fixture: fixture, relative: "../staging"}.write(r, []byte("written outside"))
 			},
 			func(t *testing.T) {
-				if _, err := os.Lstat(filepath.Join(filepath.Dir(home), "staging")); err == nil {
-					t.Fatalf("a forged case path wrote outside the case")
+				if problem := absenceProblem(outsideStaging); problem != "" {
+					t.Fatalf("the forged case path wrote outside the case: %s", problem)
 				}
 			},
 		},
 		{
-			"forged-case-root", "is not under the suite root",
+			// A path built for one case is a real file there; the other case's call must
+			// not be able to delete it.
+			"sibling-case-path", "only usable where it was built",
 			func(r reporter) {
-				(&caseFixture{root: outside}).own(r, "staging", beingCreated)
+				personaCall{dir: fixture.ownRoot(r), argv: []probeValue{siblingVictim}}.spec(r, fixture, "rm")
 			},
 			func(t *testing.T) {
-				if _, err := os.Lstat(filepath.Join(outside, "staging")); err == nil {
-					t.Fatalf("a forged case root let the case own a directory outside the suite's own")
+				if body := string(siblingVictim.read(t)); body != "sibling bytes" {
+					t.Fatalf("the sibling case's file holds %q after the refusal, not the bytes it was written with", body)
+				}
+			},
+		},
+		{
+			// The root is resolved on every use, so a forged fixture cannot hand itself a
+			// root the suite did not create -- the write is what is attempted, because that
+			// is what the proof below is about.
+			"forged-case-root", "is not under the suite root",
+			func(r reporter) {
+				casePath{fixture: forged, relative: "staging"}.write(r, []byte("escaped"))
+			},
+			func(t *testing.T) {
+				if problem := absenceProblem(filepath.Join(outside, "staging")); problem != "" {
+					t.Fatalf("a forged case root wrote outside the suite: %s", problem)
 				}
 			},
 		},
@@ -616,9 +647,12 @@ func requirePathRefusals(t *testing.T) {
 			nil,
 		},
 		{
+			// personaCall's directory is statically a casePath, so a literal cannot be put
+			// in the typed Dir: this row exercises the same callText arm through the
+			// directory position, not through spec.
 			"literal-working-directory", "does not name",
 			func(r reporter) {
-				callText(r, "git", "its working directory", probeLiteral("undeclared-directory"))
+				callText(r, fixture, "git", "its working directory", probeLiteral("undeclared-directory"))
 			},
 			nil,
 		},
@@ -655,10 +689,13 @@ func requirePathRefusals(t *testing.T) {
 		{
 			// Round 2 read the link as "not created yet" and the write followed it.
 			"own-dangling-link", "has the link",
-			func(r reporter) { fixture.own(r, "dangling", beingCreated) },
+			func(r reporter) {
+				fixture.own(r, "dangling", beingCreated)
+				casePath{fixture: fixture, relative: "dangling"}.write(r, []byte("escaped"))
+			},
 			func(t *testing.T) {
-				if _, err := os.Lstat(filepath.Join(outside, "created-through-a-link")); err == nil {
-					t.Fatalf("a dangling link let a file be created outside the case")
+				if problem := absenceProblem(filepath.Join(outside, "created-through-a-link")); problem != "" {
+					t.Fatalf("the dangling link created a file outside the case: %s", problem)
 				}
 			},
 		},
@@ -673,6 +710,20 @@ func requirePathRefusals(t *testing.T) {
 					return
 				}
 				r.Fatalf("%v", err)
+			},
+			nil,
+		},
+		{
+			// A proof's absence check must not read a permission or type error as "gone":
+			// Lstat under a file is ENOTDIR, which is not absence.
+			"notdir-is-not-absence", "cannot tell whether",
+			func(r reporter) {
+				if problem := absenceProblem(filepath.Join(aFile.verify(r, fixture), "child")); problem == "" {
+					r.Fatalf("a non-ENOENT error was read as absence")
+					return
+				} else {
+					r.Fatalf("%s", problem)
+				}
 			},
 			nil,
 		},

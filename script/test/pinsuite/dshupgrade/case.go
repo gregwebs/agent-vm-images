@@ -76,10 +76,6 @@ type caseFixture struct {
 	contract       string
 	tools          string
 	env            map[string]string
-	// realRoot is the root with its links resolved, computed on first use: it is what
-	// "inside the case" is measured against, so a symlinked case directory cannot
-	// stand for a path outside it.
-	realRoot string
 	// copiesBefore is the copy log's identity before a run: unexported state of one
 	// invocation, used to tell "this run published" from "a previous leg did".
 	copiesBefore os.FileInfo
