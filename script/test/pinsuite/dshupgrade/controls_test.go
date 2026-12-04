@@ -90,8 +90,13 @@ func TestNoSkipCalls(t *testing.T) {
 		fx.DockerStateControl(t)
 		// And that the fixture's own claim -- every fixture call is recorded -- is a fact
 		// this suite checks. `rm` recorded nothing until a mutation found it. The case
-		// path's refusal table is exercised inside it, before the probes.
+		// path's refusal table, the constructor's name rule and the environment
+		// reservation are exercised inside it, before the probes.
 		fx.PersonaControl(t)
+		// And that the fixture's own environment names cannot be redirected: the validator
+		// reads the event log, the capture and the fake's state, and a row that moved one of
+		// them was a green run over an empty log (review of #308).
+		fx.EnvironmentControl(t)
 	})
 }
 

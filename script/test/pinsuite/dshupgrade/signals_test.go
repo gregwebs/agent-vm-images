@@ -38,7 +38,7 @@ func TestPrePublicationSignals(t *testing.T) {
 	run(t, "pre-publication-signal", func(t *testing.T) {
 		fixture := fx.New(t, "pre-publication-signal")
 		out := fixture.RunUntilMarker(fixture.Call().Args("next").Mode("pause-manager").
-			Env("DSH_TEST_READY", fx.Name("manager-ready.json")), "manager-ready.json", "the manager never started")
+			Env("DSH_TEST_READY", fx.Marker("manager-ready.json")), "manager-ready.json", "the manager never started")
 		if out.Status() != 143 {
 			t.Fatalf("status %d, want 143\n%s", out.Status(), out.Output())
 		}
@@ -58,8 +58,8 @@ func TestPrePublicationSignals(t *testing.T) {
 		fixture := fx.New(t, "pre-publication-signal-term-error")
 		fixture.FastGate()
 		out := fixture.RunUntilMarker(fixture.Call().Args("next").Mode("manager-term-error").
-			Env("DSH_TEST_READY", fx.Name("manager-ready.json")).
-			Env("DSH_TEST_TERM_MARKER", fx.Name("manager-term-marker")),
+			Env("DSH_TEST_READY", fx.Marker("manager-ready.json")).
+			Env("DSH_TEST_TERM_MARKER", fx.Marker("manager-term-marker")),
 			"manager-ready.json", "the manager never started")
 		if out.Status() != 143 {
 			t.Fatalf("status %d, want 143\n%s", out.Status(), out.Output())
@@ -67,7 +67,7 @@ func TestPrePublicationSignals(t *testing.T) {
 		requireContains(t, out.Output(), "interrupted before publication; sources unchanged")
 		// Premise for the absent line: the handler really ran, so the run had an auth
 		// failure to report and did not.
-		if !fixture.Present(t, "manager-term-marker") {
+		if !fixture.MarkerPresent(t, "manager-term-marker") {
 			t.Fatalf("the manager's TERM handler did not run: the marker is absent")
 		}
 		requireAbsentText(t, out.Output(), "manager is not authenticated")
@@ -100,7 +100,7 @@ func TestPrePublicationSignals(t *testing.T) {
 	run(t, "signal-leaves-descendant", func(t *testing.T) {
 		fixture := fx.New(t, "signal-leaves-descendant")
 		fixture.FastGate()
-		fixture.Env("DSH_TEST_DESCENDANT", fx.Name("descendants"))
+		fixture.Env("DSH_TEST_DESCENDANT", fx.Marker("descendants"))
 		fixture.ReviewedMap(t, "reviewed.json", "1.1.5")
 		out := fixture.RunUntilPaused(fixture.Call().
 			Args("--cordis-overrides", fx.Name("reviewed.json")).Seams("pause-at=publish:0").
@@ -132,7 +132,7 @@ func TestPrePublicationSignals(t *testing.T) {
 		fixture := fx.New(t, "nested-manager-escalation")
 		fixture.FastGate()
 		out := fixture.RunUntilMarker(fixture.Call().Args("next").Gate("nested-ignore-hard").
-			Env("DSH_TEST_NESTED_READY", fx.Name("nested-ready")), "nested-ready", "the nested manager never started")
+			Env("DSH_TEST_NESTED_READY", fx.Marker("nested-ready")), "nested-ready", "the nested manager never started")
 		if out.Status() != 143 {
 			t.Fatalf("status %d, want 143\n%s", out.Status(), out.Output())
 		}

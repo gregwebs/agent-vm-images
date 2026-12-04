@@ -1019,11 +1019,29 @@ func (f *Case) RequireBareDockerAbsent(t *testing.T) {
 	}
 }
 
-// ReadPid is a case file holding one pid: a manager or a nested manager that wrote it once
+// recordBody is a child-written record file, read through the record rule: a marker is not a
+// case file, so a name that climbs or reaches a link is refused here as it is everywhere
+// else.
+func (f *Case) recordBody(t *testing.T, relative string) []byte {
+	t.Helper()
+	path, problem := f.resolveRecord(relative)
+	if problem != "" {
+		t.Fatalf("%s", problem)
+		return nil
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the record %s cannot be read: %v", relative, err)
+		return nil
+	}
+	return body
+}
+
+// ReadPid is a record file holding one pid: a manager or a nested manager that wrote it once
 // it started.
 func (f *Case) ReadPid(t *testing.T, relative string) int {
 	t.Helper()
-	body := strings.TrimSpace(string(f.Read(t, relative)))
+	body := strings.TrimSpace(string(f.recordBody(t, relative)))
 	pid := 0
 	for _, character := range body {
 		if character < '0' || character > '9' {
@@ -1037,10 +1055,10 @@ func (f *Case) ReadPid(t *testing.T, relative string) int {
 	return pid
 }
 
-// ReadPids is a case file holding one pid per line.
+// ReadPids is a record file holding one pid per line.
 func (f *Case) ReadPids(t *testing.T, relative string) []int {
 	t.Helper()
-	body := f.Read(t, relative)
+	body := f.recordBody(t, relative)
 	var pids []int
 	for _, line := range strings.Split(strings.TrimSpace(string(body)), "\n") {
 		if line == "" {
@@ -1058,6 +1076,27 @@ func (f *Case) ReadPids(t *testing.T, relative string) []int {
 	return pids
 }
 
+// MarkerPresent is whether a record file a child was asked to write is there, refusing every
+// error but absence.
+func (f *Case) MarkerPresent(t *testing.T, relative string) bool {
+	t.Helper()
+	path, problem := f.resolveRecord(relative)
+	if problem != "" {
+		t.Fatalf("%s", problem)
+		return false
+	}
+	_, err := os.Lstat(path)
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, fs.ErrNotExist):
+		return false
+	default:
+		t.Fatalf("cannot inspect the record %s: %v", relative, err)
+		return false
+	}
+}
+
 // ManagerPid is the pid a manager wrote into its ready marker, as JSON.
 func (f *Case) ManagerPid(t *testing.T, relative string) int { return f.managerPid(t, relative) }
 
@@ -1067,7 +1106,7 @@ func (f *Case) managerPid(t *testing.T, relative string) int {
 	var marker struct {
 		Pid int `json:"pid"`
 	}
-	if err := json.Unmarshal(f.Read(t, relative), &marker); err != nil {
+	if err := json.Unmarshal(f.recordBody(t, relative), &marker); err != nil {
 		t.Fatalf("the manager's ready marker is unreadable: %v", err)
 	}
 	if marker.Pid <= 0 {

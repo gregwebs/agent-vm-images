@@ -2,7 +2,9 @@ package fixture
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -447,5 +449,109 @@ func ContainmentControl(t *testing.T, c *Case) {
 	// is a refusal, not an absent target.
 	if body := string(harness.ReadFile(t, outside)); body != "outside the case\n" {
 		t.Fatalf("the outside bytes changed, so the refusal above was not what this control measured: %q", body)
+	}
+}
+
+// recordingReporter keeps what a control's constructor refused, so the control can read the
+// refusal without failing the test.
+type recordingReporter struct{ messages []string }
+
+func (r *recordingReporter) Helper()                           {}
+func (r *recordingReporter) Cleanup(func())                    {}
+func (r *recordingReporter) Skipf(string, ...any)              {}
+func (r *recordingReporter) Errorf(format string, args ...any) { r.Fatalf(format, args...) }
+func (r *recordingReporter) Fatalf(format string, args ...any) {
+	r.messages = append(r.messages, fmt.Sprintf(format, args...))
+}
+
+// NameControl is the control for the constructor's name rule. New joins the caller's name to
+// two suite directories and then removes them, so a name that climbs reached a directory
+// outside the suite and deleted it before this control existed (review of #308). The rows put
+// the rule to the constructor a row calls, and each proof checks the thing the join would have
+// reached is still there: the refusal has to come before the cleanup, not after it.
+func NameControl(t *testing.T) {
+	t.Helper()
+	twin := filepath.Join(suite.root, "name-control-twin")
+	removeTree(t, twin)
+	if err := os.MkdirAll(twin, 0o755); err != nil {
+		t.Fatalf("cannot create the constructor control's outside directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(twin, "sentinel"), []byte("keep"), 0o600); err != nil {
+		t.Fatalf("cannot write the constructor control's sentinel: %v", err)
+	}
+	t.Cleanup(func() { removeTree(t, twin) })
+	linkName := filepath.Join(suite.cases, "name-control-link")
+	if err := os.Symlink(twin, linkName); err != nil {
+		t.Fatalf("cannot plant the constructor control's link: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Remove(linkName) })
+	rows := []struct {
+		name    string
+		attempt func(r harness.Reporter)
+		wants   []string
+		proof   func(t *testing.T)
+	}{
+		{
+			"empty", func(r harness.Reporter) { newCase(t, r, "") },
+			[]string{"the case will not be created", "and it is empty"}, nil,
+		},
+		{
+			"absolute", func(r harness.Reporter) { newCase(t, r, filepath.Join(twin, "child")) },
+			[]string{"the case will not be created", "is absolute"}, nil,
+		},
+		{
+			"separator", func(r harness.Reporter) { newCase(t, r, "a/b") },
+			[]string{"the case will not be created", "contains a separator"},
+			func(t *testing.T) {
+				if _, err := os.Lstat(filepath.Join(suite.cases, "a")); !errors.Is(err, fs.ErrNotExist) {
+					t.Fatalf("the refused name created %s under the cases' root", filepath.Join(suite.cases, "a"))
+				}
+			},
+		},
+		{
+			// `../<twin>` joined to the cases' root is the twin, and the prefix's `p-` join
+			// reaches the same place; both were removed before the name was ever checked.
+			"climb", func(r harness.Reporter) { newCase(t, r, "../"+filepath.Base(twin)) },
+			[]string{"the case will not be created", "contains a separator"},
+			func(t *testing.T) {
+				if _, err := os.Lstat(filepath.Join(twin, "sentinel")); err != nil {
+					t.Fatalf("the refused case name deleted the outside directory: %v", err)
+				}
+			},
+		},
+		{
+			"dotdot", func(r harness.Reporter) { newCase(t, r, "..") },
+			[]string{"the case will not be created", "a case is a name inside it"},
+			func(t *testing.T) {
+				if _, err := os.Lstat(suite.cases); err != nil {
+					t.Fatalf("the refused name removed the cases' root: %v", err)
+				}
+			},
+		},
+		{
+			"link", func(r harness.Reporter) { newCase(t, r, "name-control-link") },
+			[]string{"the case will not be created", "is a link"},
+			func(t *testing.T) {
+				if _, err := os.Lstat(filepath.Join(twin, "sentinel")); err != nil {
+					t.Fatalf("the refused case name wrote through the link: %v", err)
+				}
+			},
+		},
+	}
+	for _, row := range rows {
+		recorder := &recordingReporter{}
+		row.attempt(recorder)
+		if len(recorder.messages) == 0 {
+			t.Fatalf("%s: the constructor accepted the name, and it must be refused with messages naming %v", row.name, row.wants)
+		}
+		refusal := strings.Join(recorder.messages, "; ")
+		for _, want := range row.wants {
+			if !strings.Contains(refusal, want) {
+				t.Fatalf("%s: the refusal is %q, and it must name %q", row.name, recorder.messages, want)
+			}
+		}
+		if row.proof != nil {
+			row.proof(t)
+		}
 	}
 }

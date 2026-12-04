@@ -2,7 +2,9 @@ package fixture
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -459,7 +461,7 @@ var personaProbe = map[string]personaProbeRow{
 	// handover answered `context show`; it does not prove a daemon ran.
 	"docker": {
 		call: func(t *testing.T, fixture *Case) personaCall {
-			fixture.write(t, fixture.statePath(t), []byte(cleanDockerState))
+			harness.WriteFile(t, fixture.state, []byte(cleanDockerState))
 			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{probeLiteral("context"), probeLiteral("show")}}
 		},
 	},
@@ -599,16 +601,29 @@ func PathRefusalsControl(t *testing.T) {
 			nil,
 		},
 		{
-			"forged-dotdot", []string{"outside the case root"},
+			// Refused by name, before resolution: "a case-relative name never climbs" is the
+			// rule, so a climbing component is the defect whether or not it would land back
+			// inside after resolution.
+			"forged-dotdot", []string{"is not a case-relative name", "a name never climbs"},
 			func(r reporter) {
 				callText(r, fixture, "review", "argument 1", casePath{fixture: fixture, relative: ".."})
 			},
 			nil,
 		},
 		{
-			"forged-unclean", []string{"outside the case root"},
+			"forged-unclean", []string{"is not a case-relative name", "a name never climbs"},
 			func(r reporter) {
 				callText(r, fixture, "review", "argument 1", casePath{fixture: fixture, relative: "../outside"})
+			},
+			nil,
+		},
+		{
+			// The spelling that resolves back inside the case: `Read("images/../graph.json")`
+			// passed an earlier version that resolved first and looked at the result, and the
+			// sentence said "never climbs". This row is the sentence.
+			"inside-dotdot", []string{"is not a case-relative name", "a name never climbs"},
+			func(r reporter) {
+				callText(r, fixture, "review", "argument 1", casePath{fixture: fixture, relative: "images/../graph.json"})
 			},
 			nil,
 		},
@@ -622,7 +637,7 @@ func PathRefusalsControl(t *testing.T) {
 			nil,
 		},
 		{
-			"forged-write", []string{"the write to the case path", "outside the case root"},
+			"forged-write", []string{"the write to the case path", "a name never climbs"},
 			func(r reporter) {
 				fixture.write(r, escape, []byte("written outside"))
 			},
@@ -863,6 +878,173 @@ func PathRefusalsControl(t *testing.T) {
 	fixture.write(t, created, []byte("inside"))
 	if got := string(fixture.read(t, created)); got != "inside" {
 		t.Fatalf("a creating path's write holds %q, want %q", got, "inside")
+	}
+
+	// The constructor's name rule. The name is the one row-supplied value that arrives before
+	// any validated value exists, so these rows are about the refusal happening before the
+	// cleanup: each one would otherwise delete or stage through the joined path, and each
+	// proof checks that the thing the join would have reached is still there.
+	twin := filepath.Join(filepath.Dir(suite.root), filepath.Base(suite.root)+"-name-twin")
+	removeCase(t, twin)
+	if err := os.MkdirAll(twin, 0o755); err != nil {
+		t.Fatalf("cannot create the constructor control's outside directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(twin, "sentinel"), []byte("keep"), 0o600); err != nil {
+		t.Fatalf("cannot write the constructor control's sentinel: %v", err)
+	}
+	t.Cleanup(func() { removeCase(t, twin) })
+	nameRows := []struct {
+		name    string
+		attempt func(r reporter)
+		wants   []string
+		proof   func(t *testing.T)
+	}{
+		{
+			"case-name-empty", func(r reporter) { newCase(t, r, "") },
+			[]string{"the case will not be created", "and it is empty"}, nil,
+		},
+		{
+			"case-name-absolute", func(r reporter) { newCase(t, r, filepath.Join(twin, "child")) },
+			[]string{"the case will not be created", "is absolute"}, nil,
+		},
+		{
+			"case-name-separator", func(r reporter) { newCase(t, r, "a/b") },
+			[]string{"the case will not be created", "contains a separator"},
+			func(t *testing.T) {
+				if _, err := os.Lstat(filepath.Join(suite.root, "a")); !errors.Is(err, fs.ErrNotExist) {
+					t.Fatalf("the refused name created %s in the suite root", filepath.Join(suite.root, "a"))
+				}
+			},
+		},
+		{
+			// The one that reproduced on the merged tree: `../<twin>` joined to the suite root
+			// is a real directory beside it, and the constructor's cleanup removed it before
+			// any validation.
+			"case-name-climb", func(r reporter) { newCase(t, r, "../"+filepath.Base(twin)) },
+			[]string{"the case will not be created", "contains a separator"},
+			func(t *testing.T) {
+				// Absent is the failure: the sentinel must still be there.
+				if problem := absenceProblem(filepath.Join(twin, "sentinel")); problem == "" {
+					t.Fatalf("the refused case name deleted the outside directory")
+				}
+			},
+		},
+		{
+			"case-name-scaffolding", func(r reporter) { newCase(t, r, "records") },
+			[]string{"the case will not be created", "the fixture's record tree"},
+			func(t *testing.T) {
+				info, err := os.Lstat(suite.records)
+				if err != nil || !info.IsDir() {
+					t.Fatalf("the refused scaffolding name removed the record tree: %v", err)
+				}
+			},
+		},
+		{
+			// A link at the name would stage through it into the outside directory, so it is
+			// refused before the cleanup, and the cleanup does not remove it either.
+			"case-name-link", func(r reporter) { newCase(t, r, "case-name-link") },
+			[]string{"the case will not be created", "already holds the link"},
+			func(t *testing.T) {
+				if problem := absenceProblem(filepath.Join(twin, "sentinel")); problem == "" {
+					t.Fatalf("the refused case name wrote through the link")
+				}
+			},
+		},
+	}
+	linkName := filepath.Join(suite.root, "case-name-link")
+	if err := os.Symlink(twin, linkName); err != nil {
+		t.Fatalf("cannot plant the constructor control's link: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Remove(linkName) })
+	for _, row := range nameRows {
+		recorder := &recordingReporter{}
+		row.attempt(recorder)
+		if len(recorder.messages) == 0 {
+			t.Fatalf("%s: the constructor accepted the name, and it must be refused with messages naming %v", row.name, row.wants)
+		}
+		refusal := strings.Join(recorder.messages, "; ")
+		for _, want := range row.wants {
+			if !strings.Contains(refusal, want) {
+				t.Fatalf("%s: the refusal is %q, and it must name %q", row.name, recorder.messages, want)
+			}
+		}
+		if row.proof != nil {
+			row.proof(t)
+		}
+	}
+}
+
+// EnvironmentControl is the control over the environment reservation: a row may not set or
+// remove a name the fixture composes, at the case level or at the call level, because the
+// event log, the capture and the fake's state are the destinations the validator reads and a
+// redirected recorder is a green run over an empty log. The two setters are put to the
+// functions the rows reach: Case.Env/UnsetEnv directly, and the call-level check that Run's
+// spec calls before it builds the child.
+func EnvironmentControl(t *testing.T) {
+	t.Helper()
+	fixture := New(t, "environment-reservation")
+	rows := []struct {
+		name    string
+		attempt func(r reporter)
+		want    []string
+	}{
+		{
+			"case-set-reserved", func(r reporter) {
+				fixture.fail = r
+				fixture.Env("DSH_TEST_LOG", "{case}/redirected.jsonl")
+			},
+			[]string{"case", "DSH_TEST_LOG", "reserved", "the event log the validator reads"},
+		},
+		{
+			"case-unset-reserved", func(r reporter) {
+				fixture.fail = r
+				fixture.UnsetEnv("AVM_FAKE_STATE")
+			},
+			[]string{"case", "AVM_FAKE_STATE", "reserved", "the fake docker client's state"},
+		},
+		{
+			"case-set-proxy", func(r reporter) {
+				fixture.fail = r
+				fixture.Env("HTTPS_PROXY", "http://127.0.0.1:1")
+			},
+			[]string{"case", "HTTPS_PROXY", "reserved"},
+		},
+		{
+			"call-set-reserved", func(r reporter) {
+				fixture.checkCallEnvironment(r, fixture.Call().Env("DSH_TEST_LOG", "{case}/redirected.jsonl"))
+			},
+			[]string{"call's", "DSH_TEST_LOG", "reserved", "the event log the validator reads"},
+		},
+		{
+			"call-unset-reserved", func(r reporter) {
+				fixture.checkCallEnvironment(r, fixture.Call().Unset("AVM_PIN_FIXTURE_CAPTURE"))
+			},
+			[]string{"call's", "AVM_PIN_FIXTURE_CAPTURE", "reserved", "the publication's capture directory"},
+		},
+	}
+	for _, row := range rows {
+		recorder := &recordingReporter{}
+		row.attempt(recorder)
+		if len(recorder.messages) == 0 {
+			t.Fatalf("%s: the reserved name was accepted, and it must be refused with messages naming %v", row.name, row.want)
+		}
+		refusal := strings.Join(recorder.messages, "; ")
+		for _, want := range row.want {
+			if !strings.Contains(refusal, want) {
+				t.Fatalf("%s: the refusal is %q, and it must name %q", row.name, recorder.messages, want)
+			}
+		}
+	}
+	// The other direction: a name the fixture does not own is accepted, and a Marker value
+	// the child writes resolves inside the record directory and nowhere a case file is read.
+	fixture.fail = t
+	fixture.Env("DSH_TEST_READY", Marker("manager-ready.json"))
+	resolved := fixture.tokenPath(t, fixture.env["DSH_TEST_READY"], "the control's marker")
+	if !strings.HasPrefix(resolved, suite.records+string(filepath.Separator)) {
+		t.Fatalf("a marker resolved to %q, outside the record tree %q", resolved, suite.records)
+	}
+	if problem := absenceProblem(filepath.Join(fixture.root, "manager-ready.json")); problem != "" {
+		t.Fatalf("a marker name is also a case file: %s", problem)
 	}
 }
 

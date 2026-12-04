@@ -42,14 +42,15 @@ func pass(t *testing.T, c *fx.Case) {
 	_ = c.DockerfileWithLabel(fx.DSH)
 	c.UseOperatorHome()
 	c.UseBareHome()
-	c.Env("DSH_TEST_READY", fx.Name("manager-ready.json"))
+	c.UseHostManager()
+	c.Env("DSH_TEST_READY", fx.Marker("manager-ready.json"))
 	c.SetEnv(map[string]string{"GITHUB_ACTIONS": "true"})
 	c.UnsetEnv("GITHUB_ACTIONS")
 
 	call := c.Call().Args("next", "--cordis-overrides", fx.Name("reviewed.json")).
 		Mode("changed-map").Gate("positive").Seams("pause-at=decided").
 		Upstream("deprecated-dropped").In(fx.Name(".")).
-		Env("DSH_TEST_TERM_MARKER", fx.Name("manager-term-marker")).Unset("NO_PROXY")
+		Env("DSH_TEST_TERM_MARKER", fx.Marker("manager-term-marker")).Unset("NO_PROXY")
 	out := c.Run(call)
 	if out.Status() != 0 || out.Output() == "" {
 		t.Fatalf("the run must succeed")
@@ -57,7 +58,7 @@ func pass(t *testing.T, c *fx.Case) {
 	out = c.RunUntilPaused(c.Call().Args("next").Seams("pause-at=publish:2"))
 	_ = out.Status()
 	out = c.RunUntilMarker(c.Call().Args("next").Mode("pause-manager").
-		Env("DSH_TEST_READY", fx.Name("manager-ready.json")), "manager-ready.json", "the manager never started")
+		Env("DSH_TEST_READY", fx.Marker("manager-ready.json")), "manager-ready.json", "the manager never started")
 	_ = out.Output()
 
 	c.RequireEntryPointRecorded(t, out)
@@ -109,6 +110,7 @@ func pass(t *testing.T, c *fx.Case) {
 	c.RequireClean()
 	_ = c.ReadPid(t, "manager-ready.json")
 	_ = c.ReadPids(t, "descendants")
+	_ = c.MarkerPresent(t, "manager-ready.json")
 	_ = c.ManagerPid(t, "manager-ready.json")
 	_ = c.Mode(t, fx.Workspace)
 
@@ -117,6 +119,8 @@ func pass(t *testing.T, c *fx.Case) {
 	_ = fx.Pnpm
 	_ = fx.CaseToken
 	_ = fx.Name("reviewed.json")
+	_ = fx.Marker("manager-ready.json")
+	_ = fx.RecordToken
 	_ = fx.Manifest
 	_ = fx.Lock
 	_ = fx.Workspace

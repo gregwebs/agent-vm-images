@@ -74,9 +74,13 @@ printf 'fast-gate-consumers: %s docker-config=%s\n' "$*" "${DOCKER_CONFIG-<unset
 // environment value or a working directory with Name, which carries CaseToken and
 // is resolved at use. No field is exported and no accessor returns one.
 type Case struct {
-	t      *testing.T
-	root   string
-	prefix string
+	t    *testing.T
+	root string
+	// records is this case's record directory: the event log, the fake docker state, the
+	// capture and the markers a child writes. It sits outside the case root, so no
+	// case-relative name a row can say resolves to it.
+	records string
+	prefix  string
 	// targets are the five files the publication may rewrite, and before is
 	// their committed content before the run.
 	targets []string
@@ -100,15 +104,78 @@ type Case struct {
 	fail reporter
 }
 
+// scaffoldingNames are the suite tree's own directories: a case sits directly beside them, so
+// these names are not available to a case. `records` especially: a case named `records` would
+// make the constructor's cleanup delete every case's records.
+var scaffoldingNames = map[string]string{
+	".harness":      "the fixture's harness directory",
+	"records":       "the fixture's record tree",
+	"operator-home": "the operator's home",
+	"bare-home":     "the bare home",
+}
+
+// caseNameProblem is the constructor's rule: a case is one directory directly under the
+// suite root, named by a single component that is not the suite's own scaffolding.
+func caseNameProblem(name string) string {
+	switch {
+	case name == "":
+		return "a case name is a single directory name, and it is empty"
+	case name == "." || name == "..":
+		return fmt.Sprintf("the case name %q names a directory relative to the suite root, and a case is a name inside it", name)
+	case filepath.IsAbs(name):
+		return fmt.Sprintf("the case name %q is absolute, and a case is a name inside the suite root", name)
+	case strings.ContainsRune(name, filepath.Separator):
+		return fmt.Sprintf("the case name %q contains a separator, and a case is one directory directly under the suite root", name)
+	}
+	if what, taken := scaffoldingNames[name]; taken {
+		return fmt.Sprintf("the case name %q is the fixture's %s, and a case is not one of the suite's own directories", name, what)
+	}
+	return ""
+}
+
 // New stages one case directory. The directory is removed first, with 0700
 // restored on anything a previous rotation locked, so `-count=2` re-creates it.
+//
+// The name is the one argument a row supplies before any value exists, so it is checked
+// before anything is removed or staged: a name that is empty, absolute, contains a
+// separator, climbs or is one of the suite's own scaffolding names is refused by the
+// constructor, and a name the suite root already holds as a link is refused before the
+// cleanup too. The refusal is a refusal of the name, not of the join.
 func New(t *testing.T, name string) *Case {
 	t.Helper()
-	fixture := &Case{t: t, root: filepath.Join(suite.root, name)}
-	removeCase(t, fixture.root)
-	if err := os.MkdirAll(fixture.root, 0o755); err != nil {
-		t.Fatalf("cannot create the case directory: %v", err)
+	return newCase(t, t, name)
+}
+
+// newCase is New against a reporter, so the control over the name rule puts its rows to the
+// constructor a row calls and reads the refusal without failing the test.
+func newCase(t *testing.T, r reporter, name string) *Case {
+	t.Helper()
+	if problem := caseNameProblem(name); problem != "" {
+		r.Fatalf("the case will not be created: %s", problem)
+		return nil
 	}
+	fixture := &Case{
+		t:       t,
+		root:    filepath.Join(suite.root, name),
+		records: filepath.Join(suite.records, name),
+	}
+	// A syntax-clean name is still refused when the suite root holds a link there: a case is
+	// a directory this suite created, and staging through the link would write outside it.
+	if info, err := os.Lstat(fixture.root); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		r.Fatalf("the case will not be created: the suite root already holds the link %s, and a case is a directory this suite created", fixture.root)
+		return nil
+	}
+	removeCase(t, fixture.root)
+	removeCase(t, fixture.records)
+	for _, directory := range []string{fixture.root, fixture.records} {
+		if err := os.MkdirAll(directory, 0o755); err != nil {
+			t.Fatalf("cannot create %s: %v", directory, err)
+		}
+	}
+	fixture.log = filepath.Join(fixture.records, "events.jsonl")
+	fixture.state = filepath.Join(fixture.records, dockerStateFile)
+	// What the publication was handed, and the order in which it copied.
+	fixture.capture = filepath.Join(fixture.records, "capture")
 	repository := harness.Repository(t)
 	for _, source := range []string{"images/tools/dsh", "images/pnpm", "script/build"} {
 		harness.CopyTree(t, filepath.Join(repository, source), filepath.Join(fixture.root, source))
@@ -153,10 +220,6 @@ func New(t *testing.T, name string) *Case {
 	for _, target := range fixture.targets {
 		fixture.before = append(fixture.before, harness.ReadFile(t, target))
 	}
-	fixture.log = filepath.Join(fixture.root, "events.jsonl")
-	fixture.state = filepath.Join(fixture.root, dockerStateFile)
-	// What the publication was handed, and the order in which it copied.
-	fixture.capture = filepath.Join(fixture.root, "capture")
 	fixture.fail = t
 	fixture.env = fixture.caseEnv()
 	return fixture
@@ -698,23 +761,105 @@ func (f *Case) SetPin(t *testing.T, version string) {
 	f.setPin(version)
 }
 
-// Env sets one variable in the case's environment. A value may carry CaseToken in a
-// leading component, resolved at use; a value without it is passed through untouched.
+// reservedEnvironment is every name the fixture composes when it builds a child. A row may
+// neither set nor remove one, and the rule is stated here, at the single place the names are
+// listed, because the alternative was tried and is not one: letting a row override a name
+// looked harmless while the child was the only reader, but the validator reads the event log,
+// the capture and the fake's state, and a row that set `DSH_TEST_LOG` pointed the recorder at
+// a file `validate` never opened -- a green run over an empty log (found in review, #308).
+// Removing one is the same defect from the other side: an absent event log reads as "no
+// events". The product must read these destinations from the environment, because that is how
+// the shipped entry point is configured, so the boundary is the refusal rather than a value
+// baked into a program.
+var reservedEnvironment = map[string]string{
+	"PATH":                    "the case's closed PATH",
+	"TMPDIR":                  "the case's scratch root",
+	"AGENT_VM_FIXTURE_ROOT":   "the fixture root the product authorizes",
+	"AGENT_VM_FIXTURE_PNPM":   "the fixture manager seam",
+	"AGENT_VM_CONTRACT_DIR":   "the composed helper directory",
+	"RECIPE_CONTRACT_CONTEXT": "the adapter's reuse context",
+	"DSH_TEST_REPO":           "the repository the fake is given",
+	"DSH_TEST_GRAPH":          "the fake manager's graph input",
+	"DSH_TEST_LOG":            "the event log the validator reads",
+	"DSH_TEST_AVM_PIN":        "the writer the entry point finds",
+	"AVM_PIN_FIXTURE_CAPTURE": "the publication's capture directory",
+	"AVM_FAKE_STATE":          "the fake docker client's state",
+	"DSH_TEST_PYTHON":         "the interpreter the fixture hands over to",
+	"HTTPS_PROXY":             "one of the sealed proxies a fetch must fail against",
+	"HTTP_PROXY":              "one of the sealed proxies a fetch must fail against",
+	"ALL_PROXY":               "one of the sealed proxies a fetch must fail against",
+	"DSH_TEST_MODE":           "the fixture mode the child is shaped by",
+	"AVM_FAKE_CASE":           "the fake's gate case",
+	"DSH_TEST_UPSTREAM":       "the fake registry's reply",
+	"AVM_PIN_FIXTURE_SEAMS":   "the fixture's pause and injection seams",
+}
+
+// reservedEnvProblem is "" for a name a row may set, and the refusal otherwise. scope names
+// the setter the row reached, so a case-level edit and a call-level edit do not borrow each
+// other's text.
+func (f *Case) reservedEnvProblem(scope, name string) string {
+	what, reserved := reservedEnvironment[name]
+	if !reserved {
+		return ""
+	}
+	return fmt.Sprintf("the %s environment name %q is reserved: it names %s, which the fixture builds for every child, and a row that set or removed it would move a destination the validator reads or a seam the case depends on; a row that needs a child to write somewhere names it with Marker",
+		scope, name, what)
+}
+
+// Env sets one variable in the case's environment. A value may carry CaseToken or
+// RecordToken in a leading component, resolved at use; a value without one is passed through
+// untouched. A reserved name is refused, for the reason the table above states.
 func (f *Case) Env(name, value string) {
+	if problem := f.reservedEnvProblem("case", name); problem != "" {
+		f.fail.Fatalf("%s", problem)
+		return
+	}
 	f.env[name] = value
 }
 
-// SetEnv sets several variables at once.
+// SetEnv sets several variables. Each name is checked by Env, so one refusal reports once.
 func (f *Case) SetEnv(values map[string]string) {
 	for name, value := range values {
-		f.env[name] = value
+		f.Env(name, value)
 	}
 }
 
-// UnsetEnv removes variables from the case's environment.
+// UnsetEnv removes variables from the case's environment. A reserved name is refused: an
+// absent event log reads as "no events", which is the same false green as redirecting it.
 func (f *Case) UnsetEnv(names ...string) {
 	for _, name := range names {
+		if problem := f.reservedEnvProblem("case", name); problem != "" {
+			f.fail.Fatalf("%s", problem)
+			continue
+		}
 		delete(f.env, name)
+	}
+}
+
+// UseHostManager models CI's real manager: the two variables that make the product accept
+// the fixture manager are removed together, because removing one of them by hand is a row
+// editing a fixture seam rather than a case about the manager.
+func (f *Case) UseHostManager() {
+	delete(f.env, "AGENT_VM_FIXTURE_PNPM")
+	delete(f.env, "AGENT_VM_FIXTURE_ROOT")
+}
+
+// checkCallEnvironment is the call-level half of the reservation, run where the environment
+// is composed: a Call may not add or remove a reserved name either. It is a method taking a
+// reporter so the control drives the same check the run does.
+func (f *Case) checkCallEnvironment(r reporter, call *Call) {
+	r.Helper()
+	for name := range call.env {
+		if problem := f.reservedEnvProblem("call's", name); problem != "" {
+			r.Fatalf("%s", problem)
+			return
+		}
+	}
+	for _, name := range call.unset {
+		if problem := f.reservedEnvProblem("call's", name); problem != "" {
+			r.Fatalf("%s", problem)
+			return
+		}
 	}
 }
 

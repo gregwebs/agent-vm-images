@@ -140,11 +140,13 @@ func (f *Case) RunUntilPaused(call *Call) Outcome {
 
 // RunUntilMarker starts the entry point and releases it at the marker the case names: a
 // manager or nested manager that has started and written its own pid. The marker is a
-// case-relative name, so the row names the file it later reads with ReadPid.
+// record-relative name, the same name the row gives the child through Marker and later reads
+// with ReadPid, so the wait and the read cannot name two files.
 func (f *Case) RunUntilMarker(call *Call, marker string, what string) Outcome {
 	f.t.Helper()
-	path, ok := f.own(f.t, marker, beingCreated).usable(f.t, f, "the marker the run waits for is not usable")
-	if !ok {
+	path, problem := f.resolveRecord(marker)
+	if problem != "" {
+		f.t.Fatalf("%s", problem)
 		return Outcome{}
 	}
 	return f.runUntil(call, func(process *harness.Process) bool {
@@ -215,6 +217,7 @@ func (f *Case) prepareRun() {
 // for the child that needs one.
 func (f *Case) spec(call *Call) (harness.Spec, []string) {
 	f.t.Helper()
+	f.checkCallEnvironment(f.t, call)
 	environment := map[string]string{}
 	for name, value := range f.env {
 		environment[name] = f.tokenPath(f.t, value, "the case will not resolve an environment value")

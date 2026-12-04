@@ -41,7 +41,7 @@ func TestRules(t *testing.T) {
 	run(t, "ci-refusal", func(t *testing.T) {
 		fixture := fx.New(t, "ci-refusal")
 		fixture.Env("GITHUB_ACTIONS", "true")
-		fixture.UnsetEnv("AGENT_VM_FIXTURE_PNPM", "AGENT_VM_FIXTURE_ROOT")
+		fixture.UseHostManager()
 		out := fixture.Run(fixture.Call())
 		if out.Status() != 1 {
 			t.Fatalf("status %d, want 1\n%s", out.Status(), out.Output())

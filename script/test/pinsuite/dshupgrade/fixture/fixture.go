@@ -11,20 +11,31 @@
 // failure; `testdata/rows` is the equivalent correct row the same machinery must build, so
 // the control cannot pass over a build that never ran.
 //
-// What the boundary buys, each checked rather than asserted:
+// What the boundary buys, each checked by a row rather than asserted:
 //
 //   - no field is exported on the case, its outcome or the report it returns, and no
 //     function or method returns a path, a record's bytes or a process. A row names a case
 //     file by a case-relative name (Write, Append, Read, Remove, Mkdir, Absent, Present,
 //     Mode) and a place in an argv word, an environment value or a working directory with
-//     Name, which carries CaseToken and is resolved at use; it never holds a root.
+//     Name or Marker, which carry a token and are resolved at use; it never holds a root.
 //   - every name is resolved at use against a root that is EvalSymlinks-resolved,
-//     prefix-checked, and refuses an empty, absolute, climbing or link component. The rule
-//     is the one `casepath.go` states, unchanged: the boundary removes the caller that
-//     could build a value, not the resolution that decides what a value means.
-//   - the record destinations (the event log, the capture, the fake docker state, the pid
-//     markers) are read only through the accessors in evidence.go, which validate before
-//     they return a value.
+//     prefix-checked, and refuses an empty, absolute, `..` or link component. The rule is the
+//     one `casepath.go` states: a case-relative name never climbs, so a climbing component is
+//     refused by name and not by resolving it and inspecting where it landed.
+//   - the constructor refuses a case name that is not one directory directly under the suite
+//     root -- empty, absolute, containing a separator, "." or "..", one of the suite's own
+//     directories, or a name the suite root already holds as a link -- before it removes or
+//     stages anything. The name is the one row-supplied value that exists before a validated
+//     value does, and an earlier version joined it and deleted the result first.
+//   - the event log, the capture, the fake docker state and every marker live in a record
+//     tree outside the case root, under names no case-relative operation resolves, and are
+//     read only through the accessors in evidence.go. A marker is named for a child with
+//     Marker and read with ManagerPid, ReadPid, ReadPids or MarkerPresent.
+//   - every environment name the fixture composes is reserved: Case.Env, Case.SetEnv,
+//     Case.UnsetEnv and a Call's own Env/Unset refuse it, where the environment is composed,
+//     so a row cannot point the recorder, the capture, the fake's state, the PATH, a sealed
+//     proxy or the fake's mode somewhere the validator does not read. A row that needs CI's
+//     real manager instead of the fixture's calls UseHostManager.
 //
 // The residue, stated here because it is a property of the shape and not a defect to be
 // found later: a row is trusted Go in the same process. It can compose an absolute path of
@@ -32,12 +43,13 @@
 // and the evidence the rows compare -- the owner's retained directory, the copy log, the
 // destinations a publication reported -- is deliberately path-shaped, because every case is
 // about where the product wrote. What the boundary makes impossible is the accident: a row
-// cannot construct a case, a case path or a suite root, so it cannot redirect the fixture, and
-// it cannot read a record without the validator. A row that decides to go around that is a
-// review finding, not a compile error. The seam controls in controls.go still build a forged
-// case and a casePath literal on purpose -- from inside this package, where that is the only
-// way to put the refusal to the function a row calls -- and each of them proves the outside
-// target untouched.
+// cannot construct a case, a case path or a suite root, cannot name a case directory the
+// constructor has not accepted, cannot name a record destination as a case file, and cannot
+// redirect one through the environment. A row that decides to go around that is a review
+// finding, not a compile error. The seam controls in controls.go still build a forged case, a
+// casePath literal and a bad case name on purpose -- from inside this package, where that is
+// the only way to put the refusal to the function a row calls -- and each of them proves the
+// outside target untouched.
 //
 // Every path handed to a program is absolute and the suite root is resolved before anything
 // is staged in it, because the programs chdir and print the paths they retained. A case
@@ -74,6 +86,17 @@ const CaseToken = "{case}"
 // value or a working directory. `Name(".")` is the case root itself.
 func Name(relative string) string { return CaseToken + "/" + relative }
 
+// RecordToken is how a row names a file a child writes for the fixture -- a manager's ready
+// marker, a descendant list. It resolves inside the case's record directory, which no
+// case-relative name reaches, so a row can hand a child a destination without being able to
+// read the fixture's own records.
+const RecordToken = "{record}"
+
+// Marker is a record-relative name with RecordToken in front, for an environment value the
+// child writes its marker to. RunUntilMarker, ManagerPid, ReadPid, ReadPids and MarkerPresent
+// take the same record-relative name.
+func Marker(name string) string { return RecordToken + "/" + name }
+
 // witnessStubVariable replaces the fixture writer with a program that only exits
 // with a given status. It exists for one claim: every product case can fail. A
 // case that still passes under the stub has no witness, because nothing it
@@ -97,6 +120,7 @@ var suite struct {
 	harness      string
 	operatorHome string
 	bareHome     string
+	records      string
 	tools        string
 	writer       string
 	helper       string
@@ -138,7 +162,8 @@ func Setup(reporter harness.Reporter) {
 	suite.harness = filepath.Join(resolved, ".harness")
 	suite.operatorHome = filepath.Join(resolved, "operator-home")
 	suite.bareHome = filepath.Join(resolved, "bare-home")
-	for _, directory := range []string{suite.harness, filepath.Join(suite.operatorHome, ".docker"), suite.bareHome} {
+	suite.records = filepath.Join(resolved, "records")
+	for _, directory := range []string{suite.harness, filepath.Join(suite.operatorHome, ".docker"), suite.bareHome, suite.records} {
 		if err := os.MkdirAll(directory, 0o755); err != nil {
 			reporter.Fatalf("cannot create %s: %v", directory, err)
 		}

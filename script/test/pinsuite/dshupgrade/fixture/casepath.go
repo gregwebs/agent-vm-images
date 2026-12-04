@@ -83,26 +83,55 @@ func (p casePath) resolve(active *Case) (string, string) {
 		return "", fmt.Sprintf("the case path %q belongs to the case %q and is used in the call of the case %q: a path is only usable where it was built",
 			p.relative, p.fixture.root, active.root)
 	}
-	if p.relative == "" || filepath.IsAbs(p.relative) {
-		return "", fmt.Sprintf("the case path %q is not a case-relative name: a probe path is named from the case root, not from the host", p.relative)
+	if problem := relativeNameProblem(p.relative); problem != "" {
+		return "", fmt.Sprintf("the case path %q is not a case-relative name: %s", p.relative, problem)
 	}
 	root, problem := p.fixture.resolveRoot()
 	if problem != "" {
 		return "", problem
 	}
-	link, problem := linkIn(root, p.relative)
+	return contained(root, p.relative, "case path", "the case root")
+}
+
+// relativeNameProblem is the syntax half of the ownership rule, shared by case files and
+// the fixture's records: a name is relative, carries no climbing component, and is not the
+// empty string. A ".." component is refused by name, not by resolving it and looking at the
+// result -- the sentence is "a case-relative name never climbs", and a name that climbs to
+// somewhere inside the case is still a name the rule does not allow. (An earlier version
+// resolved first and refused only an escape, which made the stated rule broader than the
+// code; the row `inside-dotdot` is the one that caught it.)
+func relativeNameProblem(relative string) string {
+	if relative == "" {
+		return "a name is named from its root, not left empty"
+	}
+	if filepath.IsAbs(relative) {
+		return "a name is relative, not absolute"
+	}
+	for _, component := range strings.Split(relative, string(filepath.Separator)) {
+		if component == ".." {
+			return `it has a ".." component, and a name never climbs`
+		}
+	}
+	return ""
+}
+
+// contained resolves a relative name inside base: no link at any component, and a resolved
+// path that is still under base. noun and where name the namespace in the refusal, so a
+// record path and a case path do not borrow each other's sentences.
+func contained(base, relative, noun, where string) (string, string) {
+	link, problem := linkIn(base, relative, noun)
 	if problem != "" {
 		return "", problem
 	}
 	if link != "" {
-		return "", fmt.Sprintf("the case path %q has the link %s in it: a link can mean something else by the time it is used, so a probe path is a name the case created", p.relative, link)
+		return "", fmt.Sprintf("the %s %q has the link %s in it: a link can mean something else by the time it is used, so a probe path is a name the case created", noun, relative, link)
 	}
-	resolved, err := resolveChain(filepath.Join(root, p.relative))
+	resolved, err := resolveChain(filepath.Join(base, relative))
 	if err != nil {
-		return "", fmt.Sprintf("the case path %q cannot be resolved: %v", p.relative, err)
+		return "", fmt.Sprintf("the %s %q cannot be resolved: %v", noun, relative, err)
 	}
-	if !insideRoot(root, resolved) {
-		return "", fmt.Sprintf("the case path %q resolves to %q, outside the case root %q", p.relative, resolved, root)
+	if !insideRoot(base, resolved) {
+		return "", fmt.Sprintf("the %s %q resolves to %q, outside %s %q", noun, relative, resolved, where, base)
 	}
 	return resolved, ""
 }
@@ -110,7 +139,7 @@ func (p casePath) resolve(active *Case) (string, string) {
 // linkIn is the first component of the path that is a link, walking from the root so the
 // suite's own temporary directory's links are not mistakes. A name the call is about to
 // create is not a link; a dangling one is, and Lstat is what tells them apart.
-func linkIn(root, relative string) (string, string) {
+func linkIn(root, relative, noun string) (string, string) {
 	current := root
 	for _, component := range strings.Split(relative, string(filepath.Separator)) {
 		if component == "" || component == "." {
@@ -127,7 +156,7 @@ func linkIn(root, relative string) (string, string) {
 			// that is not there is not a link. resolveChain refuses a link that is.
 			return "", ""
 		default:
-			return "", fmt.Sprintf("cannot inspect the case path %q at %s: %v", relative, current, err)
+			return "", fmt.Sprintf("cannot inspect the %s %q at %s: %v", noun, relative, current, err)
 		}
 	}
 	return "", ""
@@ -224,13 +253,6 @@ func (f *Case) ownRoot(r reporter) casePath {
 	return casePath{fixture: f, relative: "."}
 }
 
-// statePath is the fake docker client's state file as a case path: the client refuses to
-// start without it, so a probe that needs the client must be able to name it.
-func (f *Case) statePath(r reporter) casePath {
-	r.Helper()
-	return f.own(r, dockerStateFile, beingCreated)
-}
-
 // own resolves one case-relative name and returns it as a casePath. Construction verifies
 // the same way every use does, and mustExist additionally requires the case to have
 // written it.
@@ -262,20 +284,48 @@ func (f *Case) own(r reporter, relative string, state pathState) casePath {
 // the product must refuse -- expressible.
 func (f *Case) tokenPath(r reporter, token, operation string) string {
 	r.Helper()
-	if !strings.HasPrefix(token, CaseToken) {
-		return token
+	switch {
+	case strings.HasPrefix(token, CaseToken):
+		relative := strings.TrimPrefix(token, CaseToken)
+		relative = strings.TrimPrefix(relative, string(filepath.Separator))
+		if relative == "" {
+			relative = "."
+		}
+		path := casePath{fixture: f, relative: relative}
+		resolved, ok := path.usable(r, f, operation)
+		if !ok {
+			return ""
+		}
+		return resolved
+	case strings.HasPrefix(token, RecordToken):
+		relative := strings.TrimPrefix(token, RecordToken)
+		relative = strings.TrimPrefix(relative, string(filepath.Separator))
+		resolved, problem := f.resolveRecord(relative)
+		if problem != "" {
+			r.Fatalf("%s: %s", operation, problem)
+			return ""
+		}
+		return resolved
 	}
-	relative := strings.TrimPrefix(token, CaseToken)
-	relative = strings.TrimPrefix(relative, string(filepath.Separator))
-	if relative == "" {
-		relative = "."
+	return token
+}
+
+// resolveRecord is the records' half of the same rule: a record name may not be empty,
+// absolute, climbing or reach a link, and it resolves inside the case's record directory.
+// The record directory is not a place a case-relative name reaches, so this is the only
+// namespace a marker is read and written through.
+func (f *Case) resolveRecord(relative string) (string, string) {
+	if problem := relativeNameProblem(relative); problem != "" {
+		return "", fmt.Sprintf("the record name %q is not a record-relative name: %s", relative, problem)
 	}
-	path := casePath{fixture: f, relative: relative}
-	resolved, ok := path.usable(r, f, operation)
-	if !ok {
-		return ""
+	base, err := filepath.EvalSymlinks(f.records)
+	if err != nil {
+		return "", fmt.Sprintf("the case's record directory %q must exist and resolve: %v", f.records, err)
 	}
-	return resolved
+	if !insideRoot(suite.root, base) {
+		return "", fmt.Sprintf("the case's record directory %q is not under the suite root", base)
+	}
+	return contained(base, relative, "record path", "the case's record directory")
 }
 
 // The filesystem operations are methods on the case, not on the path: the receiver is

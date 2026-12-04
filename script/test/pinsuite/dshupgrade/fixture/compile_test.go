@@ -12,6 +12,45 @@ import (
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
 )
 
+// diagnosticProblems is the exactness rule as values: every diagnostic line the compiler
+// printed must be one of the wanted `undefined: <identifier>` lines, each wanted identifier once,
+// and nothing else. A build that failed for an unrelated reason -- an extra undefined name, a
+// type error, a moved package -- is a problem rather than a diagnostic this control tolerates.
+func diagnosticProblems(output string, want []string) []string {
+	wanted := map[string]bool{}
+	for _, line := range want {
+		wanted[line] = true
+	}
+	seen := map[string]int{}
+	var problems []string
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "# ") {
+			continue
+		}
+		index := strings.Index(line, "undefined: ")
+		if index < 0 || !strings.Contains(line[:index], ".go:") {
+			problems = append(problems, "a diagnostic that is not one of the expected undefined names: "+line)
+			continue
+		}
+		name := strings.TrimSpace(line[index+len("undefined: "):])
+		if !wanted["undefined: "+name] {
+			problems = append(problems, "an unexpected undefined name: "+name)
+			continue
+		}
+		seen["undefined: "+name]++
+	}
+	for _, line := range want {
+		if seen[line] == 0 {
+			problems = append(problems, "the build did not name "+line)
+		}
+		if seen[line] > 1 {
+			problems = append(problems, "the build named "+line+" more than once")
+		}
+	}
+	return problems
+}
+
 // TestCompileControl is what keeps this package a boundary rather than a renamed convention.
 //
 // The three expressions #284 reproduced -- a case fixture built by literal, a case path
@@ -66,17 +105,18 @@ func TestCompileControl(t *testing.T) {
 		output, err := command.CombinedOutput()
 		return string(output), err
 	}
-	t.Run("bypasses", func(t *testing.T) {
-		// The overlay is the mechanism that makes this a proof about the row package rather
-		// than about a package that merely shares its name: the checked-in file is compiled
-		// as a file of ./script/test/pinsuite/dshupgrade, so the compiler answers for that
-		// namespace. A testdata package built on its own could keep passing while the row
-		// package still held the three types.
+	// bypasses builds one checked-in file into the row package and returns the compiler's
+	// output. The overlay is the mechanism that makes this a proof about the row package rather
+	// than about a package that merely shares its name: the checked-in file is compiled as a
+	// file of ./script/test/pinsuite/dshupgrade, so the compiler answers for that namespace. A
+	// testdata package built on its own could keep passing while the row package still held the
+	// three types.
+	bypasses := func(t *testing.T, source string) string {
+		t.Helper()
 		target := filepath.Join(root, "script/test/pinsuite/dshupgrade", "zz_bypasses_control.go")
-		source := resolve(filepath.Join(filepath.Dir(thisFile), "testdata/bypasses/bypasses.go"))
 		overlay := filepath.Join(t.TempDir(), "overlay.json")
 		body, err := json.Marshal(map[string]map[string]string{
-			"Replace": {target: source},
+			"Replace": {target: resolve(source)},
 		})
 		if err != nil {
 			t.Fatalf("cannot encode the overlay: %v", err)
@@ -95,14 +135,30 @@ func TestCompileControl(t *testing.T) {
 		}
 		output, err := build(t, "build", "-overlay", overlay, "./script/test/pinsuite/dshupgrade")
 		if err == nil {
-			t.Fatalf("the three expressions must not compile in the row package, and they built:\n%s", output)
+			t.Fatalf("the expressions must not compile in the row package, and they built:\n%s", output)
 		}
-		// The message must name the missing identifier: a build that failed for an unrelated
-		// reason -- a misspelt import, a moved package -- would otherwise pass this control.
-		for _, missing := range []string{"undefined: caseFixture", "undefined: casePath", "undefined: suite"} {
-			if !strings.Contains(output, missing) {
-				t.Fatalf("the build must fail naming %q, and it said:\n%s", missing, output)
-			}
+		return output
+	}
+	want := []string{"undefined: caseFixture", "undefined: casePath", "undefined: suite"}
+	t.Run("bypasses", func(t *testing.T) {
+		output := bypasses(t, filepath.Join(filepath.Dir(thisFile), "testdata/bypasses/bypasses.go"))
+		// Exactly the three expected diagnostics, not three substrings among others: a build
+		// that also failed for an unrelated reason would otherwise pass this control.
+		if problems := diagnosticProblems(output, want); len(problems) != 0 {
+			t.Fatalf("the build must fail naming exactly %v, and it reported: %v\n%s", want, problems, output)
+		}
+	})
+	t.Run("extra-diagnostic", func(t *testing.T) {
+		// The negative control: the same file with one unrelated missing identifier. The rule
+		// that accepted it would be the substring check this one replaced, so the same function
+		// must reject it.
+		output := bypasses(t, filepath.Join(filepath.Dir(thisFile), "testdata/bypasses-extra/bypasses.go"))
+		problems := diagnosticProblems(output, want)
+		if len(problems) == 0 {
+			t.Fatalf("the exact-diagnostics rule accepted a fourth, unrelated error, so it is a substring check again:\n%s", output)
+		}
+		if !strings.Contains(strings.Join(problems, "; "), "unrelatedMissingIdentifier") {
+			t.Fatalf("the rule rejected the build for another reason, and it must name the extra identifier: %v\n%s", problems, output)
 		}
 	})
 	t.Run("rows", func(t *testing.T) {

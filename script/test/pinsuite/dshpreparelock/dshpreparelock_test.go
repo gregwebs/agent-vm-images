@@ -956,12 +956,16 @@ func TestStoreRecording(t *testing.T) {
 
 // TestFixtureContainment is the control for the containment rule every case-relative operation
 // depends on: empty, absolute and climbing names are refused, and so is a link at any component,
-// including the last -- the shape that returned the manager's record through Read in review.
+// including the last -- the shape that returned the manager's record through Read in review. It
+// is also the case for the constructor's name rule: New joins the caller's name to two suite
+// directories and removes them, so a climbing name deleted an outside directory before it was
+// refused (review of #308).
 //
-// The body is the fixture's (ContainmentControl), because planting a link at a name inside the case
-// needs the case's own paths.
+// The body is the fixture's (ContainmentControl and NameControl), because planting a link at a
+// name inside the case needs the case's own paths.
 func TestFixtureContainment(t *testing.T) {
 	runCase(t, func(t *testing.T) {
+		fixture.NameControl(t)
 		fixture.ContainmentControl(t, fixture.New(t, "fixture-containment"))
 	})
 }
