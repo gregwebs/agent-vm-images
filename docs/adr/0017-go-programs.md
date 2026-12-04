@@ -285,8 +285,9 @@ existing harness in Go, so the port is never checked by tests written alongside
 it.
 
 **Black-box pin suites.** A ported component's suite lives in
-`script/test/pinsuite/`, one package per suite, over `pinsuite/harness` — the
-fixture bytes (tar/gz/xz, ELF headers, a throwaway gpg signer) and the process
+`script/test/pinsuite/`, one package per suite -- plus, where the fixture has to be out of the
+rows' reach, a `fixture` subpackage, as `dshpreparelock` has since #284 -- over `pinsuite/harness`
+— the fixture bytes (tar/gz/xz, ELF headers, a throwaway gpg signer) and the process
 plumbing. `harness` imports nothing under `internal`: a suite must be able to
 fail because the program is wrong, and must never pass because a helper agreed
 with it. Every path a suite hands a program is absolute and symlink-resolved,
@@ -425,18 +426,26 @@ by the resolution and link rules instead. `TestRecoveryValidation` is the recove
 `TestFactBinding` the record-binding and shortfall rule, and `TestSkipScan` the no-skip scan.
 
 The check is not a step a row remembers: `checkManagerState` is the only statement of the
-private-state rule, `runEntry` and `startEntry` run a shipped entry point and check it, `entry.Wait`
+private-state rule, `runEntry` and `startEntry` run a shipped entry point and check it, `Entry.Wait`
 checks before a row can see a result, and every *accessor* that returns manager evidence --
-`managerCalls`, `managerLines`, `callValue`, `callFacts`, `installCall`, `recordedEnv`,
-`recordedEnvValues`, `requireSeed` -- calls the validator first. That funnel is a property of the
-accessors, not a boundary: the fixture and the rows live in one package, so a row that reads the
-record file or `entry.process` directly can still obtain evidence the validator has not seen. The fix
-is a package boundary -- the record, the fake process and the validation move into
-`script/test/pinsuite/dshpreparelock/fixture`, exposing only validated values and keeping the record
-paths to itself -- and it is not done; a new row must go through the accessors, and a direct read is
-a defect of the row. The same holds for the source scan
-this replaced: it was deleted rather than repaired, because a scan for "who calls the harness" cannot
-be made sound.
+`Calls`, `Call.Value`, `Call.Facts`, `InstallCall`, `Env`, `EnvValues`, `RequireSeed`,
+`RequireCalls`, `RequireResolutionFlags` -- calls the validator first.
+
+Since #284 that funnel is also a boundary, because the rows are no longer the fixture's package. The
+record, the fake manager's process, the record paths and the validation live in
+`script/test/pinsuite/dshpreparelock/fixture`; the rows name case-relative names for the bytes they
+stage and read, name `{case}` or `{outside}` in a caller word or an injected environment value for
+the places a program must look, and ask for evidence through an accessor or not at all. So the
+issue's two in-package expressions, `os.ReadFile(c.envLog)` and `p.process.Wait(t)`, do not compile
+in the row package, and `go doc ./script/test/pinsuite/dshpreparelock/fixture` shows no field, no
+method and no function returning a record path, a raw record or a process. What keeps that true is a
+compiled control, not a convention: `fixture/testdata/bypasses` holds those two expressions and the
+fixture's own test requires the build to fail naming `c.envLog` and `p.process`, while
+`fixture/testdata/rows` holds an equivalent correct row that the same machinery must build -- so the
+control cannot pass over a build that never ran. A row that needs a piece of the record that no
+accessor returns needs a new accessor, and the validator is where the accessor starts. The same holds
+for the source scan this replaced: it was deleted rather than repaired, because a scan for "who calls
+the harness" cannot be made sound.
 
 Each call's record is a terminated block, written before the work so a call the envelope kills still
 has one, and the block count must equal the number of invocations: a call whose environment was

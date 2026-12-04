@@ -43,7 +43,7 @@
 // which keeps an accidental misuse out and makes ownership explicit. It is not a boundary
 // against code in this package, where an unexported field is not private and a literal can
 // build any fixture or any suite root; a package split is what would make it one, and that
-// is #284.
+// is #284 slice 2.
 package dshupgrade
 
 import (

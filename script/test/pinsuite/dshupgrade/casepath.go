@@ -21,7 +21,7 @@ import (
 // private within a package, so this type prevents an accidental misuse and makes ownership
 // explicit; it is not a boundary against code in the same package, where a literal can
 // build any fixture or any suite root. Making it a boundary is a package split, which is
-// #284 -- and this control's five rounds are the evidence there: each fix was correct and
+// #284 slice 2 -- and this control's five rounds are the evidence there: each fix was correct and
 // each round found the next field.
 type casePath struct {
 	// fixture is the case the path belongs to: the root is read from it at every use, so
@@ -168,7 +168,7 @@ func resolveChain(path string) (string, error) {
 //
 // It is resolved on every use and never cached, because a cache is a proof stored in a
 // field. The suite-root requirement refuses the ordinary forged fixture; it does not make
-// the suite root itself unforgeable in one package (see the limit on casePath, #284). One
+// the suite root itself unforgeable in one package (see the limit on casePath, #284 slice 2). One
 // EvalSymlinks per use costs nothing beside the children it guards.
 func (f *caseFixture) resolveRoot() (string, string) {
 	if f == nil {
@@ -263,7 +263,7 @@ func (f *caseFixture) own(r reporter, relative string, state pathState) casePath
 // four -- write, read, mkdir, present -- and each has both (the mutation takes the active
 // case from the path instead of the receiver, and only that method's row reddens). A fifth
 // method has to arrive with a fifth row: the rule is the rows, not this sentence. The
-// package split in #284 is what would remove the need, by making the binding a
+// package split in #284 slice 2 is what would remove the need, by making the binding a
 // compile-time one.
 //
 // write stages bytes at the path, creating its directory. It resolves again, and creates

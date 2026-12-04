@@ -1,4 +1,4 @@
-package dshpreparelock
+package fixture
 
 // fakeManager is the fixture-confined package manager: the one fake this suite carries.
 //
