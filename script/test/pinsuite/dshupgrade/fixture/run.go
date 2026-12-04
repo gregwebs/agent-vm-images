@@ -17,6 +17,10 @@ import (
 // itself overrides. A row builds it with Case.Call and the methods below; every word and
 // value goes through the case's own rule when the child is built.
 type Call struct {
+	// fixture is the case the call belongs to: the environment setters ask it which names are
+	// reserved, so a reserved name is refused where the row writes it rather than when the
+	// child is built.
+	fixture  *Case
 	args     []string
 	mode     string
 	gate     string
@@ -27,9 +31,9 @@ type Call struct {
 	unset    []string
 }
 
-// Call starts a call with the fixture's defaults. A word or value may carry CaseToken
-// (see Name); it is resolved when the child is built, never before.
-func (f *Case) Call() *Call { return &Call{} }
+// Call starts a call with the fixture's defaults. A word or value may carry CaseToken or
+// RecordToken (see Name and Marker); it is resolved when the child is built, never before.
+func (f *Case) Call() *Call { return &Call{fixture: f} }
 
 // Args are the words after the entry point.
 func (c *Call) Args(words ...string) *Call {
@@ -69,8 +73,14 @@ func (c *Call) In(dir string) *Call {
 }
 
 // Env sets one variable for this call only. The case's own environment is copied first,
-// and the call's value wins.
+// and the call's value wins. A reserved name is refused here, by the setter that was called:
+// the case knows the list, so the message names the row's call, not the child it would have
+// built. (`spec` checks the same list again where the environment is composed, as a second
+// guard; through this setter it cannot fire.)
 func (c *Call) Env(name, value string) *Call {
+	if c.refuseReserved(name) {
+		return c
+	}
 	if c.env == nil {
 		c.env = map[string]string{}
 	}
@@ -78,10 +88,30 @@ func (c *Call) Env(name, value string) *Call {
 	return c
 }
 
-// Unset removes variables from this call's environment only.
+// Unset removes variables from this call's environment only. A reserved name is refused here,
+// for the reason Env documents.
 func (c *Call) Unset(names ...string) *Call {
-	c.unset = append(c.unset, names...)
+	for _, name := range names {
+		if c.refuseReserved(name) {
+			continue
+		}
+		c.unset = append(c.unset, name)
+	}
 	return c
+}
+
+// refuseReserved reports whether the name was refused, and reports it through the case's
+// failure surface. A Call is built by Case.Call, so it always has one.
+func (c *Call) refuseReserved(name string) bool {
+	if c.fixture == nil {
+		return false
+	}
+	problem := c.fixture.reservedEnvProblem("call's", name)
+	if problem == "" {
+		return false
+	}
+	c.fixture.fail.Fatalf("%s", problem)
+	return true
 }
 
 // Outcome is what a row may assert on: only values the funnel validated. A row reads the

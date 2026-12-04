@@ -481,9 +481,10 @@ environment seam through the fixture's API:
 - the event log, the capture, the fake docker state and the markers are written into a record tree
   outside every case root, under names no case-relative operation resolves, and are read only
   through accessors. Every environment name the fixture composes is reserved and refused by both
-  the case-level and call-level setters, so a row cannot point the recorder somewhere `validate`
-  does not read (a redirected `DSH_TEST_LOG` was a green run over an empty log), and cannot remove
-  one (an absent log reads as "no events").
+  the case-level and call-level setters when the row writes it, and the list is checked again where
+  the environment is composed, so a row cannot point the recorder somewhere `validate` does not
+  read (a redirected `DSH_TEST_LOG` was a green run over an empty log), and cannot remove one (an
+  absent log reads as "no events").
 - the run's outcome is opaque: a row reads its status, its output and the evidence accessors,
   never its events, a record's bytes or a process.
 

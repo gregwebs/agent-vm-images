@@ -1010,16 +1010,31 @@ func EnvironmentControl(t *testing.T) {
 			[]string{"case", "HTTPS_PROXY", "reserved"},
 		},
 		{
+			// The setter itself, not the composition: the refusal fires where the row writes
+			// the name, which is what the PR body and Call.Env's doc say.
 			"call-set-reserved", func(r reporter) {
-				fixture.checkCallEnvironment(r, fixture.Call().Env("DSH_TEST_LOG", "{case}/redirected.jsonl"))
+				fixture.fail = r
+				fixture.Call().Env("DSH_TEST_LOG", "{case}/redirected.jsonl")
 			},
 			[]string{"call's", "DSH_TEST_LOG", "reserved", "the event log the validator reads"},
 		},
 		{
 			"call-unset-reserved", func(r reporter) {
-				fixture.checkCallEnvironment(r, fixture.Call().Unset("AVM_PIN_FIXTURE_CAPTURE"))
+				fixture.fail = r
+				fixture.Call().Unset("AVM_PIN_FIXTURE_CAPTURE")
 			},
 			[]string{"call's", "AVM_PIN_FIXTURE_CAPTURE", "reserved", "the publication's capture directory"},
+		},
+		{
+			// The second guard, where the environment is composed: a Call whose fields were
+			// assembled without the setters is still refused when spec builds the child. This
+			// row is what the reviewer proved by emptying checkCallEnvironment.
+			"call-compose-reserved", func(r reporter) {
+				call := fixture.Call()
+				call.env = map[string]string{"AVM_FAKE_STATE": "{case}/state"}
+				fixture.checkCallEnvironment(r, call)
+			},
+			[]string{"call's", "AVM_FAKE_STATE", "reserved", "the fake docker client's state"},
 		},
 	}
 	for _, row := range rows {

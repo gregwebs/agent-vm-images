@@ -32,10 +32,11 @@
 //     read only through the accessors in evidence.go. A marker is named for a child with
 //     Marker and read with ManagerPid, ReadPid, ReadPids or MarkerPresent.
 //   - every environment name the fixture composes is reserved: Case.Env, Case.SetEnv,
-//     Case.UnsetEnv and a Call's own Env/Unset refuse it, where the environment is composed,
-//     so a row cannot point the recorder, the capture, the fake's state, the PATH, a sealed
-//     proxy or the fake's mode somewhere the validator does not read. A row that needs CI's
-//     real manager instead of the fixture's calls UseHostManager.
+//     Case.UnsetEnv and a Call's own Env/Unset refuse it when they are called, and spec checks
+//     the list again where the environment is composed, so a row cannot point the recorder, the
+//     capture, the fake's state, the PATH, a sealed proxy or the fake's mode somewhere the
+//     validator does not read. A row that needs CI's real manager instead of the fixture's
+//     calls UseHostManager.
 //
 // The residue, stated here because it is a property of the shape and not a defect to be
 // found later: a row is trusted Go in the same process. It can compose an absolute path of

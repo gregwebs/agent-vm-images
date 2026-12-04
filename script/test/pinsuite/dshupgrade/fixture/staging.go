@@ -108,10 +108,10 @@ type Case struct {
 // these names are not available to a case. `records` especially: a case named `records` would
 // make the constructor's cleanup delete every case's records.
 var scaffoldingNames = map[string]string{
-	".harness":      "the fixture's harness directory",
-	"records":       "the fixture's record tree",
-	"operator-home": "the operator's home",
-	"bare-home":     "the bare home",
+	".harness":      "harness directory",
+	"records":       "record tree",
+	"operator-home": "operator's home",
+	"bare-home":     "bare home",
 }
 
 // caseNameProblem is the constructor's rule: a case is one directory directly under the
@@ -844,8 +844,10 @@ func (f *Case) UseHostManager() {
 	delete(f.env, "AGENT_VM_FIXTURE_ROOT")
 }
 
-// checkCallEnvironment is the call-level half of the reservation, run where the environment
-// is composed: a Call may not add or remove a reserved name either. It is a method taking a
+// checkCallEnvironment is the composition-time guard: a Call's setters already refuse a
+// reserved name, so through the public surface this cannot fire, and spec runs it anyway so an
+// in-package caller that assembled the fields directly is refused where the environment is
+// composed rather than handing the child a redirected destination. It is a method taking a
 // reporter so the control drives the same check the run does.
 func (f *Case) checkCallEnvironment(r reporter, call *Call) {
 	r.Helper()
