@@ -9,7 +9,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CHROME_MARKER=/etc/agent-vm-capabilities/chrome-devtools-mcp
 CHROME_WRAPPER=/usr/local/bin/agent-vm-chrome-mcp
 LAYERS=examples/layers
-EXAMPLES='chrome-devtools go-dev rust-dev wirenboard-cpp'
+EXAMPLES='chrome-devtools go-dev roc-dev rust-dev wirenboard-cpp'
 # The reviewed ARG sets are one committed data file, the only copy: the Rust gate
 # reads the same file (script/test/image-sources, `include_str!`), so the two
 # cannot drift about which names are reviewed. It sits next to this script rather
@@ -22,7 +22,7 @@ REVIEWED_ARGS_FILE=${CHECKER%/*}/reviewed-args.txt
 HELPER_BUILD=${CHECKER%/*}/../build/example-helper.sh
 # Known space-free paths, explicitly moved from agent-vm's ci-contracts.sh:
 # deletion/rename must fail rather than silently leave lint coverage.
-GUARDED='chrome-devtools/agent-vm-chrome-mcp chrome-devtools/chrome-devtools-mcp.sh go-dev/gopls_closure.py go-dev/install-go.sh go-dev/install-golangci-lint.sh go-dev/install-gopls.sh go-dev/verify-toolchain.sh rust-dev/install-kache.sh rust-dev/install-rust.sh rust-dev/install-verus.sh rust-dev/verify-toolchain.sh'
+GUARDED='chrome-devtools/agent-vm-chrome-mcp chrome-devtools/chrome-devtools-mcp.sh go-dev/gopls_closure.py go-dev/install-go.sh go-dev/install-golangci-lint.sh go-dev/install-gopls.sh go-dev/verify-toolchain.sh roc-dev/install-roc.sh roc-dev/verify-toolchain.sh rust-dev/install-kache.sh rust-dev/install-rust.sh rust-dev/install-verus.sh rust-dev/verify-toolchain.sh'
 # A layer may also carry its own Go module under `helper/` (ADR 0017, example
 # layers stay self-contained). Both layers that do are listed below; rust-dev's is
 # linked into the root module (#232) and go-dev's is not (#249, owner ruling G1),
@@ -42,12 +42,12 @@ GUARDED_GO='rust-dev/helper/go.mod rust-dev/helper/go.sum rust-dev/helper/main.g
 # named here. One entry is one file, so a reviewer of a new pin sees it in the
 # diff; a listed file that vanishes fails as `guarded script missing`, and a file
 # under `data/` that is listed nowhere fails as `unreviewed layer input`.
-GUARDED_DATA='chrome-devtools/data/chrome-devtools-mcp.sigstore.json chrome-devtools/data/chrome-devtools-mcp/package.json chrome-devtools/data/chrome-devtools-mcp/pnpm-inputs.sha256 chrome-devtools/data/chrome-devtools-mcp/pnpm-lock.yaml chrome-devtools/data/chrome-devtools-mcp/pnpm-workspace.yaml go-dev/data/gopls-closure/go.mod go-dev/data/gopls-closure/go.sum go-dev/data/gopls-closure/gopls.go.mod go-dev/data/gopls-closure/pin.json go-dev/data/gopls-closure/THIRD_PARTY_LICENSES rust-dev/data/kache-config.toml rust-dev/data/kache/README.md rust-dev/data/kache/kache-aarch64-unknown-linux-musl.tar.gz.sha256 rust-dev/data/kache/kache-x86_64-unknown-linux-musl.tar.gz.sha256 rust-dev/data/kache/release-key.asc rust-dev/data/rust-toolchain/channel.toml rust-dev/data/rust-toolchain/channel.toml.asc rust-dev/data/rust-toolchain/channel.toml.sha256 rust-dev/data/rust-toolchain/evidence/amd64-cargo.asc rust-dev/data/rust-toolchain/evidence/amd64-clippy-preview.asc rust-dev/data/rust-toolchain/evidence/amd64-rust-std-musl.asc rust-dev/data/rust-toolchain/evidence/amd64-rust-std.asc rust-dev/data/rust-toolchain/evidence/amd64-rustc.asc rust-dev/data/rust-toolchain/evidence/amd64-rustfmt-preview.asc rust-dev/data/rust-toolchain/evidence/arm64-cargo.asc rust-dev/data/rust-toolchain/evidence/arm64-clippy-preview.asc rust-dev/data/rust-toolchain/evidence/arm64-rust-std-musl.asc rust-dev/data/rust-toolchain/evidence/arm64-rust-std.asc rust-dev/data/rust-toolchain/evidence/arm64-rustc.asc rust-dev/data/rust-toolchain/evidence/arm64-rustfmt-preview.asc rust-dev/data/rust-toolchain/evidence/rustup-amd64.sha256 rust-dev/data/rust-toolchain/evidence/rustup-arm64.sha256 rust-dev/data/rust-toolchain/pin.json rust-dev/data/rust-toolchain/rust-release-key.asc'
+GUARDED_DATA='chrome-devtools/data/chrome-devtools-mcp.sigstore.json chrome-devtools/data/chrome-devtools-mcp/package.json chrome-devtools/data/chrome-devtools-mcp/pnpm-inputs.sha256 chrome-devtools/data/chrome-devtools-mcp/pnpm-lock.yaml chrome-devtools/data/chrome-devtools-mcp/pnpm-workspace.yaml go-dev/data/gopls-closure/go.mod go-dev/data/gopls-closure/go.sum go-dev/data/gopls-closure/gopls.go.mod go-dev/data/gopls-closure/pin.json go-dev/data/gopls-closure/THIRD_PARTY_LICENSES roc-dev/data/smoke/lsp-initialize.json roc-dev/data/smoke/Smoke.roc rust-dev/data/kache-config.toml rust-dev/data/kache/README.md rust-dev/data/kache/kache-aarch64-unknown-linux-musl.tar.gz.sha256 rust-dev/data/kache/kache-x86_64-unknown-linux-musl.tar.gz.sha256 rust-dev/data/kache/release-key.asc rust-dev/data/rust-toolchain/channel.toml rust-dev/data/rust-toolchain/channel.toml.asc rust-dev/data/rust-toolchain/channel.toml.sha256 rust-dev/data/rust-toolchain/evidence/amd64-cargo.asc rust-dev/data/rust-toolchain/evidence/amd64-clippy-preview.asc rust-dev/data/rust-toolchain/evidence/amd64-rust-std-musl.asc rust-dev/data/rust-toolchain/evidence/amd64-rust-std.asc rust-dev/data/rust-toolchain/evidence/amd64-rustc.asc rust-dev/data/rust-toolchain/evidence/amd64-rustfmt-preview.asc rust-dev/data/rust-toolchain/evidence/arm64-cargo.asc rust-dev/data/rust-toolchain/evidence/arm64-clippy-preview.asc rust-dev/data/rust-toolchain/evidence/arm64-rust-std-musl.asc rust-dev/data/rust-toolchain/evidence/arm64-rust-std.asc rust-dev/data/rust-toolchain/evidence/arm64-rustc.asc rust-dev/data/rust-toolchain/evidence/arm64-rustfmt-preview.asc rust-dev/data/rust-toolchain/evidence/rustup-amd64.sha256 rust-dev/data/rust-toolchain/evidence/rustup-arm64.sha256 rust-dev/data/rust-toolchain/pin.json rust-dev/data/rust-toolchain/rust-release-key.asc'
 # The self-test table's case count. The case labels are checked against it as a
 # complete 1..N sequence before any case runs, so a duplicated, skipped or
 # appended label fails instead of silently not running (81 labels were defined
 # while the loop stopped at 79).
-SELF_TEST_CASES=180
+SELF_TEST_CASES=204
 fail() { echo "$*" >&2; exit 1; }
 usage() { echo "usage: example-layers.sh [--self-test | --root DIR]" >&2; exit 2; }
 checksum_token() {
@@ -361,6 +361,17 @@ check() {
     [ -f "$REVIEWED_ARGS_FILE" ] || fail "reviewed ARG data file missing: $REVIEWED_ARGS_FILE"
     for rel in $GUARDED $GUARDED_GO; do
         [ -f "$LAYERS/$rel" ] || fail "guarded script missing: $rel"
+    done
+    # EXAMPLES is the list the parent and ARG checks below walk, so every layer
+    # directory holding a recipe must be on it: one nobody listed would otherwise
+    # skip them without a word.
+    for dockerfile in "$LAYERS"/*/Dockerfile; do
+        example=${dockerfile%/Dockerfile}
+        example=${example##*/}
+        case " $EXAMPLES " in
+            *" $example "*) ;;
+            *) fail "example layer not in EXAMPLES: $example" ;;
+        esac
     done
     for example in $EXAMPLES; do
         dockerfile="$LAYERS/$example/Dockerfile"
@@ -821,6 +832,84 @@ installer_runs=$(printf '%s\n' "$instructions" | grep -cF 'install-rust.sh' || t
             fail "go-dev: maintenance writer must not run in an ordinary build: ${file##*/}"
         fi
     done
+    # --- roc-dev: the pinned Roc release (#291) ------------------------------
+    # go-dev's archive tier: the release and its per-architecture digests are plain
+    # ARGs, the installer checks the digest before it unpacks anything, and the
+    # verifier runs offline over committed fixtures. No helper, no pin file: the
+    # release attestation is checked by hand when the pin moves (README). These are
+    # drift guards over the reviewed text; the build is what executes it.
+    rocdir=$LAYERS/roc-dev
+    # Comments are documentation, so only code lines are matched. They are read
+    # into a variable first: `grep -v | grep -q` under pipefail can lose a match
+    # to the producer's SIGPIPE.
+    roc_code() { awk '!/^[[:space:]]*#/' "$1"; }
+    # The whole recipe is one reviewed sequence of logical instructions: the
+    # parent, the label, one of each pin, the two mounted steps and the additive
+    # PATH, in this order and nothing else. A duplicate pin, a later PATH, an
+    # ENTRYPOINT/CMD, a COPY/ADD or a dropped step changes the sequence; only the
+    # digests and the version are free. It does not lean on EXAMPLES, so the parent
+    # shape holds even for a recipe that list forgot.
+    instructions=$(logical_instructions "$rocdir/Dockerfile" roc-dev) || exit 1
+    reviewed_roc_recipe=(
+        '^ARG BASE_IMAGE=ghcr\.io/gregwebs/agent-vm-standard@sha256:[0-9a-f]{64}$'
+        '^FROM \$\{BASE_IMAGE\}$'
+        '^LABEL org\.agent-vm\.network-requests\.image\.roc-dev=""$'
+        '^ARG ROC_VERSION=[0-9]+\.[0-9]+\.[0-9]+$'
+        '^ARG ROC_AMD64_SHA256=[0-9a-f]{64}$'
+        '^ARG ROC_ARM64_SHA256=[0-9a-f]{64}$'
+        '^RUN --mount=type=bind,source=install-roc\.sh,target=/tmp/install-roc\.sh,ro bash /tmp/install-roc\.sh$'
+        '^ENV PATH=/opt/roc/bin:\$\{PATH\}$'
+        '^RUN --network=none --mount=type=bind,source=verify-toolchain\.sh,target=/run/roc-verify/verify-toolchain\.sh,ro --mount=type=bind,source=data/smoke,target=/run/roc-verify/data/smoke,ro /bin/bash /run/roc-verify/verify-toolchain\.sh$'
+    )
+    roc_count=0
+    while IFS= read -r roc_line; do
+        roc_count=$((roc_count + 1))
+        [ "$roc_count" -le "${#reviewed_roc_recipe[@]}" ] || continue
+        roc_line=$(normalize_instruction "$roc_line")
+        [[ "$roc_line" =~ ${reviewed_roc_recipe[roc_count - 1]} ]] ||
+            fail "roc-dev: instruction $roc_count is not the reviewed one: $roc_line"
+    done <<<"$instructions"
+    [ "$roc_count" -eq "${#reviewed_roc_recipe[@]}" ] ||
+        fail "roc-dev: the recipe must be exactly the ${#reviewed_roc_recipe[@]} reviewed instructions (found $roc_count)"
+    roc_install=$(roc_code "$rocdir/install-roc.sh")
+    checksum_token "$rocdir/install-roc.sh" ||
+        fail 'roc-dev: install-roc.sh lacks non-comment sha256sum token'
+    # Order, not presence: a digest check after `tar -x` has already unpacked
+    # unverified bytes. The first code line of each decides.
+    awk '/sha256sum .*-c/ && !verified { verified = NR }
+         /tar .*-x/ && !extracted { extracted = NR }
+         END { exit !(verified && extracted && verified < extracted) }' <<<"$roc_install" ||
+        fail 'roc-dev: install-roc.sh must check the digest before it extracts'
+    if grep -qE 'releases/latest|/latest/' <<<"$roc_install"; then
+        fail 'roc-dev: install-roc.sh must not resolve a mutable release'
+    fi
+    # A standalone caller's environment must not decide a refusal (#291 review M1):
+    # both tar runs see an emptied environment, so no TAR_OPTIONS, GZIP or TAPE can
+    # filter the listing while the extraction still sees the archive, and no input
+    # is matched as a pattern, which an exported `nocasematch` would widen. The
+    # behavioural controls are `layer-build.sh --self-test`'s.
+    [ "$(grep -cF 'env -i PATH="$PATH" LC_ALL=C tar ' <<<"$roc_install" || true)" -eq 2 ] ||
+        fail 'roc-dev: install-roc.sh must list and extract under an emptied environment'
+    if grep -qE '=\~' <<<"$roc_install"; then
+        fail 'roc-dev: install-roc.sh must compare its inputs by bytes, not as patterns'
+    fi
+    for file in "$rocdir/install-roc.sh" "$rocdir/verify-toolchain.sh"; do
+        if grep -qE 'python3|PYTHONDONTWRITEBYTECODE' <<<"$(roc_code "$file")"; then
+            fail "roc-dev: the layer runs no Python: ${file##*/}"
+        fi
+    done
+    # The verifier's load-bearing steps, each measured against roc 0.1.0: a test run
+    # that found no expect also exits 0, and the language server exits 0 on empty
+    # input, so the count and the byte comparison are what decide.
+    roc_verify=$(roc_code "$rocdir/verify-toolchain.sh")
+    for token in 'roc fmt --check "$fixture"' 'roc check "$fixture"' 'roc test "$fixture"' \
+        'All \(${expects}\) tests passed' 'timeout --kill-after=' 'roc experimental-lsp' \
+        'cmp "$work/lsp.expected" "$work/lsp.out"'; do
+        grep -qF -- "$token" <<<"$roc_verify" || fail "roc-dev: verifier lacks: $token"
+    done
+    if grep -nE '\|\|[[:space:]]*(true|:)' <<<"$roc_verify"; then
+        fail 'roc-dev: the verifier must not swallow failures'
+    fi
     for file in images/Dockerfile images/standard/Dockerfile; do
         [ -f "$file" ] || fail "recipe text missing: $file"
         if grep -qiE 'chromium|google-chrome|agent-vm-chrome-mcp|agent-vm-capabilities' "$file"; then
@@ -1018,6 +1107,7 @@ self_test() {
     trap 'rm -rf "$SCRATCH"' EXIT
     local n tree chrome go rust wrapper expected rc telemetry file pnpmdir bundle lock
     local godir godocker goplsdir goplshelper rusttool rustdocker rustverify
+    local rocdir rocdocker rocinstall rocverify
     check_self_test_table "$CHECKER" "$SELF_TEST_CASES" "$SCRATCH"
     self_test_label_controls "$SCRATCH"
     for n in $(seq 1 "$SELF_TEST_CASES"); do
@@ -1042,6 +1132,10 @@ self_test() {
         godocker="$godir/Dockerfile"
         goplsdir="$godir/data/gopls-closure"
         goplshelper="$godir/gopls_closure.py"
+        rocdir="$tree/$LAYERS/roc-dev"
+        rocdocker="$rocdir/Dockerfile"
+        rocinstall="$rocdir/install-roc.sh"
+        rocverify="$rocdir/verify-toolchain.sh"
         expected=''
         # SELF_TEST_TABLE_BEGIN
         case "$n" in
@@ -1748,6 +1842,68 @@ INSTRUCTION
                 printf '\nrequire github.com/failsafe-go/failsafe-go v0.9.7\n' \
                     >> "$tree/$LAYERS/go-dev/helper/go.mod"
                 expected='go-dev: the two go.mod files require different versions of a shared module' ;;
+            # 181-204: the pinned Roc release (#291). Each case breaks one rule the
+            # roc-dev block holds; 183 keeps the digest check but moves it after the
+            # extraction, so only the ordering rule can catch it, and 197 leaves the
+            # removed command in a comment, which must not count. 203-204 drop the
+            # emptied tar environment from one run and add a pattern check, the two
+            # caller-environment hazards of review M1.
+            181) rewrite "$rocdocker" '/^ARG ROC_ARM64_SHA256=/s/.$//'
+                expected='roc-dev: instruction 6 is not the reviewed one' ;;
+            182) rewrite "$rocinstall" '/sha256sum --strict -c -/s/^/# /'
+                expected='roc-dev: install-roc.sh lacks non-comment sha256sum token' ;;
+            183)
+                awk '/sha256sum --strict -c -/ { held = $0; next } { print } /--no-same-owner -xzf/ { print held }' \
+                    "$rocinstall" > "$SCRATCH/rewrite"
+                cat "$SCRATCH/rewrite" > "$rocinstall"
+                expected='roc-dev: install-roc.sh must check the digest before it extracts' ;;
+            184) rewrite "$rocinstall" 's|releases/download/${ROC_VERSION}/|releases/latest/download/|'
+                expected='roc-dev: install-roc.sh must not resolve a mutable release' ;;
+            185) printf 'python3 /tmp/legacy-reader.py\n' >> "$rocinstall"
+                expected='roc-dev: the layer runs no Python: install-roc.sh' ;;
+            186) rewrite "$rocdocker" 's|bash /tmp/install-roc.sh|bash /tmp/install-roc.sh \|\| true|'
+                expected='roc-dev: instruction 7 is not the reviewed one' ;;
+            187) rewrite "$rocdocker" 's|^RUN --network=none |RUN |'
+                expected='roc-dev: instruction 9 is not the reviewed one' ;;
+            188) rewrite "$rocdocker" 's|^ENV PATH=/opt/roc/bin:${PATH}$|ENV PATH=/opt/roc/bin|'
+                expected='roc-dev: instruction 8 is not the reviewed one' ;;
+            189) printf 'CMD ["roc", "repl"]\n' >> "$rocdocker"
+                expected='roc-dev: the recipe must be exactly the 9 reviewed instructions (found 10)' ;;
+            190) printf 'COPY data/smoke /opt/roc/smoke\n' >> "$rocdocker"
+                expected='roc-dev: the recipe must be exactly the 9 reviewed instructions (found 10)' ;;
+            191) rewrite "$rocverify" '/tests passed( |/d'
+                expected='roc-dev: verifier lacks: All \(${expects}\) tests passed' ;;
+            192) rewrite "$rocverify" '/^cmp "$work\/lsp.expected"/d'
+                expected='roc-dev: verifier lacks: cmp "$work/lsp.expected" "$work/lsp.out"' ;;
+            193) printf 'roc test "$fixture" || true\n' >> "$rocverify"
+                expected='roc-dev: the verifier must not swallow failures' ;;
+            194) rm "$rocdir/data/smoke/Smoke.roc"
+                expected='guarded script missing: roc-dev/data/smoke/Smoke.roc' ;;
+            195)
+                mkdir "$tree/$LAYERS/zz-unlisted"
+                printf 'FROM scratch\n' > "$tree/$LAYERS/zz-unlisted/Dockerfile"
+                expected='example layer not in EXAMPLES: zz-unlisted' ;;
+            196) printf 'ARG ROC_VERSION=0.1.1\n' >> "$rocdocker"
+                expected='roc-dev: the recipe must be exactly the 9 reviewed instructions (found 10)' ;;
+            197) rewrite "$rocverify" 's|^roc fmt --check "$fixture"$|# roc fmt --check "$fixture"|'
+                expected='roc-dev: verifier lacks: roc fmt --check "$fixture"' ;;
+            198) rewrite "$rocverify" '/^roc check "$fixture"$/d'
+                expected='roc-dev: verifier lacks: roc check "$fixture"' ;;
+            199) rewrite "$rocdocker" '/install-roc\.sh/d'
+                expected='roc-dev: instruction 7 is not the reviewed one: ENV PATH=/opt/roc/bin:${PATH}' ;;
+            200) printf 'ENV PATH=/usr/local/bin:${PATH}\n' >> "$rocdocker"
+                expected='roc-dev: the recipe must be exactly the 9 reviewed instructions (found 10)' ;;
+            201) rm "$rocdir/data/smoke/lsp-initialize.json"
+                expected='guarded script missing: roc-dev/data/smoke/lsp-initialize.json' ;;
+            202) rewrite "$rocverify" 's|timeout --kill-after=5 60|timeout 60|'
+                expected='roc-dev: verifier lacks: timeout --kill-after=' ;;
+            203)
+                awk '/--no-same-owner -xzf/ { sub(/env -i PATH=.*LC_ALL=C tar /, "tar ") } { print }' \
+                    "$rocinstall" > "$SCRATCH/rewrite"
+                cat "$SCRATCH/rewrite" > "$rocinstall"
+                expected='roc-dev: install-roc.sh must list and extract under an emptied environment' ;;
+            204) printf '[[ ! "$ROC_VERSION" =~ ^[0-9]+$ ]]\n' >> "$rocinstall"
+                expected='roc-dev: install-roc.sh must compare its inputs by bytes, not as patterns' ;;
             # SELF_TEST_TABLE_END
             *) fail "case $n: not in the case table" ;;
         esac

@@ -795,6 +795,9 @@ SHIM
     # version must be a real release shape, because the installer refuses a
     # mutable or suffixed selection before it fetches anything.
     kache_version=9.9.9
+    # Roc's installer likewise refuses anything but a three-number release tag
+    # before it fetches.
+    roc_version=9.9.8
     kache_data=$root/kache-pin
     mkdir -p "$kache_data"
     cp "$ROOT/examples/layers/rust-dev/data/kache/release-key.asc" "$kache_data/"
@@ -814,6 +817,8 @@ SHIM
             GO_TOOLS_BIN="$root/go-tools" \
             KACHE_VERSION="$kache_version" KACHE_AMD64_SHA256="$zeros" KACHE_ARM64_SHA256="$zeros" \
             KACHE_RELEASE_CERT_SHA256="$kache_key_sha" KACHE_DIR="$root/kache" KACHE_DATA="$kache_data" \
+            ROC_VERSION="$roc_version" ROC_AMD64_SHA256="$zeros" ROC_ARM64_SHA256="$zeros" \
+            ROC_PREFIX="$root/roc" \
             bash "$1" >"$3" 2>&1 || status=$?
         return "$status"
     }
@@ -823,14 +828,16 @@ SHIM
             go) echo "https://go.dev/dl/go$control_version.linux-amd64.tar.gz" ;;
             golangci-lint) echo "https://github.com/golangci/golangci-lint/releases/download/v$control_version/golangci-lint-$control_version-linux-amd64.tar.gz" ;;
             kache) echo "https://github.com/kunobi-ninja/kache/releases/download/v$kache_version/kache-x86_64-unknown-linux-musl.tar.gz" ;;
+            roc) echo "https://github.com/roc-lang/roc/releases/download/$roc_version/roc-linux_x86_64-$roc_version.tar.gz" ;;
         esac
     }
-    for case in verus go golangci-lint kache; do
+    for case in verus go golangci-lint kache roc; do
         case "$case" in
             verus) script=examples/layers/rust-dev/install-verus.sh ;;
             go) script=examples/layers/go-dev/install-go.sh ;;
             golangci-lint) script=examples/layers/go-dev/install-golangci-lint.sh ;;
             kache) script=examples/layers/rust-dev/install-kache.sh ;;
+            roc) script=examples/layers/roc-dev/install-roc.sh ;;
         esac
         script="$ROOT/$script"
         if [ "$case" = verus ]; then
@@ -855,11 +862,173 @@ SHIM
                 selftest_grep 'FAILED' "$log" "$case wrong-bytes: the digest check refused the bytes"
             fi
         done
-        if [ "$case" = kache ]; then
-            selftest_expect "$(test -e "$root/kache" && echo present || echo absent)" absent \
-                'kache: a refused download installs nothing'
-        fi
+        case "$case" in
+            kache | roc)
+                selftest_expect "$(test -e "$root/$case" && echo present || echo absent)" absent \
+                    "$case: a refused download installs nothing"
+                ;;
+        esac
     done
+    # Roc's selection is validated before anything is fetched: a tag that is not
+    # three numbers, or a digest that is not one lowercase SHA-256 (here a valid
+    # record for another file smuggled after a newline), never reaches curl.
+    roc_refusal() { # LABEL VERSION DIGEST MESSAGE
+        local status=0
+        : >"$trace"
+        env PATH="$shims:$PATH" INSTALLER_TRACE="$trace" ROC_VERSION="$2" \
+            ROC_AMD64_SHA256="$3" ROC_PREFIX="$root/roc" \
+            bash "$ROOT/examples/layers/roc-dev/install-roc.sh" >"$root/roc-$1.log" 2>&1 || status=$?
+        selftest_refused "$status" "roc $1: the installer refuses"
+        selftest_grep "$4" "$root/roc-$1.log" "roc $1: the refusal names the input"
+        selftest_expect "$(grep -c '^curl ' "$trace" || true)" 0 "roc $1: nothing was fetched"
+    }
+    roc_refusal mutable-version latest "$zeros" 'ROC_VERSION is not a release tag: latest'
+    roc_refusal smuggled-record "$roc_version" "$zeros  /dev/null
+$zeros" 'the amd64 digest is not one lowercase SHA-256'
+
+    # The same two hazards arrive as an inherited caller environment, which is how
+    # a standalone run meets them (#291 review M1): GNU tar honours TAR_OPTIONS, so
+    # a release that adds a member would list as the reviewed set and install, and
+    # an exported `nocasematch` widened the old pattern check so an uppercase
+    # digest fetched. Each control asserts the specific refusal, no extraction and
+    # no install prefix; the digest one also asserts nothing was fetched.
+    echo 'self-test: roc refusals do not follow the caller environment'
+    roc_shims=$root/roc-archive-shims
+    roc_data=$roc_shims/data
+    roc_trace=$roc_data/trace
+    roc_top=roc-linux_x86_64-$roc_version
+    mkdir -p "$roc_data"
+    printf 'the roc installer controls never read these bytes\n' >"$roc_data/archive.tar.gz"
+    roc_sum=$(sha256sum "$roc_data/archive.tar.gz" | cut -d' ' -f1)
+    cat >"$roc_shims/dpkg" <<'SHIM'
+#!/usr/bin/env bash
+echo amd64
+SHIM
+    # A shim holds no scratch path: each finds its fixtures and its trace file by
+    # walking to the directory beside itself, so a writable TMPDIR may contain any
+    # byte (a literal apostrophe is what a spliced single-quoted literal broke on).
+    cat >"$roc_shims/curl" <<'SHIM'
+#!/usr/bin/env bash
+set -uo pipefail
+here=${0%/*}
+here=$(cd "$here" && pwd)
+target=''
+while [ "$#" -gt 0 ]; do
+    case "$1" in -o) shift; target=$1 ;; esac
+    shift
+done
+cp "$here/data/archive.tar.gz" "$target"
+SHIM
+    # A model of the one GNU tar behaviour these controls depend on: `-t` prints the
+    # six-field verbose listing, and TAR_OPTIONS=--exclude=... drops matching
+    # members. This host's tar may be bsdtar, which does neither, so the fixture's
+    # listing is a data file beside this shim: its four reviewed members plus
+    # `extra`. Extraction is refused outright, because reaching it is the failure
+    # being controlled for.
+    cat >"$roc_shims/tar" <<'SHIM'
+#!/usr/bin/env bash
+set -uf
+here=${0%/*}
+here=$(cd "$here" && pwd)
+data=$here/data
+printf 'tar %s\n' "$*" >>"$data/trace"
+case " $* " in *' -x'*)
+    printf 'extract\n' >>"$data/trace"
+    echo 'tar model: extraction reached in a refusal control' >&2
+    exit 1
+    ;;
+esac
+pattern=''
+# Splitting the option list is the modelled behaviour; `set -f` stops a token
+# from pathname-expanding, so only the literal option a caller exports is read.
+for option in ${TAR_OPTIONS:-}; do
+    case $option in
+        --exclude=*) pattern=${option#--exclude=} ;;
+        *) printf 'unmodelled TAR_OPTIONS token: %s\n' "$option" >>"$data/trace" ;;
+    esac
+done
+while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    if [ -n "$pattern" ]; then
+        case ${line##* } in $pattern) continue ;; esac
+    fi
+    printf '%s\n' "$line"
+done <"$data/listing"
+SHIM
+    printf '%s\n' \
+        "drwxr-xr-x 0/0 0 2024-01-01 00:00 $roc_top/" \
+        "-rw-r--r-- 0/0 1 2024-01-01 00:00 $roc_top/LICENSE" \
+        "-rw-r--r-- 0/0 1 2024-01-01 00:00 $roc_top/extra" \
+        "-rw-r--r-- 0/0 1 2024-01-01 00:00 $roc_top/legal_details" \
+        "-rwxr-xr-x 0/0 1 2024-01-01 00:00 $roc_top/roc" >"$roc_data/listing"
+    chmod 0755 "$roc_shims/dpkg" "$roc_shims/curl" "$roc_shims/tar"
+    roc_archive_refusal() { # LABEL SCRIPT [TAR_OPTIONS]
+        local label=$1 script=$2 tar_options=${3:-} status=0
+        : >"$roc_trace"
+        (
+            unset GZIP TAR_OPTIONS
+            [ -z "$tar_options" ] || export TAR_OPTIONS="$tar_options"
+            PATH="$roc_shims:$PATH" ROC_VERSION="$roc_version" \
+                ROC_AMD64_SHA256="$roc_sum" ROC_PREFIX="$root/roc-$label" \
+                bash "$script"
+        ) >"$root/roc-$label.log" 2>&1 || status=$?
+        selftest_refused "$status" "roc $label: the installer refuses"
+        selftest_grep 'does not hold exactly the regular files' "$root/roc-$label.log" \
+            "roc $label: the archive's entry set is what refused it"
+        selftest_expect "$(grep -c '^extract$' "$roc_trace" || true)" 0 \
+            "roc $label: nothing was extracted"
+        selftest_expect "$([ -e "$root/roc-$label" ] && echo present || echo absent)" absent \
+            "roc $label: the install prefix was never created"
+    }
+    roc_archive_refusal extra-member "$ROOT/examples/layers/roc-dev/install-roc.sh"
+    roc_archive_refusal extra-member-tar-options \
+        "$ROOT/examples/layers/roc-dev/install-roc.sh" '--exclude=*/extra'
+    # The control is not vacuous: the same archive with the same inherited option
+    # reaches extraction once the emptied environment is removed, so the two runs
+    # above fail closed because tar saw no TAR_OPTIONS, not because the fixture
+    # cannot be extracted; the model then stops the mutant at extraction.
+    roc_no_env=$root/install-roc-no-env.sh
+    sed 's|env -i PATH="[$]PATH" LC_ALL=C ||g' \
+        "$ROOT/examples/layers/roc-dev/install-roc.sh" >"$roc_no_env"
+    selftest_expect "$(grep -cF 'LC_ALL=C tar' "$roc_no_env" || true)" 0 \
+        'roc extra-member: the mutant really has no emptied environment'
+    roc_mutant_status=0
+    : >"$roc_trace"
+    (
+        unset GZIP
+        export TAR_OPTIONS='--exclude=*/extra'
+        PATH="$roc_shims:$PATH" ROC_VERSION="$roc_version" ROC_AMD64_SHA256="$roc_sum" \
+            ROC_PREFIX="$root/roc-extra-member-mutant" bash "$roc_no_env"
+    ) >"$root/roc-extra-member-mutant.log" 2>&1 || roc_mutant_status=$?
+    selftest_expect "$(grep -c 'does not hold exactly the regular files' \
+        "$root/roc-extra-member-mutant.log" || true)" 0 \
+        'roc extra-member: only the emptied environment makes the entry set refuse'
+    selftest_expect "$(grep -c '^extract$' "$roc_trace" || true)" 1 \
+        'roc extra-member: without it the mutated installer reaches extraction'
+    selftest_refused "$roc_mutant_status" 'roc extra-member: the mutant is stopped at extraction'
+    # An exported `nocasematch` (`bash` 5 imports one from BASHOPTS; `-O` states the
+    # same option on every version, including macOS's 3.2) made the old lowercase
+    # pattern match an uppercase digest, so curl ran.
+    roc_uppercase_refusal() { # LABEL DIGEST
+        local label=$1 status=0
+        : >"$trace"
+        env -u TAR_OPTIONS -u GZIP PATH="$shims:$PATH" BASHOPTS=nocasematch \
+            INSTALLER_TRACE="$trace" ROC_VERSION="$roc_version" \
+            ROC_AMD64_SHA256="$2" ROC_PREFIX="$root/roc-$label" \
+            bash -O nocasematch "$ROOT/examples/layers/roc-dev/install-roc.sh" \
+            >"$root/roc-$label.log" 2>&1 || status=$?
+        selftest_refused "$status" "roc $label: the installer refuses"
+        selftest_grep 'the amd64 digest is not one lowercase SHA-256' "$root/roc-$label.log" \
+            "roc $label: the digest shape is what refused it"
+        selftest_expect "$(grep -c '^curl ' "$trace" || true)" 0 \
+            "roc $label: nothing was fetched"
+        selftest_expect "$([ -e "$root/roc-$label" ] && echo present || echo absent)" absent \
+            "roc $label: the install prefix was never created"
+    }
+    roc_uppercase=$(printf '%s' "$roc_sum" | tr 'abcdef' 'ABCDEF')
+    selftest_expect "$(printf '%s' "$roc_uppercase" | grep -c '^[0-9A-F]\{64\}$')" 1 \
+        'roc uppercase-digest: the control supplies an uppercase SHA-256'
+    roc_uppercase_refusal uppercase-digest "$roc_uppercase"
     # The bounds here and in the egress runner are one arithmetic system: every
     # outer value has to outlast the inner one it can interrupt, at both nesting
     # levels. The runner publishes its own totals, so neither script restates the

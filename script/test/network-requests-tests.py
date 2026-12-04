@@ -809,6 +809,7 @@ class CommittedValues(unittest.TestCase):
         'examples/layers/go-dev/Dockerfile': {
             'image.go-dev': 'proxy.golang.org,sum.golang.org'},
         'examples/layers/chrome-devtools/Dockerfile': {'image.chrome-devtools': ''},
+        'examples/layers/roc-dev/Dockerfile': {'image.roc-dev': ''},
         'examples/layers/wirenboard-cpp/Dockerfile': {'image.wirenboard-cpp': ''},
     }
 
