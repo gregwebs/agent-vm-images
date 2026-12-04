@@ -753,7 +753,7 @@ call, and the resolving call is `install --lockfile-only --no-frozen-lockfile`,
 which re-verifies the emitted lock.
 
 ```bash
-go test ./script/test/pinsuite/dshpreparelock     # preparation and owning install
+go test ./script/test/pinsuite/dshpreparelock/...  # preparation and owning install, rows + fixture
 go test ./script/test/pinsuite/dshverify          # the installed-payload gate
 go test ./script/test/pinsuite/dshupgrade         # the dsh upgrade workflow
 python3 script/test/dsh-project.py

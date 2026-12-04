@@ -1,6 +1,11 @@
-package dshpreparelock
+package fixture
 
-// fakeManager is the fixture-confined package manager: the one fake this suite carries.
+import "strings"
+
+// fakeManagerTemplate is the fixture-confined package manager: the one fake this suite carries.
+// Its four record destinations are placeholders a program is written with (recordPaths.program),
+// never environment variables, because a destination a row can set is a destination a row can
+// point somewhere the validator does not read.
 //
 // It is the shell suite's own fake, kept verbatim, because every case's expectation about
 // what a resolution is is expressed in what this program does. It records the argv, the
@@ -18,9 +23,23 @@ package dshpreparelock
 // the store it would therefore use, so the suite never re-derives that from a joined command
 // line -- a second reader of the same grammar is how a row came to accept a later
 // `--store-dir /outside/store` (review, round 3).
-const fakeManager = `#!/usr/bin/env bash
+const fakeManagerTemplate = `#!/usr/bin/env bash
 set -u
-printf '%s\n' "$*" >>"${STUB_LOG:-/dev/null}"
+# The four record destinations were baked in when this program was written. Nothing in the
+# environment names them, so no case can redirect a record; an empty one aborts rather than
+# discarding the record, because a run that reports no manager calls over a record nobody wrote is
+# the failure this program exists to make impossible.
+record_argv=@@ARGV@@
+record_env=@@ENV@@
+record_stage=@@STAGE@@
+record_pid=@@PID@@
+for record in "$record_argv" "$record_env" "$record_stage" "$record_pid"; do
+    if [ -z "$record" ]; then
+        echo 'stub pnpm: a record destination was not baked in' >&2
+        exit 12
+    fi
+done
+printf '%s\n' "$*" >>"$record_argv"
 store=''
 store_pending=0
 options_open=1
@@ -86,7 +105,7 @@ for key in HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME TMPD
 done
 # The call index is this invocation's position in its own argv log, and every block is
 # terminated: a call whose environment was never recorded must be visible as a gap.
-call=$(wc -l <"${STUB_LOG:-/dev/null}" 2>/dev/null | tr -d ' ')
+call=$(wc -l <"$record_argv" 2>/dev/null | tr -d ' ')
 call=${call:-0}
 # The block is written before any work, so a call that is killed mid-flight still has a
 # complete, terminated record. What the install branch learns later is written in a fact block
@@ -115,7 +134,7 @@ call=${call:-0}
         printf '%s=%s\n' "$key" "${!key-}"
     done
     printf 'call-end=%s\n' "$call"
-} >>"${STUB_ENV_LOG:-/dev/null}"
+} >>"$record_env"
 # A manager refuses an option with no value rather than keeping the previous one.
 if [ "$missing_store_value" = 1 ]; then
     echo 'stub pnpm: missing value for --store-dir' >&2
@@ -139,7 +158,7 @@ case $verb in
         ;;
     lock)
         if [ -n "${STUB_SLEEP_LOCK:-}" ]; then
-            [ -z "${STUB_PID_FILE:-}" ] || printf '%s' "$$" >"$STUB_PID_FILE"
+            printf '%s' "$$" >"$record_pid"
             printf 'stub pnpm: resolving\n' >&2
             sleep "$STUB_SLEEP_LOCK"
         fi
@@ -148,9 +167,9 @@ case $verb in
             exit 7
         fi
         if [ -f pnpm-lock.yaml ]; then
-            printf 'seed=%s\n' "$(jq -r '.importers["."].dependencies["@deepseek-ai/dsh"].version // empty' pnpm-lock.yaml)" >>"${STUB_STAGE_LOG:-/dev/null}"
+            printf 'seed=%s\n' "$(jq -r '.importers["."].dependencies["@deepseek-ai/dsh"].version // empty' pnpm-lock.yaml)" >>"$record_stage"
         else
-            printf 'seed=none\n' >>"${STUB_STAGE_LOG:-/dev/null}"
+            printf 'seed=none\n' >>"$record_stage"
         fi
         [ -n "${STUB_RESULT:-}" ] || { echo 'stub pnpm: STUB_RESULT unset' >&2; exit 4; }
         cp "$STUB_RESULT/package.json" "$STUB_RESULT/pnpm-lock.yaml" .
@@ -220,7 +239,7 @@ case $verb in
                 printf 'private-manager=\n'
             fi
             printf 'fact-end=%s\n' "$call"
-        } >>"${STUB_ENV_LOG:-/dev/null}"
+        } >>"$record_env"
         if [ "${STUB_FAIL_INSTALL:-0}" = 1 ]; then
             mkdir -p node_modules/partial-payload
             echo 'stub pnpm: install failed' >&2
@@ -229,7 +248,7 @@ case $verb in
         if [ -n "${STUB_SLEEP:-}" ]; then
             # The pid file is written once the payload is complete and the install is about to
             # block, so a case can interrupt the install rather than its startup.
-            [ -z "${STUB_PID_FILE:-}" ] || printf '%s' "$$" >"$STUB_PID_FILE"
+            printf '%s' "$$" >"$record_pid"
             sleep "$STUB_SLEEP"
             echo 'stub pnpm: install failed after tree creation' >&2
             exit 7
@@ -241,3 +260,29 @@ case $verb in
         ;;
 esac
 `
+
+// recordPaths are the four destinations the fake manager writes: this invocation's argv, its
+// environment blocks, the staged selection and the pid of a blocked call. They are the fixture's,
+// baked into the program when it is written, and no environment names them (#284 review).
+type recordPaths struct {
+	argv  string
+	env   string
+	stage string
+	pid   string
+}
+
+// program is this suite's fake manager with the four destinations baked in, quoted for the shell.
+func (p recordPaths) program() string {
+	return strings.NewReplacer(
+		"@@ARGV@@", shellQuote(p.argv),
+		"@@ENV@@", shellQuote(p.env),
+		"@@STAGE@@", shellQuote(p.stage),
+		"@@PID@@", shellQuote(p.pid),
+	).Replace(fakeManagerTemplate)
+}
+
+// shellQuote is one shell word for a path this package chose: single quotes, with an embedded
+// single quote closed and reopened, so a temporary root containing one cannot become two words.
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}

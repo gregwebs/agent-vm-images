@@ -1,92 +1,270 @@
+// Package dshpreparelock is the black-box owning suite for the dsh layer's preparation and
+// owning-install hooks (#213 slice 6), ported from the deleted script/test/dsh-prepare-lock.sh.
+//
+// The cases live here: the roster, the per-rotation census and its floor, and one row per
+// behaviour the two shipped entry points promise. Everything a case stages and every piece of
+// evidence it asserts on belongs to the suite's own `fixture` package: the record, a record path and
+// the fake manager's process are not values this package can obtain, so the ordinary way to reach
+// evidence is an accessor, and every accessor validates first (#284). That is a guarantee about the
+// fixture's API, not about a row that composes an absolute path of its own -- the fixture package's
+// doc states that residue. The fixture's compile control keeps the guarantee, and it runs under
+// `go test ./script/test/pinsuite/dshpreparelock/...`.
+//
+// Two census rules are stated here because both are whole-run properties and both are easy to get
+// wrong in a way that looks green. The case floor compares *executed* cases and nothing else: a
+// case counts when its body returns normally, never when it is registered, so a skip cannot pay
+// for a case. A filter is not a gate: `-run`, `-skip` and `-list` are detected and fail unless
+// AGENT_VM_DSHPREPARELOCK_ALLOW_PARTIAL_RUN acknowledges the run is not a gate, because a filtered
+// run cannot report the floor and must not look like one that did; and a run that grades no
+// rotation fails outright, which is what closes every filter shape this suite does not detect.
 package dshpreparelock
 
 import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
+	"sort"
+	"sync"
 	"testing"
 
-	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
+	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshpreparelock/fixture"
 )
+
+// partialRunAcknowledgement is the only way to run a subset of this suite.
+const partialRunAcknowledgement = "AGENT_VM_DSHPREPARELOCK_ALLOW_PARTIAL_RUN"
+
+// caseFloor is the number of cases one rotation of this package grades. The shell suite
+// printed only its web rows and no count at all for the rest, so a deleted case of any
+// other kind left no trace.
+//
+// It is stated twice on purpose: as a floor here and as the roster below. A number alone
+// lets a renamed case pass, and a set alone would be a set that defines its own pass if it
+// quietly shrank, so a rotation must complete exactly the roster *and* reach this number.
+// The shell suite's 54 cases are ported one to one except one duplicate it carried
+// (refresh-noop, whose argv and assertions are equal); #226's option-looking prefix is the 54th.
+// The roster below is the authority on the count: 55 product rows and six harness controls -- the
+// package's no-skip scan, the control over that scan, the control over manager-record binding, the
+// store-recording control, the recovery-validation control and the containment control.
+//
+// The floor counts this package's cases. The fixture's own compile control is not one of them: it
+// builds the two expressions #284 reproduced, which is not a case a row runs, and it is graded by
+// `go test ./script/test/pinsuite/dshpreparelock/...` beside the rotation.
+const caseFloor = 61
+
+// roster is every case this package runs, alphabetical. A rotation -- one iteration of
+// the whole package -- must complete exactly this set, which is what makes a case that
+// stops running red even when -count=2 leaves a cumulative count that looks full.
+var roster = []string{
+	"TestInstallFailures/install-failure",
+	"TestInstallFailures/install-preparation-rollback",
+	"TestInstallFailures/install-soft-0",
+	"TestInstallFailures/install-soft-1",
+	"TestInstallFailures/install-version-mismatch",
+	"TestInstallHappyPath/install",
+	"TestInstallHappyPath/install-changed",
+	"TestInstallLayouts/install-badmap",
+	"TestInstallLayouts/install-escape",
+	"TestInstallLayouts/install-missing",
+	"TestInstallLayouts/install-no-package",
+	"TestInstallLayouts/install-private",
+	"TestInstallSignals/install-signal",
+	"TestInstallSlots/install-missing-contract",
+	"TestInstallSlots/install-no-source",
+	"TestInstallSlots/install-pnpm-mismatch",
+	"TestNoSkipCalls",
+	"TestPrepareAuthorization/no-fixture-root",
+	"TestPrepareAuthorization/prefix-escape",
+	"TestPrepareBaseOwnership/base-pin-missing",
+	"TestPrepareBaseOwnership/manager12",
+	"TestPrepareBaseOwnership/manifest-manager",
+	"TestPrepareBaseOwnership/pnpm-mismatch",
+	"TestPrepareCallerConfiguration/caller-config",
+	"TestPrepareCallerWords/argv-contract",
+	"TestPrepareCallerWords/argv-help",
+	"TestPrepareCallerWords/argv-refresh-lock",
+	"TestPrepareCallerWords/argv-source",
+	"TestPrepareCallerWords/option-looking-prefix",
+	"TestPrepareChangedSelection/changed",
+	"TestPrepareChangedSelection/changed-moves-retained-snapshot",
+	"TestPrepareCommittedBytes/equal-broken-pin",
+	"TestPrepareCommittedBytes/equal-missing-pin",
+	"TestPrepareCommittedBytes/tampered-workspace",
+	"TestPrepareHostCheckout/host-checkout",
+	"TestPrepareHostileEnvironment/hostile-env",
+	"TestPrepareManagerFailures/manager-failure",
+	"TestPrepareManagerFailures/manager-version-mismatch",
+	"TestPreparePublication/publication-restored",
+	"TestPreparePublication/publication-rollback",
+	"TestPrepareRefresh/refresh",
+	"TestPrepareRefresh/refresh-changed-selection",
+	"TestPrepareRefresh/refresh-drops-changed-metadata",
+	"TestPrepareRefresh/refresh-orphan",
+	"TestPrepareRefresh/refresh-retains-changed-metadata",
+	"TestPrepareRejections/reject-bad-sri",
+	"TestPrepareRejections/reject-no-sandbox",
+	"TestPrepareRejections/reject-orphan",
+	"TestPrepareRejections/reject-peer-wrong",
+	"TestPrepareRejections/reject-private-pnpm",
+	"TestPrepareReuse/equal",
+	"TestPrepareReuse/equal-explicit",
+	"TestPrepareSignals/prepare-signal",
+	"TestPrepareUsage/argv-version-slot",
+	"TestPrepareUsage/bad-version",
+	"TestPrepareUsage/usage",
+	"TestFactBinding",
+	"TestFixtureContainment",
+	"TestRecoveryValidation",
+	"TestSkipScan",
+	"TestStoreRecording",
+}
+
+// census counts the cases that ran, one rotation at a time.
+//
+// A rotation is one iteration of the whole package. `-count=2` runs every case twice in
+// one process, and a single cumulative count would let the second iteration pay for a case
+// the first one lost, so a name registered twice closes the rotation that just ended and
+// grades it before the next one starts.
+type census struct {
+	mutex      sync.Mutex
+	registered map[string]bool
+	completed  []string
+	graded     int
+	rotations  int
+	failures   []error
+}
+
+// register opens a case. A name seen twice in one process means the previous rotation
+// finished: it is graded here, so each iteration answers for itself.
+func (c *census) register(name string) {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	if c.registered == nil {
+		c.registered = map[string]bool{}
+	}
+	if c.registered[name] {
+		c.gradeLocked()
+	}
+	c.registered[name] = true
+}
+
+// complete records a case whose body returned normally. Completion is the only thing that
+// counts: test state cannot answer it, because a parent does not inherit a skipped
+// subtest's skip, and a registration is not a case.
+func (c *census) complete(name string) {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	c.completed = append(c.completed, name)
+}
+
+// gradeLocked grades the rotation that just ended and starts the next one.
+func (c *census) gradeLocked() {
+	c.rotations++
+	c.graded = len(c.completed)
+	if c.graded < caseFloor {
+		c.failures = append(c.failures, fmt.Errorf("executed %d %s (floor %d): a case stopped running",
+			c.graded, caseWord(c.graded), caseFloor))
+	}
+	if missing, unexpected := rosterDiff(c.completed); len(missing) > 0 || len(unexpected) > 0 {
+		c.failures = append(c.failures, fmt.Errorf("the cases that ran were not the roster: missing %v, unexpected %v",
+			missing, unexpected))
+	}
+	c.registered = map[string]bool{}
+	c.completed = nil
+}
+
+// finish grades the last rotation and returns what this process executed, how many
+// rotations it saw, and every failure.
+//
+// A process that graded no rotation at all is a failure, not an empty pass: `-skip '.*'`,
+// a renamed test function and any other way to empty the run leave the floor unmeasured,
+// and a run that reports `executed 0 cases (floor 55) in 0 rotations` has to be red. The
+// floor is only ever a property of a whole rotation, so there is no "nothing to check".
+func (c *census) finish() (int, int, []error) {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	if len(c.registered) > 0 {
+		c.gradeLocked()
+	}
+	if c.rotations == 0 {
+		c.failures = append(c.failures, fmt.Errorf(
+			"no rotation ran: nothing graded %d %s, so the floor was never measured", caseFloor, caseWord(caseFloor)))
+	}
+	return c.graded, c.rotations, c.failures
+}
+
+// suite is this package's case census. The fixture tree it used to hold is the fixture package's:
+// the roots, the fake manager and the record paths are not this package's to name.
+var suite = struct {
+	census census
+}{}
+
+// rosterDiff is the completed set against the roster, both sorted.
+func rosterDiff(completed []string) (missing, unexpected []string) {
+	ran := map[string]bool{}
+	for _, name := range completed {
+		ran[name] = true
+	}
+	want := map[string]bool{}
+	for _, name := range roster {
+		want[name] = true
+		if !ran[name] {
+			missing = append(missing, name)
+		}
+	}
+	for name := range ran {
+		if !want[name] {
+			unexpected = append(unexpected, name)
+		}
+	}
+	sort.Strings(missing)
+	sort.Strings(unexpected)
+	return missing, unexpected
+}
+
+// caseWord keeps the report's grammar from claiming "1 cases".
+func caseWord(count int) string {
+	if count == 1 {
+		return "case"
+	}
+	return "cases"
+}
+
+// rotationWord is caseWord for iterations of the whole package.
+func rotationWord(count int) string {
+	if count == 1 {
+		return "rotation"
+	}
+	return "rotations"
+}
+
+// run is t.Run with this suite's census: the body is one case, and it counts when the
+// body returns normally.
+func run(t *testing.T, name string, body func(*testing.T)) {
+	t.Run(name, func(t *testing.T) {
+		suite.census.register(t.Name())
+		body(t)
+		suite.census.complete(t.Name())
+	})
+}
+
+// runCase is run for a case that is a whole test.
+func runCase(t *testing.T, body func(*testing.T)) {
+	suite.census.register(t.Name())
+	body(t)
+	suite.census.complete(t.Name())
+}
 
 // TestMain builds the one fixture tree every case stages inside, and then reports the
 // case census.
 //
-// The tree is created here because it outlives a case: two fixture roots (the supported
-// base pin and one this layer refuses), the fake manager they share, a copy of the
-// composed helper in each, the PATH sentinels and the caller-supplied `outside` tree the
-// escape rows need. The shell suite authorized exactly these once, and a case that
-// re-authorized them per invocation would pay a copy and a pin check for something no
-// case is about.
+// The tree is the fixture package's, because it outlives a case and because its roots, the fake
+// manager and its records are the evidence the rows may not name: two fixture roots (the
+// supported base pin and one this layer refuses), the fake manager they share, a copy of the
+// composed helper in each, the PATH sentinels and the caller-supplied `outside` tree the escape
+// rows need. The shell suite authorized exactly these once, and a case that re-authorized them
+// per invocation would pay a copy and a pin check for something no case is about.
 func TestMain(m *testing.M) {
-	root, err := os.MkdirTemp("", "dsh-prepare-lock-test.")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "dshpreparelock: cannot create the suite root: %v\n", err)
-		os.Exit(1)
-	}
-	resolved, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "dshpreparelock: cannot resolve %s: %v\n", root, err)
-		os.Exit(1)
-	}
-	// The gate audits nothing here, but a 0700 root would make the publication cases fail
-	// for a reason no case is about once a payload is published a+rX.
-	if err := os.Chmod(resolved, 0o755); err != nil {
-		fmt.Fprintf(os.Stderr, "dshpreparelock: cannot open up %s: %v\n", resolved, err)
-		os.Exit(1)
-	}
-	suite.root = resolved
-	suite.bin = filepath.Join(resolved, "bin")
-	suite.cases = filepath.Join(resolved, "cases")
-	suite.tools = filepath.Join(resolved, "tools")
-	suite.tmp = filepath.Join(resolved, "tmp")
-	suite.fixtureRoot = filepath.Join(resolved, "root")
-	suite.foreignRoot = filepath.Join(resolved, "foreign-root")
-	suite.outside = filepath.Join(resolved, "outside")
-	for _, directory := range []string{
-		suite.bin, suite.cases, suite.tools, suite.tmp, suite.fixtureRoot, suite.foreignRoot, suite.outside,
-		filepath.Join(suite.fixtureRoot, "pnpm"),
-		filepath.Join(suite.foreignRoot, "pnpm"),
-	} {
-		if err := os.MkdirAll(directory, 0o755); err != nil {
-			fmt.Fprintf(os.Stderr, "dshpreparelock: cannot create %s: %v\n", directory, err)
-			os.Exit(1)
-		}
-	}
-	// Only the tools a real run needs, under this run's own names: nothing else the host
-	// happens to have installed may satisfy a lookup.
-	for _, name := range []string{"jq", "sha256sum", "node", "python3", "timeout"} {
-		path, err := exec.LookPath(name)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "dshpreparelock: %s is required by this suite\n", name)
-			os.Exit(1)
-		}
-		if err := os.Symlink(path, filepath.Join(suite.tools, name)); err != nil {
-			fmt.Fprintf(os.Stderr, "dshpreparelock: cannot expose %s: %v\n", name, err)
-			os.Exit(1)
-		}
-	}
-	// A PATH-selected manager is a defect: the reviewed capability is the absolute path
-	// the fixture authorizes, and a fallback to npm must never satisfy it.
-	for _, name := range []string{"npm", "pnpm", "npx"} {
-		writeExecutable(filepath.Join(suite.bin, name), sentinel)
-	}
-	writeExecutable(filepath.Join(suite.fixtureRoot, "pnpm-fake"), fakeManager)
-	writeFile(filepath.Join(suite.fixtureRoot, "pnpm", "pin.json"), fmt.Sprintf("{\"version\":\"%s\"}\n", fixturePnpm))
-	writeFile(filepath.Join(suite.foreignRoot, "pnpm", "pin.json"), fmt.Sprintf("{\"version\":\"%s\"}\n", foreignPnpm))
-	// A file the payload must never reach through a symlink the fake manager planted.
-	writeFile(filepath.Join(suite.outside, "sentinel"), "outside the payload\n")
-
-	helper, err := contractHelper()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "dshpreparelock: %v\n", err)
-		os.Exit(1)
-	}
-	for _, fixtureRoot := range []string{suite.fixtureRoot, suite.foreignRoot} {
-		harness.CopyTree(mainReporter{}, filepath.Join(helper, "out"), filepath.Join(fixtureRoot, "recipe-contract"))
-	}
+	fixture.Setup(mainReporter{})
 
 	// The floor is a property of the whole suite, so a filtered run cannot report it. It
 	// says so and fails unless this run acknowledged that it is not a gate.
@@ -118,7 +296,7 @@ func TestMain(m *testing.M) {
 		fmt.Printf("dshpreparelock: executed %d %s (floor %d) in %d %s\n",
 			executed, caseWord(executed), caseFloor, rotations, rotationWord(rotations))
 	}
-	_ = os.RemoveAll(suite.root)
+	fixture.Close()
 	os.Exit(status)
 }
 
@@ -160,36 +338,7 @@ func filteredBy() string {
 	return "a filter"
 }
 
-// contractHelper is the composed helper every case executes. It is built once by the
-// shipped recipe and copied into both fixture roots by the caller.
-//
-// The witness stub replaces it, and only it: a program that exits 0 without doing
-// anything is the strongest statement a case can be asked to pass through, so a case that
-// still passes under the stub has no witness at all. Every production path a case measures
-// -- the driver, the publication, the manager envelope -- is behind this program.
-func contractHelper() (string, error) {
-	if os.Getenv(witnessStubVariable) == "" {
-		var path string
-		err := harness.Command(func(reporter harness.Reporter) {
-			var buildErr error
-			path, buildErr = buildHelper(reporter)
-			if buildErr != nil {
-				reporter.Fatalf("%v", buildErr)
-			}
-		})
-		return path, err
-	}
-	stub := filepath.Join(suite.root, "witness-stub")
-	if err := os.MkdirAll(filepath.Join(stub, "out"), 0o755); err != nil {
-		return "", fmt.Errorf("cannot create the witness stub: %v", err)
-	}
-	writeExecutable(filepath.Join(stub, "out", "recipe-contract"), "#!/bin/sh\nexit 0\n")
-	return stub, nil
-}
-
 // mainReporter reports a fixture failure before any test exists by ending the process.
-// The harness's own Command is the reporter for a builder; a copy is not a builder, so
-// this narrow adapter is what keeps the copy's failure fatal without a *testing.T.
 type mainReporter struct{}
 
 func (mainReporter) Helper()                           {}
@@ -200,32 +349,3 @@ func (mainReporter) Fatalf(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "dshpreparelock: "+format+"\n", args...)
 	os.Exit(1)
 }
-
-// writeFile writes one fixture file.
-func writeFile(path, body string) {
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		fmt.Fprintf(os.Stderr, "dshpreparelock: cannot write %s: %v\n", path, err)
-		os.Exit(1)
-	}
-}
-
-// writeExecutable writes one fixture program.
-func writeExecutable(path, body string) {
-	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
-		fmt.Fprintf(os.Stderr, "dshpreparelock: cannot write %s: %v\n", path, err)
-		os.Exit(1)
-	}
-	if err := os.Chmod(path, 0o755); err != nil {
-		fmt.Fprintf(os.Stderr, "dshpreparelock: cannot make %s executable: %v\n", path, err)
-		os.Exit(1)
-	}
-}
-
-// sentinel is what a PATH manager lookup finds. It records the invocation in the case's
-// manager log and fails, so a case that expects zero manager calls and a case that
-// expects the authorized fake both see the defect.
-const sentinel = `#!/usr/bin/env bash
-printf 'forbidden PATH manager: %s %s\n' "${0##*/}" "$*" >>"${STUB_LOG:-/dev/null}"
-echo "sentinel: PATH manager invoked: ${0##*/}" >&2
-exit 9
-`

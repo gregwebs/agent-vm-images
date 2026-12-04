@@ -752,7 +752,7 @@ dsh is now an image-owned pnpm project. Its owning sources are:
   stages, gates and publishes four inputs and the central Dockerfile in one in-process
   publication, with the Cordis proposal/approval route).
 - Tests: `script/test/{dsh-project.py,pnpm-project.py,upgrade-scripts.sh,standard-node-layout.py,standard-node-policy.sh,standard-node-policy.py,standard-node-policy-self-test.py,standard-node-consumers.sh,standard-node-consumers.py,standard-node-dsh.py}`,
-  the preparation and owning-install suite as `go test ./script/test/pinsuite/dshpreparelock`
+  the preparation and owning-install suite as `go test ./script/test/pinsuite/dshpreparelock/...` (the rows and the fixture package the boundary control lives in, #284)
   (`script/test/dsh-prepare-lock.sh` is deleted, #266),
   the installed-payload gate as `go test ./script/test/pinsuite/dshverify`
   (`script/test/dsh-verify.sh` and its `install.py`, `web.py` and

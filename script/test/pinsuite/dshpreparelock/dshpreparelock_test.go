@@ -6,12 +6,12 @@ package dshpreparelock
 // AGENT_VM_DSHPREPARELOCK_ALLOW_PARTIAL_RUN=1, because the case floor is only measurable
 // over the whole suite.
 //
-// Every case stages its own prefix and drives the shipped entry point as a child process:
-// no case calls a gate function, so a case can only fail because the programs are wrong.
+// Every case stages its own prefix through the fixture package and drives the shipped entry
+// point as a child process: no case calls a gate function, so a case can only fail because the
+// programs are wrong.
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshpreparelock/fixture"
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
 )
 
@@ -54,26 +55,26 @@ const (
 // package manager and reuses the reviewed bytes.
 func TestPrepareReuse(t *testing.T) {
 	run(t, "equal", func(t *testing.T) {
-		c := newCase(t, "equal")
-		before := c.prefixDigest(t)
-		result := c.prepare(t, "", "")
+		c := fixture.New(t, "equal")
+		before := c.PrefixDigest(t)
+		result := c.Prepare(t, "", "")
 		requireSuccess(t, result, "an equal selection must succeed without a manager")
 		requireContains(t, result, "unchanged; reviewed inputs reused")
-		c.requireManagerCalls(t, "")
-		c.requirePrefixUnchanged(t, before)
-		c.requireNoScratch(t)
+		c.RequireCalls(t, "")
+		c.RequirePrefixUnchanged(t, before)
+		c.RequireNoScratch(t)
 	})
 
 	run(t, "equal-explicit", func(t *testing.T) {
-		c := newCase(t, "equal-explicit")
-		before := c.prefixDigest(t)
-		result := c.prepare(t, fixtureDSH, fixturePnpm)
+		c := fixture.New(t, "equal-explicit")
+		before := c.PrefixDigest(t)
+		result := c.Prepare(t, fixture.DSH, fixture.Pnpm)
 		requireSuccess(t, result, "an explicitly equal selection must succeed")
 		// The selection the driver reported is the assertion: a case that only asked for
 		// status 0 and no writes would pass over a program that did nothing at all.
-		requireContains(t, result, "prepare-lock.sh: dsh "+fixtureDSH+" unchanged; reviewed inputs reused")
-		c.requireManagerCalls(t, "")
-		c.requirePrefixUnchanged(t, before)
+		requireContains(t, result, "prepare-lock.sh: dsh "+fixture.DSH+" unchanged; reviewed inputs reused")
+		c.RequireCalls(t, "")
+		c.RequirePrefixUnchanged(t, before)
 	})
 }
 
@@ -82,28 +83,28 @@ func TestPrepareReuse(t *testing.T) {
 // registry setting cannot be discovered and its cache cannot be written.
 func TestPrepareCallerConfiguration(t *testing.T) {
 	run(t, "caller-config", func(t *testing.T) {
-		c := newCase(t, "caller-config")
-		c.writeResult(t, "tiny-dsh-previous", ".")
-		for _, file := range []string{".npmrc", ".config/pnpm/rc"} {
-			if _, err := os.Lstat(filepath.Join(c.home, file)); err != nil {
-				t.Fatalf("caller config fixture is missing %s: %v", file, err)
+		c := fixture.New(t, "caller-config")
+		c.WriteResult(t, "tiny-dsh-previous", ".")
+		for _, file := range []string{"home/.npmrc", "home/.config/pnpm/rc"} {
+			if c.Absent(t, file) {
+				t.Fatalf("caller config fixture is missing %s", file)
 			}
 		}
-		result := c.prepare(t, "0.1.5-rc.1", "")
+		result := c.Prepare(t, "0.1.5-rc.1", "")
 		requireSuccess(t, result, "a caller carrying its own manager configuration must be accepted")
 		// The premise for the three assertions below: a changed selection starts a manager, so
 		// an empty record would make "the manager never saw the caller HOME" true of a manager
 		// that never ran.
-		if blocks := c.callBlocks(t); len(blocks) == 0 {
+		if calls := c.Calls(t); len(calls) == 0 {
 			t.Fatalf("a changed selection must start a manager, and no call was recorded")
 		}
-		if recorded := c.recordedEnv(t, "HOME"); recorded == c.home {
+		if recorded := c.Env(t, "HOME"); c.InCallerHome(recorded) {
 			t.Fatalf("the manager saw the caller HOME: %s", recorded)
 		}
-		if recorded := c.recordedEnv(t, "XDG_CONFIG_HOME"); strings.HasPrefix(recorded, c.home) {
+		if recorded := c.Env(t, "XDG_CONFIG_HOME"); c.InCallerHome(recorded) {
 			t.Fatalf("the manager saw the caller XDG_CONFIG_HOME: %s", recorded)
 		}
-		if body := string(harness.ReadFile(t, filepath.Join(c.home, ".npm", "sentinel"))); body != "caller npm cache bytes\n" {
+		if body := string(c.Read(t, "home/.npm/sentinel")); body != "caller npm cache bytes\n" {
 			t.Fatalf("the caller npm cache was modified: %q", body)
 		}
 	})
@@ -113,34 +114,34 @@ func TestPrepareCallerConfiguration(t *testing.T) {
 // own pins: a build never re-pins them, and an equal selection still proves all four.
 func TestPrepareCommittedBytes(t *testing.T) {
 	run(t, "equal-broken-pin", func(t *testing.T) {
-		c := newCase(t, "equal-broken-pin")
-		appendFile(t, filepath.Join(c.prefix, "pnpm-workspace.yaml"), "drift\n")
-		before := c.prefixDigest(t)
-		result := c.prepare(t, "", "")
+		c := fixture.New(t, "equal-broken-pin")
+		c.Append(t, "prefix/pnpm-workspace.yaml", "drift\n")
+		before := c.PrefixDigest(t)
+		result := c.Prepare(t, "", "")
 		requireFailure(t, result, "an equal selection over drifted bytes must fail")
 		requireContains(t, result, "bytes differ from reviewed pin")
-		c.requireManagerCalls(t, "")
-		c.requirePrefixUnchanged(t, before)
+		c.RequireCalls(t, "")
+		c.RequirePrefixUnchanged(t, before)
 	})
 
 	run(t, "equal-missing-pin", func(t *testing.T) {
-		c := newCase(t, "equal-missing-pin")
-		removeFile(t, filepath.Join(c.prefix, "pnpm-inputs.sha256"))
-		result := c.prepare(t, "", "")
+		c := fixture.New(t, "equal-missing-pin")
+		c.Remove(t, "prefix/pnpm-inputs.sha256")
+		result := c.Prepare(t, "", "")
 		requireFailure(t, result, "a missing pin must fail")
-		c.requireManagerCalls(t, "")
+		c.RequireCalls(t, "")
 	})
 
 	run(t, "tampered-workspace", func(t *testing.T) {
-		c := newCase(t, "tampered-workspace")
-		c.writeResult(t, "tiny-dsh-previous", ".")
-		appendFile(t, filepath.Join(c.prefix, "pnpm-workspace.yaml"), "\n")
-		before := c.prefixDigest(t)
-		result := c.prepare(t, "0.1.5-rc.1", "")
+		c := fixture.New(t, "tampered-workspace")
+		c.WriteResult(t, "tiny-dsh-previous", ".")
+		c.Append(t, "prefix/pnpm-workspace.yaml", "\n")
+		before := c.PrefixDigest(t)
+		result := c.Prepare(t, "0.1.5-rc.1", "")
 		requireFailure(t, result, "a changed selection over drifted bytes must fail before any publication")
 		requireContains(t, result, "bytes differ from reviewed pin")
-		c.requirePrefixUnchanged(t, before)
-		c.requireNoScratch(t)
+		c.RequirePrefixUnchanged(t, before)
+		c.RequireNoScratch(t)
 	})
 }
 
@@ -148,35 +149,35 @@ func TestPrepareCommittedBytes(t *testing.T) {
 // an exact version. A caller word in a slot is a slot, not a flag.
 func TestPrepareUsage(t *testing.T) {
 	run(t, "usage", func(t *testing.T) {
-		c := newCase(t, "usage")
-		requireStatus(t, c.prepare(t), 2, "the arity guard must refuse one slot")
-		requireStatus(t, c.prepare(t, "", "", "--bogus"), 2, "an unknown flag must be a usage refusal")
-		requireStatus(t, c.prepare(t, "", "", "--refresh-lock", "--refresh-lock"), 2,
+		c := fixture.New(t, "usage")
+		requireStatus(t, c.Prepare(t), 2, "the arity guard must refuse one slot")
+		requireStatus(t, c.Prepare(t, "", "", "--bogus"), 2, "an unknown flag must be a usage refusal")
+		requireStatus(t, c.Prepare(t, "", "", "--refresh-lock", "--refresh-lock"), 2,
 			"a duplicate flag must be a usage refusal")
-		c.requireManagerCalls(t, "")
+		c.RequireCalls(t, "")
 	})
 
 	run(t, "argv-version-slot", func(t *testing.T) {
-		c := newCase(t, "argv-version-slot")
+		c := fixture.New(t, "argv-version-slot")
 		// A word in the version slot is a slot, not a flag: the hand parser ate this
 		// `--source` with the next word as its value and reported one slot short (2).
-		result := c.prepare(t, "--source", "0.1.5-rc.1")
+		result := c.Prepare(t, "--source", "0.1.5-rc.1")
 		requireStatus(t, result, 1, "a caller word in the version slot must be the version refusal")
 		requireContains(t, result, "not an exact version: '--source'")
-		c.requireManagerCalls(t, "")
+		c.RequireCalls(t, "")
 	})
 
 	run(t, "bad-version", func(t *testing.T) {
-		c := newCase(t, "bad-version")
+		c := fixture.New(t, "bad-version")
 		for _, bad := range []string{
 			"latest", "next", "^1.2.3", "1.2", "https://x", "1.2.3 beta",
 			"1.2.4\n||\n>=1.2.3", "01.2.3", "1.02.3", "1.2.03", "1.2.3-01",
 		} {
-			result := c.prepare(t, bad, "")
+			result := c.Prepare(t, bad, "")
 			requireFailure(t, result, "the selection "+fmt.Sprintf("%q", bad)+" must be refused")
 			requireContains(t, result, "not an exact version")
 		}
-		c.requireManagerCalls(t, "")
+		c.RequireCalls(t, "")
 	})
 }
 
@@ -185,46 +186,46 @@ func TestPrepareUsage(t *testing.T) {
 // nobody's flag, and the driver's own `--refresh-lock` still arrives.
 func TestPrepareCallerWords(t *testing.T) {
 	run(t, "argv-contract", func(t *testing.T) {
-		c := newCase(t, "argv-contract")
-		before := c.prefixDigest(t)
-		result := c.prepare(t, "", "", "--contract", suite.outside)
+		c := fixture.New(t, "argv-contract")
+		before := c.PrefixDigest(t)
+		result := c.Prepare(t, "", "", "--contract", fixture.OutsideToken)
 		requireStatus(t, result, 2, "a caller --contract must be the driver's usage refusal")
 		requireContains(t, result, "usage: prepare-lock.sh PREFIX DSH_VERSION PNPM_VERSION [--refresh-lock]")
-		c.requireManagerCalls(t, "")
-		c.requirePrefixUnchanged(t, before)
+		c.RequireCalls(t, "")
+		c.RequirePrefixUnchanged(t, before)
 	})
 
 	run(t, "argv-source", func(t *testing.T) {
-		c := newCase(t, "argv-source")
-		before := c.prefixDigest(t)
-		result := c.prepare(t, "", "", "--source", filepath.Join(c.dir, "absent-source"))
+		c := fixture.New(t, "argv-source")
+		before := c.PrefixDigest(t)
+		result := c.Prepare(t, "", "", "--source", fixture.CaseToken+"/absent-source")
 		requireStatus(t, result, 2, "a caller --source must be the driver's usage refusal")
 		requireContains(t, result, "usage: prepare-lock.sh PREFIX DSH_VERSION PNPM_VERSION [--refresh-lock]")
-		c.requireManagerCalls(t, "")
-		c.requirePrefixUnchanged(t, before)
+		c.RequireCalls(t, "")
+		c.RequirePrefixUnchanged(t, before)
 	})
 
 	// Without the entry point's `--`, go-arg answers a caller's `--help` with help text and
 	// status 0 and the driver never runs.
 	run(t, "argv-help", func(t *testing.T) {
-		c := newCase(t, "argv-help")
-		result := c.prepare(t, "", "", "--help")
+		c := fixture.New(t, "argv-help")
+		result := c.Prepare(t, "", "", "--help")
 		requireStatus(t, result, 2, "a caller --help must stay the driver's usage refusal")
 		requireContains(t, result, "usage: prepare-lock.sh PREFIX DSH_VERSION PNPM_VERSION [--refresh-lock]")
 		requireNoOutputContains(t, result, "Usage: recipe-contract dsh-prepare-lock", "go-arg help answered a caller word")
-		c.requireManagerCalls(t, "")
+		c.RequireCalls(t, "")
 	})
 
 	// The driver's own option is the other half of that boundary: `--` makes the word
 	// positional, so the driver's grammar accepts it and its reviewed resolution runs.
 	run(t, "argv-refresh-lock", func(t *testing.T) {
-		c := newCase(t, "argv-refresh-lock")
-		c.writeResult(t, "tiny-dsh", leafRecord("1.0.0")+"\n    | "+dshLeafEdge("@deepseek-ai/dsh@0.1.5-rc.2", "1.0.0"))
-		result := c.prepare(t, "", "", "--refresh-lock")
+		c := fixture.New(t, "argv-refresh-lock")
+		c.WriteResult(t, "tiny-dsh", leafRecord("1.0.0")+"\n    | "+dshLeafEdge("@deepseek-ai/dsh@0.1.5-rc.2", "1.0.0"))
+		result := c.Prepare(t, "", "", "--refresh-lock")
 		requireSuccess(t, result, "the driver's own --refresh-lock must reach the grammar")
 		requireContains(t, result, "refresh 0.1.5-rc.2 -> 0.1.5-rc.2")
-		c.requireSeed(t, "seed=none")
-		c.requireResolutionFlags(t)
+		c.RequireSeed(t, "seed=none")
+		c.RequireResolutionFlags(t)
 	})
 
 	// #226, asserted as it behaves today and deliberately not fixed here. The entry point
@@ -240,16 +241,16 @@ func TestPrepareCallerWords(t *testing.T) {
 	// under dash), and a case that froze it would fail on the other host for a reason no
 	// case is about.
 	run(t, "option-looking-prefix", func(t *testing.T) {
-		c := newCase(t, "option-looking-prefix")
-		result := c.prepareWithPrefix(t, "--help")
+		c := fixture.New(t, "option-looking-prefix")
+		result := c.PrepareWithPrefix(t, "--help")
 		requireFailure(t, result, "an option-looking prefix must fail today (#226)")
-		if result.Status == 2 {
+		if result.Status() == 2 {
 			t.Fatalf("#226 is fixed: the entry point refused an option-looking prefix with its own usage;"+
 				" remove this case's defect assertion and assert the usage refusal instead\n%s", result.Report())
 		}
 		requireContains(t, result, "usage: pnpm-project.py contract-dir [-h] [prefixes ...]")
 		requireContains(t, result, "/recipe-contract")
-		c.requireManagerCalls(t, "")
+		c.RequireCalls(t, "")
 	})
 }
 
@@ -257,48 +258,43 @@ func TestPrepareCallerWords(t *testing.T) {
 // image owns the manager, and the committed manifest must agree with it.
 func TestPrepareBaseOwnership(t *testing.T) {
 	run(t, "pnpm-mismatch", func(t *testing.T) {
-		c := newCase(t, "pnpm-mismatch")
-		before := c.prefixDigest(t)
-		result := c.prepare(t, "", "11.12.0")
+		c := fixture.New(t, "pnpm-mismatch")
+		before := c.PrefixDigest(t)
+		result := c.Prepare(t, "", "11.12.0")
 		requireFailure(t, result, "a compatibility slot disagreeing with the base pin must fail")
 		requireContains(t, result, "disagrees with base pin")
-		c.requireManagerCalls(t, "")
-		c.requirePrefixUnchanged(t, before)
+		c.RequireCalls(t, "")
+		c.RequirePrefixUnchanged(t, before)
 	})
 
 	// The unsupported pin lives in its own fixture root, because the pin belongs to the
 	// root the invocation is authorized against: the prefix moves with it.
 	run(t, "manager12", func(t *testing.T) {
-		c := newCase(t, "manager12")
-		c.stageForeignRoot(t, "p-manager12")
-		result := c.prepare(t, "", "")
+		c := fixture.New(t, "manager12")
+		c.StageForeignRoot(t)
+		result := c.Prepare(t, "", "")
 		requireFailure(t, result, "an unsupported base manager must be refused")
-		requireContains(t, result, "unsupported base manager selection: "+foreignPnpm)
-		c.requireManagerCalls(t, "")
+		requireContains(t, result, "unsupported base manager selection: "+fixture.ForeignPnpm)
+		c.RequireCalls(t, "")
 	})
 
 	run(t, "base-pin-missing", func(t *testing.T) {
-		c := newCase(t, "base-pin-missing")
-		pin := filepath.Join(suite.fixtureRoot, "pnpm", "pin.json")
-		hold := pin + ".hold"
-		renameFile(t, pin, hold)
-		t.Cleanup(func() { _ = os.Rename(hold, pin) })
-		result := c.prepare(t, "", "")
+		c := fixture.New(t, "base-pin-missing")
+		c.HoldBasePin(t)
+		result := c.Prepare(t, "", "")
 		requireFailure(t, result, "a missing base pin must fail")
-		c.requireManagerCalls(t, "")
+		c.RequireCalls(t, "")
 	})
 
 	run(t, "manifest-manager", func(t *testing.T) {
-		c := newCase(t, "manifest-manager")
-		c.jqFilter(t, `.packageManager = "pnpm@`+foreignPnpm+`"`,
-			filepath.Join(c.repo, "script", "test", "fixtures", "pnpm-lock", "tiny-dsh", "package.json"),
-			filepath.Join(c.prefix, "package.json"))
-		before := c.prefixDigest(t)
-		result := c.prepare(t, "", "")
+		c := fixture.New(t, "manifest-manager")
+		c.RewriteManifest(t, "tiny-dsh", `.packageManager = "pnpm@`+fixture.ForeignPnpm+`"`)
+		before := c.PrefixDigest(t)
+		result := c.Prepare(t, "", "")
 		requireFailure(t, result, "a manifest packageManager disagreeing with the base pin must fail")
-		requireContains(t, result, "disagrees with base pin "+fixturePnpm)
-		c.requireManagerCalls(t, "")
-		c.requirePrefixUnchanged(t, before)
+		requireContains(t, result, "disagrees with base pin "+fixture.Pnpm)
+		c.RequireCalls(t, "")
+		c.RequirePrefixUnchanged(t, before)
 	})
 }
 
@@ -307,30 +303,23 @@ func TestPrepareBaseOwnership(t *testing.T) {
 // rather than written through.
 func TestPrepareAuthorization(t *testing.T) {
 	run(t, "no-fixture-root", func(t *testing.T) {
-		c := newCase(t, "no-fixture-root")
-		c.run.fixtureRoot = ""
-		result := c.prepare(t, "", "")
+		c := fixture.New(t, "no-fixture-root")
+		c.NoFixtureRoot()
+		result := c.Prepare(t, "", "")
 		requireFailure(t, result, "a fixture-root-less invocation must be refused")
 		requireContains(t, result, "AGENT_VM_FIXTURE_ROOT or AGENT_VM_SCRATCH_ROOT required")
-		c.requireManagerCalls(t, "")
+		c.RequireCalls(t, "")
 	})
 
 	run(t, "prefix-escape", func(t *testing.T) {
-		c := newCase(t, "prefix-escape")
-		escape := filepath.Join(suite.outside, "escape")
-		mkdir(t, escape)
-		harness.CopyFiles(t, filepath.Join(c.repo, "script", "test", "fixtures", "pnpm-lock", "tiny-dsh"), escape)
-		before := c.digest(t, escape, []string{"package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "pnpm-inputs.sha256"})
-		link := filepath.Join(suite.fixtureRoot, "p-prefix-escape-link")
-		if err := os.Symlink(escape, link); err != nil {
-			t.Fatalf("cannot link the escaping prefix: %v", err)
-		}
-		t.Cleanup(func() { _ = os.Remove(link) })
-		result := c.prepareWithPrefix(t, link, "", "")
+		c := fixture.New(t, "prefix-escape")
+		escape := c.StageEscape(t)
+		before := escape.Digest(t)
+		result := escape.Prepare(t, "", "")
 		requireFailure(t, result, "a symlinked prefix must be refused")
 		requireContains(t, result, "symlink waypoint")
-		c.requireManagerCalls(t, "")
-		if now := c.digest(t, escape, []string{"package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "pnpm-inputs.sha256"}); now != before {
+		c.RequireCalls(t, "")
+		if now := escape.Digest(t); now != before {
 			t.Fatalf("a symlinked prefix was written through:\n--- before\n%s\n--- after\n%s", before, now)
 		}
 	})
@@ -341,38 +330,37 @@ func TestPrepareAuthorization(t *testing.T) {
 // package-manager input in the prefix is too.
 func TestPrepareHostileEnvironment(t *testing.T) {
 	run(t, "hostile-env", func(t *testing.T) {
-		c := newCase(t, "hostile-env")
-		preloadSentinel := filepath.Join(c.dir, "preload-sentinel")
-		harness.WriteFile(t, filepath.Join(c.dir, "preload.js"), []byte("#!/bin/sh\ntouch "+preloadSentinel+"\n"))
+		c := fixture.New(t, "hostile-env")
+		c.Write(t, "preload.js", []byte("#!/bin/sh\ntouch "+fixture.CaseToken+"/preload-sentinel\n"))
 		for _, injection := range []string{
-			"NODE_OPTIONS=--require=" + filepath.Join(c.dir, "preload.js"),
-			"NODE_PATH=" + c.dir,
+			"NODE_OPTIONS=--require=" + fixture.CaseToken + "/preload.js",
+			"NODE_PATH=" + fixture.CaseToken,
 			"BUN_OPTIONS=--x",
-			"NODE_EXTRA_CA_CERTS=" + filepath.Join(c.dir, "ca.pem"),
-			"SSL_CERT_FILE=" + filepath.Join(c.dir, "ca.pem"),
-			"SSL_CERT_DIR=" + c.dir,
+			"NODE_EXTRA_CA_CERTS=" + fixture.CaseToken + "/ca.pem",
+			"SSL_CERT_FILE=" + fixture.CaseToken + "/ca.pem",
+			"SSL_CERT_DIR=" + fixture.CaseToken,
 			"NODE_TLS_REJECT_UNAUTHORIZED=0",
 			"npm_config_registry=https://evil.invalid",
-			"PNPM_HOME=" + filepath.Join(c.dir, "pnpm-home"),
-			"corepack_home=" + filepath.Join(c.dir, "cache"),
+			"PNPM_HOME=" + fixture.CaseToken + "/pnpm-home",
+			"corepack_home=" + fixture.CaseToken + "/cache",
 		} {
 			name, value, _ := strings.Cut(injection, "=")
-			c.run.env = map[string]string{name: value}
-			result := c.prepare(t, "", "")
+			c.SetEnv(map[string]string{name: value})
+			result := c.Prepare(t, "", "")
 			requireFailure(t, result, "the injected environment "+injection+" must be refused")
-			c.requireManagerCalls(t, "")
+			c.RequireCalls(t, "")
 		}
-		c.run.env = nil
-		requireAbsent(t, preloadSentinel, "a Node preload executed")
+		c.SetEnv(nil)
+		c.RequireAbsent(t, "preload-sentinel", "a Node preload executed")
 		for _, hook := range []string{".npmrc", "pnpmfile.cjs", ".pnpmfile.mjs"} {
-			harness.WriteFile(t, filepath.Join(c.prefix, hook), []byte("registry=https://evil.invalid\n"))
-			before := c.prefixDigest(t)
-			result := c.prepare(t, "", "")
+			c.Write(t, "prefix/"+hook, []byte("registry=https://evil.invalid\n"))
+			before := c.PrefixDigest(t)
+			result := c.Prepare(t, "", "")
 			requireFailure(t, result, "the unreviewed input "+hook+" must be refused")
 			requireContains(t, result, "unreviewed package-manager input")
-			c.requireManagerCalls(t, "")
-			c.requirePrefixUnchanged(t, before)
-			removeFile(t, filepath.Join(c.prefix, hook))
+			c.RequireCalls(t, "")
+			c.RequirePrefixUnchanged(t, before)
+			c.Remove(t, "prefix/"+hook)
 		}
 	})
 }
@@ -382,40 +370,38 @@ func TestPrepareHostileEnvironment(t *testing.T) {
 // upstream metadata, and the comparison is a refresh.
 func TestPrepareChangedSelection(t *testing.T) {
 	run(t, "changed", func(t *testing.T) {
-		c := newCase(t, "changed")
-		c.writeResult(t, "tiny-dsh-previous", ".")
-		before := c.prefixDigest(t)
-		result := c.prepare(t, "0.1.5-rc.1", "")
+		c := fixture.New(t, "changed")
+		c.WriteResult(t, "tiny-dsh-previous", ".")
+		before := c.PrefixDigest(t)
+		result := c.Prepare(t, "0.1.5-rc.1", "")
 		requireSuccess(t, result, "a changed selection must publish")
 		requireContains(t, result, "published four dsh inputs for 0.1.5-rc.1")
-		c.requireResolutionFlags(t)
-		if selection := manifestSelection(t, c.prefix); selection != "0.1.5-rc.1" {
+		c.RequireResolutionFlags(t)
+		if selection := c.ManifestSelection(t); selection != "0.1.5-rc.1" {
 			t.Fatalf("manifest selection did not change: %s", selection)
 		}
-		c.requireSeed(t, "seed=none")
+		c.RequireSeed(t, "seed=none")
 		// The comparison mode must match how the graph was produced: a changed selection is
 		// a refresh, because it re-resolved unseeded.
 		requireContains(t, result, "dsh lock update: refresh 0.1.5-rc.2 -> 0.1.5-rc.1")
-		if published, expected := string(harness.ReadFile(t, filepath.Join(c.prefix, "pnpm-inputs.sha256"))),
-			c.digest(t, c.prefix, []string{"package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"}); published != expected {
+		if published, expected := c.PublishedPins(t), c.ReviewedDigest(t); published != expected {
 			t.Fatalf("published pins do not describe the published bytes:\n%s\n%s", published, expected)
 		}
-		if now := c.prefixDigest(t); now == before {
+		if now := c.PrefixDigest(t); now == before {
 			t.Fatalf("the resolved lock was not published")
 		}
-		resolved := c.digest(t, filepath.Join(c.repo, "script", "test", "fixtures", "pnpm-lock", "tiny-dsh-previous"), []string{"pnpm-lock.yaml"})
-		published := c.digest(t, c.prefix, []string{"pnpm-lock.yaml"})
-		if selected := strings.Fields(published)[0]; selected != strings.Fields(resolved)[0] {
+		resolved, published := c.CommittedLockDigest(t, "tiny-dsh-previous"), c.LockDigest(t)
+		if published.Sum() != resolved.Sum() {
 			t.Fatalf("the resolved lock was not published: %s != %s", published, resolved)
 		}
-		if recorded := c.recordedEnv(t, "PNPM_CONFIG_MINIMUM_RELEASE_AGE"); recorded != "1440" {
+		if recorded := c.Env(t, "PNPM_CONFIG_MINIMUM_RELEASE_AGE"); recorded != "1440" {
 			t.Fatalf("policy default missing in the manager environment: %q", recorded)
 		}
-		if recorded := c.recordedEnv(t, "PNPM_CONFIG_TRUST_POLICY"); recorded != "no-downgrade" {
+		if recorded := c.Env(t, "PNPM_CONFIG_TRUST_POLICY"); recorded != "no-downgrade" {
 			t.Fatalf("trust policy missing: %q", recorded)
 		}
-		requireAbsent(t, filepath.Join(c.prefix, "node_modules"), "lock-only preparation created node_modules")
-		c.requireNoScratch(t)
+		c.RequireAbsent(t, "prefix/node_modules", "lock-only preparation created node_modules")
+		c.RequireNoScratch(t)
 	})
 
 	// A changed selection may move a non-root edge inside a retained snapshot: the resolver
@@ -423,17 +409,17 @@ func TestPrepareChangedSelection(t *testing.T) {
 	// resolution must still be refused when it moves a retained *archive*, which
 	// refresh-retains-changed-metadata covers.
 	run(t, "changed-moves-retained-snapshot", func(t *testing.T) {
-		c := newCase(t, "changed-moves-retained-snapshot")
-		c.rewritePrefixLock(t, leafRecord("1.0.0")+"\n    | "+dshLeafEdge(cordisLoader, "1.0.0"))
-		c.writeResult(t, "tiny-dsh-previous", leafRecord("1.0.1")+"\n    | "+dshLeafEdge(cordisLoader, "1.0.1"))
-		result := c.prepare(t, "0.1.5-rc.1", "")
+		c := fixture.New(t, "changed-moves-retained-snapshot")
+		c.RewritePrefixLock(t, leafRecord("1.0.0")+"\n    | "+dshLeafEdge(cordisLoader, "1.0.0"))
+		c.WriteResult(t, "tiny-dsh-previous", leafRecord("1.0.1")+"\n    | "+dshLeafEdge(cordisLoader, "1.0.1"))
+		result := c.Prepare(t, "0.1.5-rc.1", "")
 		requireSuccess(t, result, "a moved edge inside a retained snapshot must publish")
-		c.requireSeed(t, "seed=none")
+		c.RequireSeed(t, "seed=none")
 		requireContains(t, result, "dsh lock update: refresh 0.1.5-rc.2 -> 0.1.5-rc.1")
-		if edge := lockValue(t, c.prefix, `.snapshots["`+cordisLoader+`"].dependencies.leaf`); edge != "1.0.1" {
+		if edge := c.LockValue(t, `.snapshots["`+cordisLoader+`"].dependencies.leaf`); edge != "1.0.1" {
 			t.Fatalf("the moved retained-snapshot edge was not published: %s", edge)
 		}
-		c.requireNoScratch(t)
+		c.RequireNoScratch(t)
 	})
 }
 
@@ -453,14 +439,14 @@ func TestPrepareRejections(t *testing.T) {
 			` | .snapshots["@deepseek-ai/dsh@0.1.5-rc.1"].dependencies.pnpm = "11.11.0"`, "cannot own pnpm"},
 	} {
 		run(t, row.name, func(t *testing.T) {
-			c := newCase(t, row.name)
-			c.writeResult(t, "tiny-dsh-previous", row.filter)
-			before := c.prefixDigest(t)
-			result := c.prepare(t, "0.1.5-rc.1", "")
+			c := fixture.New(t, row.name)
+			c.WriteResult(t, "tiny-dsh-previous", row.filter)
+			before := c.PrefixDigest(t)
+			result := c.Prepare(t, "0.1.5-rc.1", "")
 			requireFailure(t, result, "the rejected result must not publish")
 			requireContains(t, result, row.diagnostic)
-			c.requirePrefixUnchanged(t, before)
-			c.requireNoScratch(t)
+			c.RequirePrefixUnchanged(t, before)
+			c.RequireNoScratch(t)
 		})
 	}
 }
@@ -469,30 +455,30 @@ func TestPrepareRejections(t *testing.T) {
 // envelope's diagnostics are what a reader acts on.
 func TestPrepareManagerFailures(t *testing.T) {
 	run(t, "manager-failure", func(t *testing.T) {
-		c := newCase(t, "manager-failure")
-		c.writeResult(t, "tiny-dsh-previous", ".")
-		c.run.failLock = true
-		before := c.prefixDigest(t)
-		result := c.prepare(t, "0.1.5-rc.1", "")
+		c := fixture.New(t, "manager-failure")
+		c.WriteResult(t, "tiny-dsh-previous", ".")
+		c.FailLock()
+		before := c.PrefixDigest(t)
+		result := c.Prepare(t, "0.1.5-rc.1", "")
 		requireFailure(t, result, "a failed resolution must not publish")
 		requireContains(t, result, "staged resolution failed")
 		// The manager's own line and the envelope's hard-failure line are the evidence; a
 		// port that swallowed them left the build log with only the verdict.
 		requireContains(t, result, "stub pnpm: resolution failed")
 		requireContains(t, result, "run-pnpm.sh: hard failure (status 7); no transport classification")
-		c.requirePrefixUnchanged(t, before)
-		c.requireNoScratch(t)
+		c.RequirePrefixUnchanged(t, before)
+		c.RequireNoScratch(t)
 	})
 
 	run(t, "manager-version-mismatch", func(t *testing.T) {
-		c := newCase(t, "manager-version-mismatch")
-		c.writeResult(t, "tiny-dsh-previous", ".")
-		c.run.managerVersion = foreignPnpm
-		before := c.prefixDigest(t)
-		result := c.prepare(t, "0.1.5-rc.1", "")
+		c := fixture.New(t, "manager-version-mismatch")
+		c.WriteResult(t, "tiny-dsh-previous", ".")
+		c.ManagerReports(fixture.ForeignPnpm)
+		before := c.PrefixDigest(t)
+		result := c.Prepare(t, "0.1.5-rc.1", "")
 		requireFailure(t, result, "a manager that is not the base pin must be refused")
-		requireContains(t, result, "manager is not the base pin "+fixturePnpm)
-		c.requirePrefixUnchanged(t, before)
+		requireContains(t, result, "manager is not the base pin "+fixture.Pnpm)
+		c.RequirePrefixUnchanged(t, before)
 	})
 }
 
@@ -501,25 +487,25 @@ func TestPrepareManagerFailures(t *testing.T) {
 // forward.
 func TestPrepareRefresh(t *testing.T) {
 	run(t, "refresh", func(t *testing.T) {
-		c := newCase(t, "refresh")
-		c.writeResult(t, "tiny-dsh", leafRecord("1.0.0")+"\n    | "+dshLeafEdge("@deepseek-ai/dsh@0.1.5-rc.2", "1.0.0"))
-		result := c.prepare(t, "", "", "--refresh-lock")
+		c := fixture.New(t, "refresh")
+		c.WriteResult(t, "tiny-dsh", leafRecord("1.0.0")+"\n    | "+dshLeafEdge("@deepseek-ai/dsh@0.1.5-rc.2", "1.0.0"))
+		result := c.Prepare(t, "", "", "--refresh-lock")
 		requireSuccess(t, result, "an explicit refresh at the same selection must publish")
 		requireContains(t, result, "refresh 0.1.5-rc.2 -> 0.1.5-rc.2")
-		c.requireSeed(t, "seed=none")
-		if recorded := lockValue(t, c.prefix, `.packages["leaf@1.0.0"]`); recorded == "" {
+		c.RequireSeed(t, "seed=none")
+		if recorded := c.LockValue(t, `.packages["leaf@1.0.0"]`); recorded == "" {
 			t.Fatalf("refresh did not publish the re-resolved graph")
 		}
 	})
 
 	run(t, "refresh-changed-selection", func(t *testing.T) {
-		c := newCase(t, "refresh-changed-selection")
-		c.writeResult(t, "tiny-dsh-previous", ".")
-		result := c.prepare(t, "0.1.5-rc.1", "", "--refresh-lock")
+		c := fixture.New(t, "refresh-changed-selection")
+		c.WriteResult(t, "tiny-dsh-previous", ".")
+		result := c.Prepare(t, "0.1.5-rc.1", "", "--refresh-lock")
 		requireSuccess(t, result, "a refresh with a changed selection must publish")
 		requireContains(t, result, "refresh 0.1.5-rc.2 -> 0.1.5-rc.1")
-		c.requireSeed(t, "seed=none")
-		if selection := manifestSelection(t, c.prefix); selection != "0.1.5-rc.1" {
+		c.RequireSeed(t, "seed=none")
+		if selection := c.ManifestSelection(t); selection != "0.1.5-rc.1" {
 			t.Fatalf("manifest selection did not change: %s", selection)
 		}
 	})
@@ -527,19 +513,19 @@ func TestPrepareRefresh(t *testing.T) {
 	// A retained package whose upstream metadata moved leaves the graph only by being
 	// replaced.
 	run(t, "refresh-drops-changed-metadata", func(t *testing.T) {
-		c := newCase(t, "refresh-drops-changed-metadata")
-		c.rewritePrefixLock(t, leafRecord("1.0.0")+"\n    | "+dshLeafEdge("@deepseek-ai/dsh@0.1.5-rc.2", "1.0.0"))
-		c.writeResult(t, "tiny-dsh", leafRecord("1.0.1")+"\n    | "+dshLeafEdge("@deepseek-ai/dsh@0.1.5-rc.2", "1.0.1"))
-		result := c.prepare(t, "", "", "--refresh-lock")
+		c := fixture.New(t, "refresh-drops-changed-metadata")
+		c.RewritePrefixLock(t, leafRecord("1.0.0")+"\n    | "+dshLeafEdge("@deepseek-ai/dsh@0.1.5-rc.2", "1.0.0"))
+		c.WriteResult(t, "tiny-dsh", leafRecord("1.0.1")+"\n    | "+dshLeafEdge("@deepseek-ai/dsh@0.1.5-rc.2", "1.0.1"))
+		result := c.Prepare(t, "", "", "--refresh-lock")
 		requireSuccess(t, result, "a replacement must be adopted")
-		c.requireSeed(t, "seed=none")
-		if recorded := lockValue(t, c.prefix, `.packages["leaf@1.0.1"]`); recorded == "" {
+		c.RequireSeed(t, "seed=none")
+		if recorded := c.LockValue(t, `.packages["leaf@1.0.1"]`); recorded == "" {
 			t.Fatalf("the refresh did not adopt the replacement")
 		}
-		if recorded := lockValue(t, c.prefix, `.packages["leaf@1.0.0"]`); recorded != "" {
+		if recorded := c.LockValue(t, `.packages["leaf@1.0.0"]`); recorded != "" {
 			t.Fatalf("the deprecated record survived the refresh")
 		}
-		if count := strings.TrimSpace(lockValue(t, c.prefix, `[.. | objects | select(has("deprecated"))] | length`)); count != "0" {
+		if count := strings.TrimSpace(c.LockValue(t, `[.. | objects | select(has("deprecated"))] | length`)); count != "0" {
 			t.Fatalf("the refresh published deprecated metadata: %s", count)
 		}
 	})
@@ -547,26 +533,26 @@ func TestPrepareRefresh(t *testing.T) {
 	// The same resolution that retains the record is refused: a seed can only carry the
 	// moved metadata forward, and the rule does not absorb it.
 	run(t, "refresh-retains-changed-metadata", func(t *testing.T) {
-		c := newCase(t, "refresh-retains-changed-metadata")
-		c.rewritePrefixLock(t, leafRecord("1.0.0")+"\n    | "+dshLeafEdge("@deepseek-ai/dsh@0.1.5-rc.2", "1.0.0"))
-		before := c.prefixDigest(t)
-		c.writeResultFromPrefix(t, `.packages["leaf@1.0.0"].deprecated = "upstream notice"`)
-		result := c.prepare(t, "", "", "--refresh-lock")
+		c := fixture.New(t, "refresh-retains-changed-metadata")
+		c.RewritePrefixLock(t, leafRecord("1.0.0")+"\n    | "+dshLeafEdge("@deepseek-ai/dsh@0.1.5-rc.2", "1.0.0"))
+		before := c.PrefixDigest(t)
+		c.WriteResultFromPrefix(t, `.packages["leaf@1.0.0"].deprecated = "upstream notice"`)
+		result := c.Prepare(t, "", "", "--refresh-lock")
 		requireFailure(t, result, "a retained archive whose metadata moved must be refused")
 		requireContains(t, result, "retained archive changed: leaf@1.0.0")
-		c.requirePrefixUnchanged(t, before)
-		c.requireNoScratch(t)
+		c.RequirePrefixUnchanged(t, before)
+		c.RequireNoScratch(t)
 	})
 
 	run(t, "refresh-orphan", func(t *testing.T) {
-		c := newCase(t, "refresh-orphan")
-		c.writeResult(t, "tiny-dsh", `.packages["orphan@1.0.0"] = {"resolution":{"integrity":"`+retainedIntegrity+`"}}`)
-		before := c.prefixDigest(t)
-		result := c.prepare(t, "", "", "--refresh-lock")
+		c := fixture.New(t, "refresh-orphan")
+		c.WriteResult(t, "tiny-dsh", `.packages["orphan@1.0.0"] = {"resolution":{"integrity":"`+retainedIntegrity+`"}}`)
+		before := c.PrefixDigest(t)
+		result := c.Prepare(t, "", "", "--refresh-lock")
 		requireFailure(t, result, "a refresh result holding an orphan archive must be refused")
 		requireContains(t, result, "orphan archive")
-		c.requireSeed(t, "seed=none")
-		c.requirePrefixUnchanged(t, before)
+		c.RequireSeed(t, "seed=none")
+		c.RequirePrefixUnchanged(t, before)
 	})
 }
 
@@ -581,31 +567,30 @@ func TestPrepareRefresh(t *testing.T) {
 // and has nothing to match.
 func TestPrepareHostCheckout(t *testing.T) {
 	run(t, "host-checkout", func(t *testing.T) {
-		c := newCase(t, "host-checkout")
-		c.writeResult(t, "tiny-dsh", leafRecord("1.0.0")+"\n    | "+dshLeafEdge("@deepseek-ai/dsh@0.1.5-rc.2", "1.0.0"))
-		c.run.hostCheckout = true
-		if _, exported := c.prepareEnv()["AGENT_VM_FIXTURE_ROOT"]; exported {
+		c := fixture.New(t, "host-checkout")
+		c.WriteResult(t, "tiny-dsh", leafRecord("1.0.0")+"\n    | "+dshLeafEdge("@deepseek-ai/dsh@0.1.5-rc.2", "1.0.0"))
+		c.HostCheckout()
+		if c.PreparesWithEnv(t, "AGENT_VM_FIXTURE_ROOT") {
 			t.Fatalf("the host-checkout case must not export a fixture root")
 		}
-		before := c.prefixDigest(t)
-		result := c.prepare(t, "", "", "--refresh-lock")
+		before := c.PrefixDigest(t)
+		result := c.Prepare(t, "", "", "--refresh-lock")
 		requireSuccess(t, result, "an unchanged map must reach publication from a host checkout")
 		requireContains(t, result, "refresh 0.1.5-rc.2 -> 0.1.5-rc.2")
-		c.requireSeed(t, "seed=none")
-		if c.managerCalls(t) == "" {
+		c.RequireSeed(t, "seed=none")
+		if len(c.Calls(t)) == 0 {
 			t.Fatalf("the host-checkout refresh started no manager")
 		}
 		// The resolution's own change is what publication must have written: the committed
 		// lock has no leaf archive, so its presence is the transaction's result and nothing
 		// else's.
-		if recorded := lockValue(t, c.prefix, `.packages["leaf@1.0.0"]`); recorded == "" {
+		if recorded := c.LockValue(t, `.packages["leaf@1.0.0"]`); recorded == "" {
 			t.Fatalf("the host-checkout refresh did not publish the resolved graph")
 		}
-		if now := c.prefixDigest(t); now == before {
+		if now := c.PrefixDigest(t); now == before {
 			t.Fatalf("the host-checkout refresh published no bytes")
 		}
-		if published, expected := string(harness.ReadFile(t, filepath.Join(c.prefix, "pnpm-inputs.sha256"))),
-			c.digest(t, c.prefix, []string{"package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"}); published != expected {
+		if published, expected := c.PublishedPins(t), c.ReviewedDigest(t); published != expected {
 			t.Fatalf("the published pins do not describe the published bytes:\n%s\n%s", published, expected)
 		}
 	})
@@ -617,38 +602,38 @@ func TestPreparePublication(t *testing.T) {
 	// Status 3 through the real code path: a read-only prefix makes the forward write fail
 	// and then the restore fail too, so the scratch and recovery must survive.
 	run(t, "publication-rollback", func(t *testing.T) {
-		c := newCase(t, "publication-rollback")
-		c.writeResult(t, "tiny-dsh-previous", ".")
-		before := c.prefixDigest(t)
-		modes := c.prefixModes(t)
-		chmod(t, c.prefix, 0o555)
-		result := c.prepare(t, "0.1.5-rc.1", "")
-		chmod(t, c.prefix, 0o755)
+		c := fixture.New(t, "publication-rollback")
+		c.WriteResult(t, "tiny-dsh-previous", ".")
+		before := c.PrefixDigest(t)
+		modes := c.PrefixModes(t)
+		c.Chmod(t, "prefix", 0o555)
+		result := c.Prepare(t, "0.1.5-rc.1", "")
+		c.Chmod(t, "prefix", 0o755)
 		requireStatus(t, result, 3, "an incomplete rollback must exit 3")
 		requireContains(t, result, "rollback is incomplete")
-		c.requirePrefixUnchanged(t, before)
+		c.RequirePrefixUnchanged(t, before)
 		// The retained material is the whole point of status 3, so it is read as a
 		// recovery: one inventory, one entry per input, each naming this prefix's
 		// destination, the committed bytes and mode it kept and the bytes it was writing.
-		c.requireRecovery(t, modes)
-		c.removeScratch(t)
+		c.RequireRecovery(t, modes)
+		c.RemoveScratch(t)
 	})
 
 	// Status 1: the prefix is mutated after authorization, so publication refuses and
 	// restores; the staged graph is discarded and the committed bytes stay.
 	run(t, "publication-restored", func(t *testing.T) {
-		c := newCase(t, "publication-restored")
-		c.writeResult(t, "tiny-dsh-previous", ".")
-		c.run.mutatePrefix = true
-		before := c.prefixDigest(t)
-		result := c.prepare(t, "0.1.5-rc.1", "")
+		c := fixture.New(t, "publication-restored")
+		c.WriteResult(t, "tiny-dsh-previous", ".")
+		c.MutatePrefix()
+		before := c.PrefixDigest(t)
+		result := c.Prepare(t, "0.1.5-rc.1", "")
 		requireStatus(t, result, 1, "a restored publication failure must exit 1")
 		requireContains(t, result, "publication failed")
-		if err := os.Remove(filepath.Join(c.prefix, "node_modules")); err != nil {
-			t.Fatalf("cannot remove the planted node_modules link: %v", err)
-		}
-		c.requirePrefixUnchanged(t, before)
-		c.requireNoScratch(t)
+		// The manager's planted node_modules link is left where it is: it points outside the case, so
+		// no case-relative name may reach it, and the case's own cleanup removes the prefix tree
+		// (links included) when this row is done.
+		c.RequirePrefixUnchanged(t, before)
+		c.RequireNoScratch(t)
 	})
 }
 
@@ -656,17 +641,16 @@ func TestPreparePublication(t *testing.T) {
 // committed bytes stay, nothing is left behind and the resolver does not survive.
 func TestPrepareSignals(t *testing.T) {
 	run(t, "prepare-signal", func(t *testing.T) {
-		c := newCase(t, "prepare-signal")
-		c.writeResult(t, "tiny-dsh-previous", ".")
+		c := fixture.New(t, "prepare-signal")
+		c.WriteResult(t, "tiny-dsh-previous", ".")
 		// The envelope buffers the manager's stderr until it exits, so the manager's pid
 		// file is the only live evidence that the resolution is running and the scratch
 		// exists -- and this case has to prove it interrupted a running resolution, not a
 		// startup that reported the same status.
-		c.run.sleepLock = "5"
-		c.run.pidFile = filepath.Join(c.dir, "manager.pid")
-		before := c.prefixDigest(t)
-		process := c.startPrepare(t, "0.1.5-rc.1", "")
-		waitForFile(t, process, c.run.pidFile, 10*time.Second)
+		c.SleepResolution("5")
+		before := c.PrefixDigest(t)
+		process := c.StartPrepare(t, "0.1.5-rc.1", "")
+		c.WaitForManagerPID(t, process, 10*time.Second)
 		process.Signal(syscall.SIGTERM)
 		result := process.Wait(t)
 		requireStatus(t, result, 143, "a signal during the resolution must exit 143")
@@ -674,12 +658,12 @@ func TestPrepareSignals(t *testing.T) {
 		// record names the staged project as its working directory, which a call that never got
 		// that far could not. The manager writes that record before the work, so a killed call
 		// still carries it; what it cannot carry is anything it would have learned afterwards.
-		if cwd := c.callValue(t, 1, "cwd"); !strings.HasSuffix(cwd, "/prefix") {
+		if cwd := c.Call(t, 1).Value(t, "cwd"); !strings.HasSuffix(cwd, "/prefix") {
 			t.Fatalf("the interrupted resolution must be the call working in the staged project, and it recorded %q", cwd)
 		}
-		c.requirePrefixUnchanged(t, before)
-		c.requireNoScratch(t)
-		c.requireManagerGone(t)
+		c.RequirePrefixUnchanged(t, before)
+		c.RequireNoScratch(t)
+		c.RequireManagerGone(t)
 	})
 }
 
@@ -688,41 +672,35 @@ func TestPrepareSignals(t *testing.T) {
 // that was never written.
 func TestInstallHappyPath(t *testing.T) {
 	run(t, "install", func(t *testing.T) {
-		c := newCase(t, "install")
-		beforeHome := homeDigest(t, c.home)
-		before := c.prefixDigest(t)
-		result := c.install(t)
+		c := fixture.New(t, "install")
+		beforeHome := c.CallerHomeDigest(t)
+		before := c.PrefixDigest(t)
+		result := c.Install(t)
 		requireSuccess(t, result, "the install hook must succeed")
-		requireContains(t, result, "installed dsh "+fixtureDSH)
-		c.requireFrozenInstallFlags(t)
-		bin := filepath.Join(c.prefix, "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js")
-		info, err := os.Lstat(bin)
-		if err != nil {
-			t.Fatalf("the direct bin target is missing: %v", err)
+		requireContains(t, result, "installed dsh "+fixture.DSH)
+		c.RequireFrozenInstallFlags(t)
+		bin := c.Mode(t, "prefix/node_modules/@deepseek-ai/dsh/lib/bin.js")
+		if bin.Perm()&0o111 == 0 {
+			t.Fatalf("the direct bin target is not executable: %s", bin)
 		}
-		if info.Mode().Perm()&0o111 == 0 {
-			t.Fatalf("the direct bin target is not executable: %s", info.Mode())
-		}
-		if info, err := os.Lstat(filepath.Join(c.prefix, "node_modules", ".pnpm")); err != nil || !info.IsDir() {
-			t.Fatalf("runtime payload .pnpm was removed")
-		}
-		c.requirePrefixUnchanged(t, before)
-		if now := homeDigest(t, c.home); now != beforeHome {
+		c.RequireDir(t, "prefix/node_modules/.pnpm", "runtime payload .pnpm was removed")
+		c.RequirePrefixUnchanged(t, before)
+		if now := c.CallerHomeDigest(t); now != beforeHome {
 			t.Fatalf("the caller HOME was modified:\n--- before\n%s\n--- after\n%s", beforeHome, now)
 		}
-		c.requireNoScratch(t)
+		c.RequireNoScratch(t)
 	})
 
 	run(t, "install-changed", func(t *testing.T) {
-		c := newCase(t, "install-changed")
-		c.writeResult(t, "tiny-dsh-previous", ".")
-		c.run.dshSlot = "0.1.5-rc.1"
-		result := c.install(t)
+		c := fixture.New(t, "install-changed")
+		c.WriteResult(t, "tiny-dsh-previous", ".")
+		c.Slots("0.1.5-rc.1", "")
+		result := c.Install(t)
 		requireSuccess(t, result, "a changed selection must be prepared and installed")
-		if selection := manifestSelection(t, c.prefix); selection != "0.1.5-rc.1" {
+		if selection := c.ManifestSelection(t); selection != "0.1.5-rc.1" {
 			t.Fatalf("changed selection was not prepared: %s", selection)
 		}
-		if version := jsonField(t, filepath.Join(c.prefix, "node_modules", "@deepseek-ai", "dsh", "package.json"), ".version"); version != "0.1.5-rc.1" {
+		if version := c.JSON(t, "prefix/node_modules/@deepseek-ai/dsh/package.json", ".version"); version != "0.1.5-rc.1" {
 			t.Fatalf("changed selection was not installed: %s", version)
 		}
 	})
@@ -733,31 +711,31 @@ func TestInstallHappyPath(t *testing.T) {
 // directory is named rather than reported as an interpreter error.
 func TestInstallSlots(t *testing.T) {
 	run(t, "install-pnpm-mismatch", func(t *testing.T) {
-		c := newCase(t, "install-pnpm-mismatch")
-		c.run.pnpmSlot = "11.12.0"
-		before := c.prefixDigest(t)
-		result := c.install(t)
+		c := fixture.New(t, "install-pnpm-mismatch")
+		c.Slots("", "11.12.0")
+		before := c.PrefixDigest(t)
+		result := c.Install(t)
 		requireFailure(t, result, "a compatibility slot disagreeing with the base pin must fail")
 		requireContains(t, result, "compatibility slot must equal base pin")
-		c.requireManagerCalls(t, "")
-		c.requirePrefixUnchanged(t, before)
+		c.RequireCalls(t, "")
+		c.RequirePrefixUnchanged(t, before)
 	})
 
 	run(t, "install-missing-contract", func(t *testing.T) {
-		c := newCase(t, "install-missing-contract")
-		c.run.contractDir = filepath.Join(suite.fixtureRoot, "absent-contract")
-		result := c.install(t)
+		c := fixture.New(t, "install-missing-contract")
+		c.MissingContract()
+		result := c.Install(t)
 		requireFailure(t, result, "a missing contract directory must fail")
 		requireContains(t, result, "no executable recipe-contract")
 	})
 
 	run(t, "install-no-source", func(t *testing.T) {
-		c := newCase(t, "install-no-source")
-		c.run.env = map[string]string{"AGENT_VM_DSH_SOURCE_DIR": filepath.Join(c.dir, "absent-source")}
-		result := c.install(t)
+		c := fixture.New(t, "install-no-source")
+		c.SetEnv(map[string]string{"AGENT_VM_DSH_SOURCE_DIR": fixture.CaseToken + "/absent-source"})
+		result := c.Install(t)
 		requireFailure(t, result, "a missing source directory must fail")
 		requireContains(t, result, "dsh project helper is missing")
-		c.requireManagerCalls(t, "")
+		c.RequireCalls(t, "")
 	})
 }
 
@@ -798,26 +776,26 @@ var layoutRows = []struct {
 func TestInstallLayouts(t *testing.T) {
 	for _, row := range layoutRows {
 		run(t, "install-"+row.layout, func(t *testing.T) {
-			c := newCase(t, "install-"+row.layout)
-			c.run.layout = row.layout
-			before := c.prefixDigest(t)
-			result := c.install(t)
+			c := fixture.New(t, "install-"+row.layout)
+			c.Layout(row.layout)
+			before := c.PrefixDigest(t)
+			result := c.Install(t)
 			requireFailure(t, result, "the layout "+row.layout+" must fail the hook")
 			// The row's premise: the manager really installed the malformed payload this row
 			// is about, before the checker ran. Without it a failure from anywhere upstream
 			// would satisfy the row.
-			manifest := c.callFacts(t, c.installCall(t), "payload-manifest")
+			manifest := c.InstallCall(t).Facts().Require(t, "payload-manifest")
 			if !strings.Contains(manifest, row.manifest) {
 				t.Fatalf("the manager recorded the installed manifest %q, and the %s defect is %s",
 					manifest, row.layout, row.manifest)
 			}
-			if bins := c.callFacts(t, c.installCall(t), "payload-bin-entries"); bins != row.bins {
+			if bins := c.InstallCall(t).Facts().Require(t, "payload-bin-entries"); bins != row.bins {
 				t.Fatalf("the manager recorded the installed bin entries %q, and the %s defect is %q",
 					bins, row.layout, row.bins)
 			}
 			// A bin target that is a link is absolute, so the row names the suffix it must
 			// carry; every other layout has a real file there.
-			symlink := c.callFacts(t, c.installCall(t), "payload-bin-symlink")
+			symlink := c.InstallCall(t).Facts().Require(t, "payload-bin-symlink")
 			if row.symlink == "" && symlink != "" {
 				t.Fatalf("the manager recorded a linked bin target %q, and the %s defect has none", symlink, row.layout)
 			}
@@ -827,7 +805,7 @@ func TestInstallLayouts(t *testing.T) {
 			}
 			// The private manager is recorded *after* it is planted, so the row names the one
 			// this invocation actually put there.
-			planted := c.callFacts(t, c.installCall(t), "private-manager")
+			planted := c.InstallCall(t).Facts().Require(t, "private-manager")
 			switch {
 			case row.private == "" && planted != "":
 				t.Fatalf("the manager planted a private manager %q, and the %s defect has none", planted, row.layout)
@@ -841,20 +819,16 @@ func TestInstallLayouts(t *testing.T) {
 			requireContains(t, result, row.diagnostic)
 			switch {
 			case row.names != "":
-				payload := c.callFacts(t, c.installCall(t), "payload-dir")
-				named := strings.NewReplacer("{payload}", payload, "{prefix}", c.prefix).Replace(row.names)
-				if !strings.Contains(result.Stdout+result.Stderr, named) {
-					t.Fatalf("the %s diagnostic does not name %s\n%s", row.layout, named, result.Report())
-				}
+				c.RequireNames(t, result, row.names, "the "+row.layout+" diagnostic does not name")
 			case row.private != "":
-				if !strings.Contains(result.Stdout+result.Stderr, planted) {
+				if !strings.Contains(result.Output(), planted) {
 					t.Fatalf("the %s diagnostic does not name the private manager it planted at %s\n%s",
 						row.layout, planted, result.Report())
 				}
 			}
-			requireAbsent(t, filepath.Join(c.prefix, "node_modules"), "layout "+row.layout+" left a partial node_modules")
-			c.requirePrefixUnchanged(t, before)
-			c.requireNoScratch(t)
+			c.RequireAbsent(t, "prefix/node_modules", "layout "+row.layout+" left a partial node_modules")
+			c.RequirePrefixUnchanged(t, before)
+			c.RequireNoScratch(t)
 		})
 	}
 }
@@ -864,20 +838,20 @@ func TestInstallLayouts(t *testing.T) {
 // rollback was incomplete collapsing to the hook's own 1.
 func TestInstallFailures(t *testing.T) {
 	run(t, "install-version-mismatch", func(t *testing.T) {
-		c := newCase(t, "install-version-mismatch")
-		c.run.installedVersion = "0.1.5-rc.3"
-		result := c.install(t)
+		c := fixture.New(t, "install-version-mismatch")
+		c.InstallsVersion("0.1.5-rc.3")
+		result := c.Install(t)
 		requireFailure(t, result, "an installed version differing from the selection must fail")
 		requireContains(t, result, "installed dsh version differs")
-		requireAbsent(t, filepath.Join(c.prefix, "node_modules"), "a version mismatch left a partial node_modules")
+		c.RequireAbsent(t, "prefix/node_modules", "a version mismatch left a partial node_modules")
 	})
 
 	run(t, "install-failure", func(t *testing.T) {
-		c := newCase(t, "install-failure")
-		c.run.failInstall = true
-		beforeHome := homeDigest(t, c.home)
-		before := c.prefixDigest(t)
-		result := c.install(t)
+		c := fixture.New(t, "install-failure")
+		c.FailInstall()
+		beforeHome := c.CallerHomeDigest(t)
+		before := c.PrefixDigest(t)
+		result := c.Install(t)
 		requireFailure(t, result, "a failed frozen install must fail the hook")
 		requireContains(t, result, "frozen install failed")
 		// The envelope's own diagnostics are what a reader acts on: run-pnpm.sh publishes the
@@ -885,22 +859,22 @@ func TestInstallFailures(t *testing.T) {
 		// that is left of a failed production install.
 		requireContains(t, result, "stub pnpm: install failed")
 		requireContains(t, result, "run-pnpm.sh: hard failure (status 7); no transport classification")
-		requireAbsent(t, filepath.Join(c.prefix, "node_modules"), "a failed install left a partial node_modules")
-		c.requirePrefixUnchanged(t, before)
-		c.requireNoScratch(t)
-		if now := homeDigest(t, c.home); now != beforeHome {
+		c.RequireAbsent(t, "prefix/node_modules", "a failed install left a partial node_modules")
+		c.RequirePrefixUnchanged(t, before)
+		c.RequireNoScratch(t)
+		if now := c.CallerHomeDigest(t); now != beforeHome {
 			t.Fatalf("the caller HOME was modified")
 		}
 	})
 
 	for _, soft := range []string{"1", "0"} {
 		run(t, "install-soft-"+soft, func(t *testing.T) {
-			c := newCase(t, "install-soft-"+soft)
-			c.run.failInstall = true
-			c.run.softFail = soft
-			result := c.install(t)
+			c := fixture.New(t, "install-soft-"+soft)
+			c.FailInstall()
+			c.SoftFail(soft)
+			result := c.Install(t)
 			requireFailure(t, result, "soft-fail "+soft+" must not change a hard install failure")
-			requireAbsent(t, filepath.Join(c.prefix, "node_modules"), "soft-fail "+soft+" left a partial node_modules")
+			c.RequireAbsent(t, "prefix/node_modules", "soft-fail "+soft+" left a partial node_modules")
 		})
 	}
 
@@ -912,14 +886,14 @@ func TestInstallFailures(t *testing.T) {
 	// that is not root: as root the write succeeds and the case fails loudly, which is the
 	// intended signal rather than a silent pass.
 	run(t, "install-preparation-rollback", func(t *testing.T) {
-		c := newCase(t, "install-preparation-rollback")
-		c.writeResult(t, "tiny-dsh-previous", ".")
-		c.run.dshSlot = "0.1.5-rc.1"
-		before := c.prefixDigest(t)
-		modes := c.prefixModes(t)
-		chmod(t, c.prefix, 0o555)
-		result := c.install(t)
-		chmod(t, c.prefix, 0o755)
+		c := fixture.New(t, "install-preparation-rollback")
+		c.WriteResult(t, "tiny-dsh-previous", ".")
+		c.Slots("0.1.5-rc.1", "")
+		before := c.PrefixDigest(t)
+		modes := c.PrefixModes(t)
+		c.Chmod(t, "prefix", 0o555)
+		result := c.Install(t)
+		c.Chmod(t, "prefix", 0o755)
 		requireFailure(t, result, "an incomplete preparation rollback must fail the hook")
 		requireStatus(t, result, 1, "an incomplete preparation rollback must collapse to 1 in the install hook")
 		// The hook's status 1 is the collapse, so the preparation's own evidence is what
@@ -929,12 +903,12 @@ func TestInstallFailures(t *testing.T) {
 		// A hook that returned 1 before preparing leaves none of the three.
 		requireContains(t, result, "dsh lock update: refresh 0.1.5-rc.2 -> 0.1.5-rc.1")
 		requireContains(t, result, "prepare-lock.sh: publication rollback is incomplete; staged inputs and recovery retained")
-		c.requireRecovery(t, modes)
-		requireAbsent(t, filepath.Join(c.prefix, "node_modules"), "a failed preparation created node_modules")
-		c.requirePrefixUnchanged(t, before)
+		c.RequireRecovery(t, modes)
+		c.RequireAbsent(t, "prefix/node_modules", "a failed preparation created node_modules")
+		c.RequirePrefixUnchanged(t, before)
 		// The preparation's status-3 material is retained by design; removing it here is
 		// what keeps the shared fixture root clean for the next case.
-		c.removeScratch(t)
+		c.RemoveScratch(t)
 	})
 }
 
@@ -942,13 +916,13 @@ func TestInstallFailures(t *testing.T) {
 // and a manager that does not recreate the tree after the hook is gone.
 func TestInstallSignals(t *testing.T) {
 	run(t, "install-signal", func(t *testing.T) {
-		c := newCase(t, "install-signal")
+		c := fixture.New(t, "install-signal")
 		// The fake manager creates the tree and then blocks, so the case can prove it
 		// interrupted a running install rather than a startup.
-		c.run.sleep = "3"
-		before := c.prefixDigest(t)
-		process := c.startInstall(t)
-		waitForFile(t, process, filepath.Join(c.prefix, "node_modules"), 10*time.Second)
+		c.Sleep("3")
+		before := c.PrefixDigest(t)
+		process := c.StartInstall(t)
+		c.WaitFor(t, process, "prefix/node_modules", 10*time.Second)
 		process.Signal(syscall.SIGTERM)
 		result := process.Wait(t)
 		requireStatus(t, result, 143, "a signal during the install must exit 143")
@@ -956,339 +930,64 @@ func TestInstallSignals(t *testing.T) {
 		// names the payload as its working directory, which a call that never got that far
 		// could not. The record a manager writes before its work survives a kill; anything it
 		// learns later may not, which is why this row does not assert the planted facts.
-		if cwd := c.callValue(t, c.installCall(t), "cwd"); cwd != c.prefix {
+		if cwd := c.InstallCall(t).Value(t, "cwd"); !c.InPrefix(cwd) {
 			t.Fatalf("the interrupted install must be the call working in the payload, and it recorded %q", cwd)
 		}
-		requireAbsent(t, filepath.Join(c.prefix, "node_modules"), "a signal left a partial node_modules")
-		c.requirePrefixUnchanged(t, before)
+		c.RequireAbsent(t, "prefix/node_modules", "a signal left a partial node_modules")
+		c.RequirePrefixUnchanged(t, before)
 		// The interrupted manager must not rebuild the payload once the hook is gone: the
 		// envelope runs it in its own session and is killed as a group.
 		time.Sleep(3500 * time.Millisecond)
-		requireAbsent(t, filepath.Join(c.prefix, "node_modules"), "the interrupted manager recreated node_modules")
-		c.requireNoScratch(t)
+		c.RequireAbsent(t, "prefix/node_modules", "the interrupted manager recreated node_modules")
+		c.RequireNoScratch(t)
 	})
 }
 
 // TestStoreRecording is the control for the store assertion every manager-driven row makes.
 //
-// Each row stages a real scratch layout under the suite's fixture root, drives the fake manager
-// with one argv and one HOME, and asserts both what the manager recorded and the checker's
-// verdict on it, including the reason for a refusal: a row refused for the wrong reason proves
-// nothing. The identity in every row is a directory the fixture created, never a value the
-// driver chose, and the two link shapes are here because a spelling alone cannot tell a private
-// scratch from a symlink to someone else's.
+// The body is the fixture's (StoreControl), because staging the record, the scratch names and the
+// spellings it is about is exactly what the boundary keeps out of a row: a control that could not
+// reach storeProblem could not control it.
 func TestStoreRecording(t *testing.T) {
 	runCase(t, func(t *testing.T) {
-		c := newCase(t, "store-recording")
-		root := c.run.fixtureRoot
-		scratch := func(name string) string {
-			directory := filepath.Join(root, "dsh-control-"+name)
-			for _, child := range []string{"home", "store", "state", "cache"} {
-				mkdir(t, filepath.Join(directory, child))
-			}
-			t.Cleanup(func() { removeTree(t, directory) })
-			return directory
-		}
-		first := scratch("first")
-		shared := filepath.Join(root, "shared-cache")
-		mkdir(t, shared)
-		t.Cleanup(func() { removeTree(t, shared) })
-		elsewhere := filepath.Join(suite.outside, "dsh-other", "store")
-		run := func(name string, argv []string, home string) (string, storeFacts) {
-			record := filepath.Join(t.TempDir(), "env.log")
-			c.runFixture(t, argv, home, record)
-			read := func(key string) string {
-				for _, line := range strings.Split(string(harness.ReadFile(t, record)), "\n") {
-					if value, found := strings.CutPrefix(line, key+"="); found {
-						return value
-					}
-				}
-				t.Fatalf("%s recorded no %s", name, key)
-				return ""
-			}
-			scratches := strings.Fields(read("scratches"))
-			resolved := strings.Fields(read("scratch-reals"))
-			if len(resolved) != len(scratches) {
-				t.Fatalf("%s: %d scratches and %d resolved forms", name, len(scratches), len(resolved))
-			}
-			return read("effective-store"), storeFacts{
-				scratches: scratches, resolved: resolved,
-				home: read("HOME"), homeReal: read("home-real"), homeLink: read("home-link"),
-				store: read("effective-store"), storeLink: read("store-link"),
-				storeParentReal: read("store-parent-real"), root: root,
-			}
-		}
-		for _, row := range []struct {
-			name       string
-			argv       []string
-			home       string
-			want       string
-			refused    bool
-			diagnostic string
-		}{
-			{"two-token", []string{"--store-dir", filepath.Join(first, "store")}, filepath.Join(first, "home"),
-				filepath.Join(first, "store"), false, ""},
-			{"equals", []string{"--store-dir=" + filepath.Join(first, "store")}, filepath.Join(first, "home"),
-				filepath.Join(first, "store"), false, ""},
-			{"last-wins", []string{"--store-dir", elsewhere, "--store-dir", filepath.Join(first, "store")},
-				filepath.Join(first, "home"), filepath.Join(first, "store"), false, ""},
-			{"store-wrong-sibling", []string{"--store-dir", filepath.Join(first, "cache")},
-				filepath.Join(first, "home"), filepath.Join(first, "cache"), true, "store is spelled"},
-			{"duplicate-outside", []string{"--store-dir", filepath.Join(first, "store"), "--store-dir", elsewhere},
-				filepath.Join(first, "home"), elsewhere, true, "store is spelled"},
-			{"after-separator", []string{"--", "--store-dir", filepath.Join(first, "store")},
-				filepath.Join(first, "home"), "", true, "saw no --store-dir"},
-			{"traversal", []string{"--store-dir", filepath.Join(first, "store") + "/../../outside/store"},
-				filepath.Join(first, "home"), filepath.Join(first, "store") + "/../../outside/store", true,
-				"store is spelled"},
-			{"missing-value", []string{"--store-dir", filepath.Join(first, "store"), "--store-dir"},
-				filepath.Join(first, "home"), missingStoreValue, true, "with no value"},
-			// The wrong sibling: right scratch, wrong leaf. Only the spelling rule can see it,
-			// because the parent resolves to the scratch either way -- which is why these rows
-			// exist and why each spelling rule has its own message.
-			{"home-normalised", []string{"--store-dir", filepath.Join(first, "store")},
-				first + "/./home", filepath.Join(first, "store"), true, "HOME is spelled"},
-			{"home-wrong-sibling", []string{"--store-dir", filepath.Join(first, "store")},
-				filepath.Join(first, "state"), filepath.Join(first, "store"), true, "HOME is spelled"},
-			{"home-elsewhere", []string{"--store-dir", filepath.Join(first, "store")},
-				filepath.Join(suite.outside, "home"), filepath.Join(first, "store"), true,
-				"HOME is spelled"},
-		} {
-			recorded, facts := run(row.name, row.argv, row.home)
-			if recorded != row.want {
-				t.Fatalf("%s: the manager recorded %q, want %q: %v", row.name, recorded, row.want, row.argv)
-			}
-			err := storeProblem(facts)
-			switch {
-			case row.refused && err == nil:
-				t.Fatalf("%s: the store %q must be refused (%s), and the checker accepted it",
-					row.name, recorded, row.diagnostic)
-			case row.refused && !strings.Contains(err.Error(), row.diagnostic):
-				t.Fatalf("%s: refused for the wrong reason: %v", row.name, err)
-			case !row.refused && err != nil:
-				t.Fatalf("%s: the store %q must be accepted, and the checker refused it: %v", row.name, recorded, err)
-			}
-		}
-
-		// Two scratches: HOME and the store both moved to the second one, which still leaves
-		// this invocation's own scratch beside it. The refusal must be the ambiguity, not a
-		// later check that would have fired anyway.
-		second := scratch("second")
-		recorded, facts := run("moved-both", []string{"--store-dir", filepath.Join(second, "store")},
-			filepath.Join(second, "home"))
-		if recorded != filepath.Join(second, "store") {
-			t.Fatalf("moved-both: the manager recorded %q", recorded)
-		}
-		if err := storeProblem(facts); err == nil || !strings.Contains(err.Error(), "ambiguous") {
-			t.Fatalf("moved-both: two scratches must be refused as ambiguous, and the check said: %v", err)
-		}
-		removeTree(t, second)
-		removeTree(t, first)
-
-		// A store that is a symlink inside a real invocation: the spelling is this
-		// invocation's own and the bytes are not.
-		linked := scratch("linked")
-		removeTree(t, filepath.Join(linked, "store"))
-		if err := os.Symlink(shared, filepath.Join(linked, "store")); err != nil {
-			t.Fatalf("cannot link the store: %v", err)
-		}
-		recorded, facts = run("symlinked-store", []string{"--store-dir", filepath.Join(linked, "store")},
-			filepath.Join(linked, "home"))
-		if recorded != filepath.Join(linked, "store") {
-			t.Fatalf("symlinked-store: the manager recorded %q", recorded)
-		}
-		if err := storeProblem(facts); err == nil || !strings.Contains(err.Error(), "store is a symlink") {
-			t.Fatalf("symlinked-store: a store that is a symlink must be refused by name, and the check said: %v", err)
-		}
-		removeTree(t, linked)
-
-		// A decoy: the only dsh-* entry is a symlink to a suite-owned directory, and the
-		// manager's HOME and store are inside the target. Both halves of the enumeration see
-		// the link, and it is refused by name rather than certified.
-		decoy := filepath.Join(root, "dsh-decoy")
-		if err := os.Symlink(shared, decoy); err != nil {
-			t.Fatalf("cannot link the decoy: %v", err)
-		}
-		t.Cleanup(func() { _ = os.Remove(decoy) })
-		recorded, facts = run("decoy", []string{"--store-dir", filepath.Join(shared, "store")},
-			filepath.Join(shared, "home"))
-		if recorded != filepath.Join(shared, "store") {
-			t.Fatalf("decoy: the manager recorded %q", recorded)
-		}
-		if err := storeProblem(facts); err == nil || !strings.Contains(err.Error(), "scratch is a symlink") {
-			t.Fatalf("decoy: a symlinked scratch must be refused by name, and the check said: %v", err)
-		}
-		removeFile(t, decoy)
+		fixture.StoreControl(t, fixture.New(t, "store-recording"))
 	})
 }
 
-// TestRecoveryValidation is the control for the recovery check the two status-3 rows make. It
-// stages the recovery those rows read, byte for byte, and then asserts that the two corruptions
-// a reader can name are refused: entries whose staged halves are swapped wholesale, and a mode
-// that was never the destination's. A check that only proved presence would accept both.
+// TestFixtureContainment is the control for the containment rule every case-relative operation
+// depends on: empty, absolute and climbing names are refused, and so is a link at any component,
+// including the last -- the shape that returned the manager's record through Read in review.
+//
+// The body is the fixture's (ContainmentControl), because planting a link at a name inside the case
+// needs the case's own paths.
+func TestFixtureContainment(t *testing.T) {
+	runCase(t, func(t *testing.T) {
+		fixture.ContainmentControl(t, fixture.New(t, "fixture-containment"))
+	})
+}
+
+// TestRecoveryValidation is the control for the recovery check the two status-3 rows make: the
+// recovery those rows read is staged byte for byte, and the two corruptions a reader can name --
+// entries whose staged halves are swapped wholesale, and a mode that was never the destination's
+// -- must be refused. A check that only proved presence would accept both.
+//
+// The body is the fixture's (RecoveryControl): the inventory, the retained scratch and the
+// recovery rule all live there now.
 func TestRecoveryValidation(t *testing.T) {
 	runCase(t, func(t *testing.T) {
-		c := newCase(t, "recovery-validation")
-		// The validator finds the recovery by the inventory at the top of one retained
-		// scratch, and the staged project by the `prefix` directory of another, so the
-		// control stages them where a status-3 publication would leave them.
-		recovery := filepath.Join(suite.fixtureRoot, "dsh-validation-recovery")
-		staged := filepath.Join(suite.fixtureRoot, "dsh-validation-staged", "prefix")
-		modes := make(map[string]os.FileMode, len(reviewedInputs))
-		for index, name := range reviewedInputs {
-			destination := filepath.Join(c.prefix, name)
-			modes[name] = fileMode(t, destination)
-			harness.WriteFile(t, filepath.Join(staged, name), []byte("staged "+name+"\n"))
-			harness.WriteFile(t, filepath.Join(recovery, "backup-"+fmt.Sprint(index)),
-				harness.ReadFile(t, destination))
-			harness.WriteFile(t, filepath.Join(recovery, "staged-"+fmt.Sprint(index)),
-				[]byte("staged "+name+"\n"))
-		}
-		honest := make([]recoveryInventory, 0, len(reviewedInputs))
-		for index, name := range reviewedInputs {
-			destination := filepath.Join(c.prefix, name)
-			digest := harness.SHA256Hex(harness.ReadFile(t, destination))
-			mode := int(modes[name].Perm())
-			honest = append(honest, recoveryInventory{
-				Destination: destination,
-				Source:      filepath.Join(staged, name),
-				Backup:      filepath.Join(recovery, "backup-"+fmt.Sprint(index)),
-				Staged:      filepath.Join(recovery, "staged-"+fmt.Sprint(index)),
-				Existed:     true,
-				Mode:        &mode,
-				SHA256:      &digest,
-			})
-		}
-		writeInventory(t, filepath.Join(recovery, "inventory.json"), honest)
-		if err := c.recoveryProblem(t, modes); err != nil {
-			t.Fatalf("the honest recovery must be accepted: %v", err)
-		}
-
-		// Entries 0 and 1 with their staged halves swapped wholesale: each entry still
-		// agrees with itself, and only a check that matches an entry to its input sees it.
-		swapped := append([]recoveryInventory{}, honest...)
-		swapped[0].Source, swapped[1].Source = swapped[1].Source, swapped[0].Source
-		swapped[0].Staged, swapped[1].Staged = swapped[1].Staged, swapped[0].Staged
-		writeInventory(t, filepath.Join(recovery, "inventory.json"), swapped)
-		if err := c.recoveryProblem(t, modes); err == nil {
-			t.Fatalf("a recovery whose entries are swapped between inputs must be refused")
-		}
-
-		// A mode that was never the destination's: restoring it would publish the wrong
-		// permissions, which is the failure the retained recovery exists to prevent.
-		invented := append([]recoveryInventory{}, honest...)
-		zero := 0
-		invented[0].Mode = &zero
-		writeInventory(t, filepath.Join(recovery, "inventory.json"), invented)
-		if err := c.recoveryProblem(t, modes); err == nil {
-			t.Fatalf("a recovery that records a mode the destination never had must be refused")
-		}
-		writeInventory(t, filepath.Join(recovery, "inventory.json"), honest)
-
-		// A staged source that is a symlink to an outside file holding the same bytes: a
-		// digest comparison alone blesses it, and the recovery would then depend on bytes
-		// that are not in the retained project.
-		outside := filepath.Join(suite.outside, "recovery-source")
-		harness.WriteFile(t, outside, harness.ReadFile(t, filepath.Join(staged, reviewedInputs[0])))
-		removeFile(t, filepath.Join(staged, reviewedInputs[0]))
-		if err := os.Symlink(outside, filepath.Join(staged, reviewedInputs[0])); err != nil {
-			t.Fatalf("cannot link the staged source: %v", err)
-		}
-		if err := c.recoveryProblem(t, modes); err == nil {
-			t.Fatalf("a staged source that is a symlink to outside bytes must be refused")
-		}
-		removeFile(t, filepath.Join(staged, reviewedInputs[0]))
-		harness.WriteFile(t, filepath.Join(staged, reviewedInputs[0]), []byte("staged "+reviewedInputs[0]+"\n"))
-		if err := c.recoveryProblem(t, modes); err != nil {
-			t.Fatalf("the honest recovery must be accepted again: %v", err)
-		}
+		fixture.RecoveryControl(t, fixture.New(t, "recovery-validation"))
 	})
-}
-
-// writeInventory writes one recovery inventory.
-func writeInventory(t *testing.T, path string, inventory []recoveryInventory) {
-	t.Helper()
-	body, err := json.MarshalIndent(inventory, "", "  ")
-	if err != nil {
-		t.Fatalf("cannot render the recovery inventory: %v", err)
-	}
-	harness.WriteFile(t, path, append(body, '\n'))
-}
-
-// fileMode is one path's mode.
-func fileMode(t *testing.T, path string) os.FileMode {
-	t.Helper()
-	info, err := os.Lstat(path)
-	if err != nil {
-		t.Fatalf("cannot stat %s: %v", path, err)
-	}
-	return info.Mode()
 }
 
 // TestFactBinding is the control over manager-record binding: a fact block belongs to the call
 // whose window it is in, a fact outside any block is refused, a second fact block for one call is
 // refused, and the shortfall diagnostic is a whole sentence rather than a fragment.
 //
-// The shapes here are what an earlier version accepted: facts placed after a call's window closed
-// (and therefore attributable to whatever came before), a second fact block for the same call (the
-// last value winning), and a shortfall message with a negative count.
+// The body is the fixture's (FactControl): writing the record is the capability a row must not
+// have, so the control lives on the side of the boundary that owns the record.
 func TestFactBinding(t *testing.T) {
 	runCase(t, func(t *testing.T) {
-		c := newCase(t, "fact-binding")
-		block := func(index int) string {
-			return fmt.Sprintf("call=%d\nscratches=%s\nscratch-reals=%s\ncall-end=%d\n",
-				index, c.prefix, c.prefix, index)
-		}
-		facts := func(call int, entries ...string) string {
-			return fmt.Sprintf("fact-call=%d\n%s\nfact-end=%d\n", call, strings.Join(entries, "\n"), call)
-		}
-		// The install call owns its facts: they are in its window.
-		harness.WriteFile(t, c.envLog, []byte(block(1)+block(2)+facts(2, "payload-manifest=own")))
-		blocks, err := parseCallBlocks(c.envLog)
-		if err != nil {
-			t.Fatalf("the honest record must parse: %v", err)
-		}
-		if len(blocks) != 2 || blocks[1].facts["payload-manifest"] != "own" || blocks[0].facts != nil {
-			t.Fatalf("a fact must belong to the call whose window carries it: %+v", blocks)
-		}
-		// The same fact recorded for call 2 after call 3 started: its window has closed.
-		harness.WriteFile(t, c.envLog, []byte(block(1)+block(2)+block(3)+facts(2, "payload-manifest=late")))
-		if _, err := parseCallBlocks(c.envLog); err == nil || !strings.Contains(err.Error(), "whose window is not open") {
-			t.Fatalf("a fact recorded outside its call's window must be refused by that rule, and it said: %v", err)
-		}
-		// A fact naming an earlier call while its successor is open: the successor's block has
-		// started, so the earlier call's window has closed. The last-closed-owner check above
-		// passes for this shape; only the open-successor check refuses it.
-		harness.WriteFile(t, c.envLog, []byte(block(1)+"call=2\n"+facts(1, "payload-manifest=stale")+"call-end=2\n"))
-		if _, err := parseCallBlocks(c.envLog); err == nil || !strings.Contains(err.Error(), "has not ended") {
-			t.Fatalf("a fact recorded while its successor is open must be refused by that rule, and it said: %v", err)
-		}
-		// Two fact blocks for one call.
-		harness.WriteFile(t, c.envLog, []byte(block(1)+facts(1, "payload-manifest=first")+facts(1, "payload-manifest=second")))
-		if _, err := parseCallBlocks(c.envLog); err == nil || !strings.Contains(err.Error(), "recorded two fact blocks") {
-			t.Fatalf("a second fact block for one call must be refused by that rule, and it said: %v", err)
-		}
-		// The same fact twice in one block.
-		harness.WriteFile(t, c.envLog, []byte(block(1)+facts(1, "payload-manifest=first", "payload-manifest=second")))
-		if _, err := parseCallBlocks(c.envLog); err == nil || !strings.Contains(err.Error(), "recorded the fact payload-manifest twice") {
-			t.Fatalf("a fact recorded twice must be refused by that rule, and it said: %v", err)
-		}
-		// The shortfall and surplus forms, as whole sentences: a fragment check would accept a
-		// message with a negative count appended.
-		for _, row := range []struct {
-			invocations, recorded int
-			want                  string
-		}{
-			{2, 1, "the manager ran 2 time(s) and recorded 1 environment block(s): 1 call(s) were never checked"},
-			{1, 2, "the manager ran 1 time(s) and recorded 2 environment block(s): 1 surplus block(s), and the manager records one block per invocation"},
-			{1, 1, "the manager ran 1 time(s) and recorded 1 environment block(s): the counts agree"},
-		} {
-			got := fmt.Sprintf("the manager ran %d time(s) and recorded %d environment block(s): %s",
-				row.invocations, row.recorded, blockShortfall(row.invocations, row.recorded))
-			if got != row.want {
-				t.Fatalf("the shortfall sentence is %q, want %q", got, row.want)
-			}
-		}
+		fixture.FactControl(t, fixture.New(t, "fact-binding"))
 	})
 }
 
@@ -1314,27 +1013,31 @@ func TestNoSkipCalls(t *testing.T) {
 			t.Fatal("cannot locate this package's own source")
 		}
 		directory := filepath.Dir(thisFile)
-		entries, err := os.ReadDir(directory)
-		if err != nil {
-			t.Fatalf("cannot read this package: %v", err)
-		}
-		for _, entry := range entries {
-			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
-				continue
-			}
-			path := filepath.Join(directory, entry.Name())
-			problems, err := skipProblems(path, harness.ReadFile(t, path))
+		// The fixture package is scanned too: a case stops failing because it skipped by moving
+		// its code across the boundary, and the prohibition is the suite's, not one package's.
+		for _, scanned := range []string{directory, filepath.Join(directory, "fixture")} {
+			entries, err := os.ReadDir(scanned)
 			if err != nil {
-				t.Fatalf("cannot parse %s: %v", path, err)
+				t.Fatalf("cannot read %s: %v", scanned, err)
 			}
-			for _, problem := range problems {
-				t.Errorf("%s", problem)
+			for _, entry := range entries {
+				if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
+					continue
+				}
+				path := filepath.Join(scanned, entry.Name())
+				problems, err := skipProblems(path, harness.ReadFile(t, path))
+				if err != nil {
+					t.Fatalf("cannot parse %s: %v", path, err)
+				}
+				for _, problem := range problems {
+					t.Errorf("%s", problem)
+				}
 			}
 		}
 	})
 }
 
-// TestSkipScan is the control for the package scan. It feeds the scanner sources with the three
+// TestSkipScan is the control for the suite's source scan. It feeds the scanner sources with the three
 // ways a skip can be written and one clean source, and requires the first three to be reported
 // and the last to pass. Without it, "no skip calls" would be a claim about a scanner nobody had
 // tested with a skip in it.
