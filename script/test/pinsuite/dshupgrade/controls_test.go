@@ -2,7 +2,6 @@ package dshupgrade
 
 import (
 	"bytes"
-	"encoding/json"
 	"go/ast"
 	"go/parser"
 	"go/printer"
@@ -16,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/eventlog"
+	fx "github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/fixture"
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
 )
 
@@ -25,6 +25,11 @@ import (
 // None of them runs the entry point, and all five stay green under the witness
 // stub -- which is why they are witnessed by mutating the rule they check
 // instead (see the mutation table in the PR).
+//
+// The bodies that need the fixture -- the PATH boundary, the docker state's shape, the
+// persona probes and the case path's refusals -- live in dshupgrade/fixture, because a
+// row can no longer construct the case path or the forged suite they are about. Each is
+// one line below and still one case.
 
 // skipSelectors are the testing.T methods and harness helpers that stop a case
 // without failing it. The scan looks for the selector, not for a call: `skip :=
@@ -79,13 +84,14 @@ func TestNoSkipCalls(t *testing.T) {
 		// The PATH boundary is this case's other half: a fake that is offline cannot
 		// reach the network, and a case whose PATH is closed cannot reach a host program
 		// that is neither the fixture nor a declared tool.
-		requireClosedPath(t)
+		fx.ClosedPathControl(t)
 		// And the state file's shape: a decoder that accepts `{}` makes "no state left
 		// behind" green over a state file the fixture never wrote.
-		requireDockerStateShapes(t)
+		fx.DockerStateControl(t)
 		// And that the fixture's own claim -- every fixture call is recorded -- is a fact
-		// this suite checks. `rm` recorded nothing until a mutation found it.
-		requireEveryPersonaRecorded(t)
+		// this suite checks. `rm` recorded nothing until a mutation found it. The case
+		// path's refusal table is exercised inside it, before the probes.
+		fx.PersonaControl(t)
 	})
 }
 
@@ -224,48 +230,7 @@ func TestEventLogControl(t *testing.T) {
 		if _, err := eventlog.Read(empty); err != nil {
 			t.Fatalf("an empty log must read as no events, not as a defect: %v", err)
 		}
-		publication := eventlog.Event{Kind: eventlog.KindAVMPin, Value: json.RawMessage(`["dsh-upgrade --project /nowhere"]`)}
-		if problems := scratchProblems(t, []eventlog.Event{publication}, "/nowhere"); len(problems) != 1 ||
-			!strings.Contains(problems[0], "named no scratch directory") {
-			t.Fatalf("a log without a scratch was accepted: %v", problems)
-		}
-		// The survival direction is exercised over an absolute scratch under a
-		// temporary root, in exactly the shape a row passes: a directory that exists,
-		// named by an event as a full path. A control built from a relative name would
-		// pass while measuring nothing -- which is the defect this accessor had.
-		root := t.TempDir()
-		named := eventlog.Event{Kind: eventlog.KindPNPM, Value: json.RawMessage(
-			`{"args": [], "cwd": "` + root + `/dsh-upgrade.7", "env": {}}`)}
-		// Gone.
-		if problems := scratchProblems(t, []eventlog.Event{named}, root); len(problems) != 0 {
-			t.Fatalf("a scratch that is gone must read as gone: %v", problems)
-		}
-		// Survived.
-		survivor := filepath.Join(root, "dsh-upgrade.7")
-		if err := os.MkdirAll(survivor, 0o755); err != nil {
-			t.Fatalf("cannot create the control's scratch: %v", err)
-		}
-		problems := scratchProblems(t, []eventlog.Event{named}, root)
-		if len(problems) != 1 || !strings.Contains(problems[0], "survived") ||
-			!strings.Contains(problems[0], survivor) {
-			t.Fatalf("a surviving scratch was accepted, or the path is not the run's: %v", problems)
-		}
-		// Two entries for two scratches, one entry for one named twice, and the entries
-		// are absolute: a dedupe by basename, or a relative entry, is the defect this
-		// accessor had.
-		other := eventlog.Event{Kind: eventlog.KindPNPM, Value: json.RawMessage(
-			`{"args": [], "cwd": "` + root + `/dsh-upgrade.8", "env": {}}`)}
-		if got := observedScratch(t, []eventlog.Event{named, other}, root); len(got) != 2 {
-			t.Fatalf("two scratches are %d entries, want two: %v", len(got), got)
-		}
-		if got := observedScratch(t, []eventlog.Event{named, named}, root); len(got) != 1 {
-			t.Fatalf("one scratch named twice is %d entries, want one: %v", len(got), got)
-		}
-		for _, path := range observedScratch(t, []eventlog.Event{named}, root) {
-			if !filepath.IsAbs(path) || path != survivor {
-				t.Fatalf("the entry is %q, want the absolute %q", path, survivor)
-			}
-		}
+		fx.ScratchControl(t)
 	})
 }
 
@@ -273,44 +238,7 @@ func TestEventLogControl(t *testing.T) {
 // two lines of each kind, a relative path, and a prefix that appears mid-line.
 func TestOwnerLinesControl(t *testing.T) {
 	runCase(t, func(t *testing.T) {
-		rows := []struct {
-			name     string
-			output   string
-			retained string
-			owner    string
-			problems []string
-		}{
-			{"none", "==> pinned @deepseek-ai/dsh@0.1.5-rc.2\n", "", "", nil},
-			{"one-of-each", "recovery material retained at /a/b\nowner scratch retained at /c/d\n", "/a/b", "/c/d", nil},
-			{"two-retained", "recovery material retained at /a/b\nrecovery material retained at /c/d\n", "", "",
-				[]string{`two "recovery material retained at " lines must be refused`}},
-			{"two-owners", "owner scratch retained at /a/b\nowner scratch retained at /c/d\n", "", "",
-				[]string{`two "owner scratch retained at " lines must be refused`}},
-			{"relative", "recovery material retained at a/b\n", "", "",
-				[]string{"does not name an absolute directory"}},
-			{"mid-line", "note: recovery material retained at /a/b\n", "", "", nil},
-			{"cleanup", "owner scratch cleanup failed (directory not empty; /e/f left behind)\n", "", "", nil},
-		}
-		for _, row := range rows {
-			report, problems := ownerLines(row.output)
-			if row.name == "cleanup" {
-				if len(report.cleanup) != 1 || !strings.Contains(report.cleanup[0], "/e/f left behind") {
-					t.Fatalf("the cleanup line was not read: %+v", report)
-				}
-				continue
-			}
-			if len(row.problems) == 0 && (report.retained != row.retained || report.owner != row.owner) {
-				t.Fatalf("%s: report %+v, want retained %q owner %q", row.name, report, row.retained, row.owner)
-			}
-			if len(problems) != len(row.problems) {
-				t.Fatalf("%s: problems %v, want %v", row.name, problems, row.problems)
-			}
-			for index, want := range row.problems {
-				if !strings.Contains(problems[index], want) {
-					t.Fatalf("%s: problem %q, want %q", row.name, problems[index], want)
-				}
-			}
-		}
+		fx.OwnerLinesControl(t)
 	})
 }
 
@@ -378,11 +306,11 @@ func TestFixtureToolsAreOffline(t *testing.T) {
 		}
 
 		// The PATH boundary is this case's other half.
-		requireClosedPath(t)
-		requireDockerStateShapes(t)
+		fx.ClosedPathControl(t)
+		fx.DockerStateControl(t)
 		// And that the fixture's own claim -- every fixture call is recorded -- is a fact
 		// this suite checks. `rm` recorded nothing until a mutation found it.
-		requireEveryPersonaRecorded(t)
+		fx.PersonaControl(t)
 
 		// The control rows for the source scan.
 		rows := []struct {

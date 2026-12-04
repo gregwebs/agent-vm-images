@@ -1,23 +1,22 @@
-package dshupgrade
+package fixture
 
 import (
-	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
-	"testing"
 	"time"
 
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/eventlog"
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
 )
 
-// invocation is one call of the shipped entry point: its argv, the fixture mode
-// and seam that shape the run, the gate it is configured with, and the few
-// environment values the row itself overrides.
-type invocation struct {
+// Call is one call of the shipped entry point: its argv, the fixture mode and seam that
+// shape the run, the gate it is configured with, and the few environment values the row
+// itself overrides. A row builds it with Case.Call and the methods below; every word and
+// value goes through the case's own rule when the child is built.
+type Call struct {
 	args     []string
 	mode     string
 	gate     string
@@ -28,10 +27,67 @@ type invocation struct {
 	unset    []string
 }
 
-// outcome is what a row may assert on: only values the funnel validated. A row
-// that read the child's process or a file the fixture wrote directly would be
-// able to assert on evidence the funnel never checked.
-type outcome struct {
+// Call starts a call with the fixture's defaults. A word or value may carry CaseToken
+// (see Name); it is resolved when the child is built, never before.
+func (f *Case) Call() *Call { return &Call{} }
+
+// Args are the words after the entry point.
+func (c *Call) Args(words ...string) *Call {
+	c.args = append(c.args, words...)
+	return c
+}
+
+// Mode is the fixture mode that shapes the run.
+func (c *Call) Mode(mode string) *Call {
+	c.mode = mode
+	return c
+}
+
+// Gate is the focused consumer harness the run is configured with; empty means "positive".
+func (c *Call) Gate(gate string) *Call {
+	c.gate = gate
+	return c
+}
+
+// Seams are the fixture's own pause and injection words.
+func (c *Call) Seams(seams string) *Call {
+	c.seams = seams
+	return c
+}
+
+// Upstream is the fake registry's reply shape.
+func (c *Call) Upstream(upstream string) *Call {
+	c.upstream = upstream
+	return c
+}
+
+// In is the child's working directory; empty means the repository root, as the Python
+// suite ran every invocation.
+func (c *Call) In(dir string) *Call {
+	c.cwd = dir
+	return c
+}
+
+// Env sets one variable for this call only. The case's own environment is copied first,
+// and the call's value wins.
+func (c *Call) Env(name, value string) *Call {
+	if c.env == nil {
+		c.env = map[string]string{}
+	}
+	c.env[name] = value
+	return c
+}
+
+// Unset removes variables from this call's environment only.
+func (c *Call) Unset(names ...string) *Call {
+	c.unset = append(c.unset, names...)
+	return c
+}
+
+// Outcome is what a row may assert on: only values the funnel validated. A row reads the
+// status, the combined output and the event readers in evidence.go; it does not get the
+// child's process, a record path or a raw log.
+type Outcome struct {
 	status int
 	output string
 	events []eventlog.Event
@@ -41,7 +97,13 @@ type outcome struct {
 	entryPoint string
 }
 
-// run starts the entry point and waits for it, then validates before returning:
+// Status is the child's exit status.
+func (o Outcome) Status() int { return o.status }
+
+// Output is the child's combined stdout and stderr, which every row's diagnostics read.
+func (o Outcome) Output() string { return o.output }
+
+// Run starts the entry point and waits for it, then validates before returning:
 //
 //  1. every event line decodes, its kind is known and its role belongs to it;
 //  2. no violation event -- the message is the failure, whatever the status was;
@@ -54,45 +116,49 @@ type outcome struct {
 // file than the one `os.Lstat` saw. Existence alone would be wrong -- the capture
 // is never cleared between invocations, as in the Python suite, so a second leg of
 // one case would otherwise see the first leg's log and believe it published.
-func (f *caseFixture) run(inv invocation) outcome {
+func (f *Case) Run(call *Call) Outcome {
 	f.t.Helper()
 	f.prepareRun()
-	spec, _ := f.spec(inv)
+	spec, argv := f.spec(call)
 	result := harness.Run(f.t, spec)
-	f.validate(result.Output, inv, f.createdCopies())
-	return f.outcome(result.Status, result.Output, inv)
+	f.validate(result.Output, call, f.createdCopies())
+	return f.outcome(result.Status, result.Output, argv)
 }
 
-// runUntilPaused starts the entry point and delivers SIGTERM at the window the
+// RunUntilPaused starts the entry point and delivers SIGTERM at the window the
 // seam names.
 //
 // The fixture seam blocks at the named phase and is released by the delivered
 // signal, never by a timer (#248): the row cannot pass by racing a sleep, and a
 // seam that never fired fails the run instead of publishing.
-func (f *caseFixture) runUntilPaused(inv invocation) outcome {
+func (f *Case) RunUntilPaused(call *Call) Outcome {
 	f.t.Helper()
-	return f.runUntil(inv, func(process *harness.Process) bool {
+	return f.runUntil(call, func(process *harness.Process) bool {
 		return strings.Contains(process.Output(), "avm-pin-fixture: paused at ")
 	}, "the fixture seam never paused")
 }
 
-// runUntilMarker starts the entry point and releases it at the marker path the
-// case's row asks for: a manager or nested manager that has started and written
-// its own pid.
-func (f *caseFixture) runUntilMarker(inv invocation, marker string, what string) outcome {
+// RunUntilMarker starts the entry point and releases it at the marker the case names: a
+// manager or nested manager that has started and written its own pid. The marker is a
+// case-relative name, so the row names the file it later reads with ReadPid.
+func (f *Case) RunUntilMarker(call *Call, marker string, what string) Outcome {
 	f.t.Helper()
-	return f.runUntil(inv, func(process *harness.Process) bool {
-		_, err := os.Lstat(marker)
+	path, ok := f.own(f.t, marker, beingCreated).usable(f.t, f, "the marker the run waits for is not usable")
+	if !ok {
+		return Outcome{}
+	}
+	return f.runUntil(call, func(process *harness.Process) bool {
+		_, err := os.Lstat(path)
 		return err == nil
 	}, what)
 }
 
 // runUntil is the one place a case interrupts a running invocation: wait for a
 // condition a live child is supposed to produce, then TERM it and take its status.
-func (f *caseFixture) runUntil(inv invocation, ready func(*harness.Process) bool, missing string) outcome {
+func (f *Case) runUntil(call *Call, ready func(*harness.Process) bool, missing string) Outcome {
 	f.t.Helper()
 	f.prepareRun()
-	spec, _ := f.spec(inv)
+	spec, argv := f.spec(call)
 	process := harness.Start(f.t, spec)
 	deadline := time.Now().Add(120 * time.Second)
 	reached := false
@@ -112,8 +178,8 @@ func (f *caseFixture) runUntil(inv invocation, ready func(*harness.Process) bool
 	}
 	process.Signal(syscall.SIGTERM)
 	result := process.Wait(f.t)
-	f.validate(result.Output, inv, f.createdCopies())
-	return f.outcome(result.Status, result.Output, inv)
+	f.validate(result.Output, call, f.createdCopies())
+	return f.outcome(result.Status, result.Output, argv)
 }
 
 // cleanDockerState is the fake docker client's state before anything ran. The
@@ -127,7 +193,7 @@ const dockerStateFile = "docker.json"
 // prepareRun resets the two pieces of state every invocation starts from: the
 // event log and the fake docker client's state. It returns whether the capture
 // path already held a copy log, which is half of the "this run published" test.
-func (f *caseFixture) prepareRun() {
+func (f *Case) prepareRun() {
 	f.t.Helper()
 	if err := os.WriteFile(f.log, nil, 0o644); err != nil {
 		f.t.Fatalf("cannot truncate the event log: %v", err)
@@ -144,40 +210,47 @@ func (f *caseFixture) prepareRun() {
 }
 
 // spec is the child: the shipped entry point, under the case's environment plus
-// this invocation's own edits.
-func (f *caseFixture) spec(inv invocation) (harness.Spec, []string) {
+// this call's own edits. Every argv word, environment value and working directory is
+// resolved here through the case's own rule, so a token a row wrote becomes a path only
+// for the child that needs one.
+func (f *Case) spec(call *Call) (harness.Spec, []string) {
 	f.t.Helper()
 	environment := map[string]string{}
 	for name, value := range f.env {
-		environment[name] = value
+		environment[name] = f.tokenPath(f.t, value, "the case will not resolve an environment value")
 	}
-	for name, value := range inv.env {
-		environment[name] = value
+	for name, value := range call.env {
+		environment[name] = f.tokenPath(f.t, value, "the call will not resolve an environment value")
 	}
-	gate := inv.gate
+	gate := call.gate
 	if gate == "" {
 		gate = "positive"
 	}
-	environment["DSH_TEST_MODE"] = inv.mode
+	environment["DSH_TEST_MODE"] = call.mode
 	environment["AVM_FAKE_CASE"] = gate
-	environment["DSH_TEST_UPSTREAM"] = inv.upstream
-	environment["AVM_PIN_FIXTURE_SEAMS"] = inv.seams
-	dir := inv.cwd
+	environment["DSH_TEST_UPSTREAM"] = call.upstream
+	environment["AVM_PIN_FIXTURE_SEAMS"] = call.seams
+	dir := call.cwd
 	if dir == "" {
 		// The Python suite ran every invocation from the repository root, and the
 		// relative-path rule is about exactly that difference.
 		dir = harness.Repository(f.t)
+	} else {
+		dir = f.tokenPath(f.t, dir, "the call will not resolve its working directory")
 	}
-	argv := append([]string{"/bin/bash", filepath.Join(f.prefix, "upgrade-dsh.sh")}, inv.args...)
-	unset := append([]string{}, inv.unset...)
-	for name := range inv.env {
+	argv := []string{"/bin/bash", filepath.Join(f.prefix, "upgrade-dsh.sh")}
+	for index, word := range call.args {
+		argv = append(argv, f.tokenPath(f.t, word, "the call will not resolve argument "+strconv.Itoa(index+1)))
+	}
+	unset := append([]string{}, call.unset...)
+	for name := range call.env {
 		unset = append(unset, name)
 	}
 	return harness.Spec{Argv: argv, Dir: dir, Env: environment, Unset: unset, Clean: true, Combined: true}, argv
 }
 
 // validate is the funnel's four rules, in order.
-func (f *caseFixture) validate(output string, inv invocation, published bool) {
+func (f *Case) validate(output string, call *Call, published bool) {
 	f.t.Helper()
 	log, err := eventlog.Read(f.log)
 	if err != nil {
@@ -199,7 +272,7 @@ func (f *caseFixture) validate(output string, inv invocation, published bool) {
 // invocation's mode: a case that substituted the trivial harness must not be
 // satisfied by the real harness's line, and a case that left the real harness in
 // place is not satisfied by the fixture's.
-func (f *caseFixture) gateSuccessLine() string {
+func (f *Case) gateSuccessLine() string {
 	body := harness.ReadFile(f.t, filepath.Join(f.root, "script/test/standard-node-consumers.sh"))
 	if strings.Contains(string(body), "fast-gate-consumers:") {
 		return "fast-gate-consumers:"
@@ -207,25 +280,27 @@ func (f *caseFixture) gateSuccessLine() string {
 	return "standard-node-consumers: dsh PASS"
 }
 
-// outcome reads the log and returns the validated values.
-func (f *caseFixture) outcome(status int, output string, inv invocation) outcome {
+// outcome reads the log and returns the validated values. The argv is the child's own, with
+// every token resolved: the entry point a refusal row compares against is what the policy
+// handed the recorder, not what the row typed.
+func (f *Case) outcome(status int, output string, argv []string) Outcome {
 	f.t.Helper()
 	log, err := eventlog.Read(f.log)
 	if err != nil {
 		f.t.Fatalf("%v", err)
 	}
-	return outcome{status: status, output: output, events: log.Events, entryPoint: f.entryPointOf(inv.args)}
+	return Outcome{status: status, output: output, events: log.Events, entryPoint: f.entryPointOf(argv[2:])}
 }
 
 // copiesLog is the publication's own record of what it copied, at the path the
 // environment names.
-func (f *caseFixture) copiesLog() string { return filepath.Join(f.capture, "copies.log") }
+func (f *Case) copiesLog() string { return filepath.Join(f.capture, "copies.log") }
 
 // createdCopies reports whether this run's publication created the copy log: the
 // path is present now, and either it was absent before the run or it is a
 // different file than the one `os.Lstat` saw then. Existence alone would be
 // wrong, because the capture is never cleared between invocations.
-func (f *caseFixture) createdCopies() bool {
+func (f *Case) createdCopies() bool {
 	after, err := os.Lstat(f.copiesLog())
 	if err != nil {
 		return false
@@ -236,15 +311,14 @@ func (f *caseFixture) createdCopies() bool {
 	return !os.SameFile(f.copiesBefore, after)
 }
 
-// requireAbsent is an `os.Lstat` at a path: it must not be there, and any error
-// other than "not there" is a fixture failure.
-func requireAbsent(t *testing.T, path string) {
-	t.Helper()
-	_, err := os.Lstat(path)
-	if err == nil {
-		t.Fatalf("%s is there, and it must not be", path)
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("cannot inspect %s: %v", path, err)
-	}
+// entryPointArgv is the argv the policy hands the recorder: `dsh-upgrade --project
+// <prefix>` and then the caller's own arguments. A case knows it because it builds it,
+// so the refusal rows can require the recorder was invoked *that* way and no other.
+func (f *Case) entryPointArgv(args []string) []string {
+	return append([]string{"dsh-upgrade", "--project", f.prefix}, args...)
+}
+
+// entryPointOf is that argv as the recorder joins it.
+func (f *Case) entryPointOf(args []string) string {
+	return strings.Join(f.entryPointArgv(args), " ")
 }

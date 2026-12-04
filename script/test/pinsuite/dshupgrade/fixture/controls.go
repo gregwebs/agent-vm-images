@@ -1,6 +1,7 @@
-package dshupgrade
+package fixture
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,7 +15,19 @@ import (
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
 )
 
-// requireClosedPath is the case's PATH boundary, proved rather than assumed.
+// The controls live here because a row can no longer construct the values they are about:
+// a case path, a case fixture or a suite root. Each is one line from the row that keeps its
+// case, and each still counts once toward the floor.
+//
+// The discipline the rows below keep is the one that made them work:
+//
+//   - a proof derives its subject from the value under test, never from a name typed a
+//     second time;
+//   - a refusal names the operation that met it, so a row about the constructor cannot pass
+//     on the write's sentence and a row about the write cannot pass on the constructor's;
+//   - the mutation each row is witnessed by reddens only that row.
+
+// ClosedPathControl is the case's PATH boundary, proved rather than assumed.
 //
 // The PATH a case hands its children has exactly one element, the case's own bin
 // directory. Every name the fixture answers and every host program the suite needs is
@@ -22,9 +35,9 @@ import (
 // That is the property: an open PATH let a host `npx` run four times, once on a leg
 // that asserts no fixture-mediated child started, and no list named it because the list only
 // enumerated what it expected.
-func requireClosedPath(t *testing.T) {
+func ClosedPathControl(t *testing.T) {
 	t.Helper()
-	fixture := newCase(t, "path-boundary")
+	fixture := New(t, "path-boundary")
 	path := fixture.env["PATH"]
 	if fields := strings.Split(path, string(os.PathListSeparator)); len(fields) != 1 {
 		t.Fatalf("the case's PATH has %d elements (%q), want exactly one", len(fields), path)
@@ -116,12 +129,12 @@ func requireClosedPath(t *testing.T) {
 	}
 }
 
-// TestDockerStateShapes is the control for requireClean's shape check: `{}`, a file
-// missing one member, `{"containers":[]}`, an empty file and malformed JSON are all
-// refused, each naming what is wrong.
-func requireDockerStateShapes(t *testing.T) {
+// DockerStateControl is the control for requireClean's shape check: `{}`, a file missing one
+// member, `{"containers":[]}`, an empty file and malformed JSON are all refused, each naming
+// what is wrong.
+func DockerStateControl(t *testing.T) {
 	t.Helper()
-	fixture := newCase(t, "state-shapes")
+	fixture := New(t, "state-shapes")
 	rows := []struct {
 		name  string
 		body  string
@@ -255,7 +268,7 @@ type personaCall struct {
 // environment plus the call's own, and nothing else. The call is validated here, once,
 // and the Spec this returns is the one that runs -- a row cannot stage against one
 // value and run another, because the row is built once.
-func (c personaCall) spec(r reporter, fixture *caseFixture, persona string) harness.Spec {
+func (c personaCall) spec(r reporter, fixture *Case, persona string) harness.Spec {
 	r.Helper()
 	argv := make([]string, 0, len(c.argv)+1)
 	argv = append(argv, filepath.Join(fixture.tools, persona))
@@ -291,7 +304,7 @@ func (c personaCall) spec(r reporter, fixture *caseFixture, persona string) harn
 // hand inside this package is therefore inert -- the string it holds is never executed --
 // a path built for another case is refused here, and a literal has to be reviewed in
 // probeLiterals.
-func callText(r reporter, active *caseFixture, persona, position string, value probeValue) string {
+func callText(r reporter, active *Case, persona, position string, value probeValue) string {
 	r.Helper()
 	switch typed := value.(type) {
 	case casePath:
@@ -322,18 +335,18 @@ type personaProbeRow struct {
 	// casePath that verified itself when it was made and verifies again when it is used,
 	// and every staging write goes through the fixture with one, so nothing is written
 	// before the path that names it is verified in the case doing the write.
-	call func(t *testing.T, fixture *caseFixture) personaCall
+	call func(t *testing.T, fixture *Case) personaCall
 	// before asserts the call's precondition immediately before it runs, so an answer
 	// that did nothing is distinguishable from one that did the work whatever the
 	// staging left behind.
-	before func(t *testing.T, fixture *caseFixture)
+	before func(t *testing.T, fixture *Case)
 	// status is what the answered call exits with. Every persona here answers with 0,
 	// which is exactly what a discarded result used to hide: npm, cp and docker each
 	// recorded an event and exited 1, and the row passed.
 	status int
 	// check is what the answered call must have done to the case's files. Nil where the
 	// status is the whole evidence.
-	check func(t *testing.T, fixture *caseFixture)
+	check func(t *testing.T, fixture *Case)
 }
 
 // probeSource is the file the copying and removing probes stage. A check reads the
@@ -347,7 +360,7 @@ const probeSource = "persona probe source\n"
 var personaProbe = map[string]personaProbeRow{
 	// The manager records its version check and prints it; it hands over to nothing.
 	"pnpm-fixture": {
-		call: func(t *testing.T, fixture *caseFixture) personaCall {
+		call: func(t *testing.T, fixture *Case) personaCall {
 			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{probeLiteral("--version")}}
 		},
 	},
@@ -357,7 +370,7 @@ var personaProbe = map[string]personaProbeRow{
 	// the dist-tags reply was answered and recorded; nothing about a real npm, which this
 	// suite never runs.
 	"npm": {
-		call: func(t *testing.T, fixture *caseFixture) personaCall {
+		call: func(t *testing.T, fixture *Case) personaCall {
 			dir := fixture.own(t, "persona-probe/npm", beingCreated)
 			fixture.mkdir(t, dir)
 			fixture.write(t, fixture.own(t, "persona-probe/npm/package.json", beingCreated), []byte(`{"private": true}`))
@@ -381,7 +394,7 @@ var personaProbe = map[string]personaProbeRow{
 	// argument. The row proves the version answer was recorded, not that anything was
 	// compiled -- the fixture refuses a build by design.
 	"go": {
-		call: func(t *testing.T, fixture *caseFixture) personaCall {
+		call: func(t *testing.T, fixture *Case) personaCall {
 			binary := fixture.own(t, "persona-probe/go/consumer-binary", beingCreated)
 			fixture.write(t, binary, []byte("fixture consumer binary\n"))
 			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{probeLiteral("version"), binary}}
@@ -390,7 +403,7 @@ var personaProbe = map[string]personaProbeRow{
 	// git answers `status` with no output and no repository work: the row proves the
 	// status role was recorded under the persona's own kind.
 	"git": {
-		call: func(t *testing.T, fixture *caseFixture) personaCall {
+		call: func(t *testing.T, fixture *Case) personaCall {
 			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{probeLiteral("status")}}
 		},
 	},
@@ -399,19 +412,19 @@ var personaProbe = map[string]personaProbeRow{
 	// before the copy: a destination the row had already filled would let a no-op copy
 	// hold the expected bytes. It does not prove the product stages anything.
 	"cp": {
-		call: func(t *testing.T, fixture *caseFixture) personaCall {
+		call: func(t *testing.T, fixture *Case) personaCall {
 			source := fixture.own(t, "persona-probe/cp/source.txt", beingCreated)
 			fixture.write(t, source, []byte(probeSource))
 			destination := fixture.own(t, "persona-probe/cp/destination.txt", beingCreated)
 			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{source, destination}}
 		},
-		before: func(t *testing.T, fixture *caseFixture) {
+		before: func(t *testing.T, fixture *Case) {
 			destination := fixture.own(t, "persona-probe/cp/destination.txt", beingCreated)
 			if fixture.present(t, destination) {
 				t.Fatalf("the cp probe's destination %s already exists before the copy: a copy that did nothing would hold whatever it holds", destination.text())
 			}
 		},
-		check: func(t *testing.T, fixture *caseFixture) {
+		check: func(t *testing.T, fixture *Case) {
 			destination := fixture.own(t, "persona-probe/cp/destination.txt", beingCreated)
 			if copied := string(fixture.read(t, destination)); copied != probeSource {
 				t.Fatalf("the cp probe's destination holds %q, not the source %q it was asked to copy", copied, probeSource)
@@ -423,18 +436,18 @@ var personaProbe = map[string]personaProbeRow{
 	// outside it. `-f` exits 0 whether or not the path exists, which is why the file must
 	// be there before the call and gone after it.
 	"rm": {
-		call: func(t *testing.T, fixture *caseFixture) personaCall {
+		call: func(t *testing.T, fixture *Case) personaCall {
 			victim := fixture.own(t, "persona-probe/rm/scratch.txt", beingCreated)
 			fixture.write(t, victim, []byte(probeSource))
 			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{probeLiteral("-f"), victim}}
 		},
-		before: func(t *testing.T, fixture *caseFixture) {
+		before: func(t *testing.T, fixture *Case) {
 			victim := fixture.own(t, "persona-probe/rm/scratch.txt", beingCreated)
 			if !fixture.present(t, victim) {
 				t.Fatalf("the rm probe's file %s is already gone before the call: a removal that did nothing would be unobservable", victim.text())
 			}
 		},
-		check: func(t *testing.T, fixture *caseFixture) {
+		check: func(t *testing.T, fixture *Case) {
 			victim := fixture.own(t, "persona-probe/rm/scratch.txt", beingCreated)
 			if fixture.present(t, victim) {
 				t.Fatalf("the rm probe's file %s survived: the recorder fired and the removal did nothing", victim.text())
@@ -445,7 +458,7 @@ var personaProbe = map[string]personaProbeRow{
 	// reads the case's own state file. The row proves the recorder fired and the
 	// handover answered `context show`; it does not prove a daemon ran.
 	"docker": {
-		call: func(t *testing.T, fixture *caseFixture) personaCall {
+		call: func(t *testing.T, fixture *Case) personaCall {
 			fixture.write(t, fixture.statePath(t), []byte(cleanDockerState))
 			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{probeLiteral("context"), probeLiteral("show")}}
 		},
@@ -454,7 +467,7 @@ var personaProbe = map[string]personaProbeRow{
 	// execs the real interpreter for `-c pass`. The row proves the recorder fired and the
 	// handover ran; it does not prove anything about the fake's oracle.
 	"python3": {
-		call: func(t *testing.T, fixture *caseFixture) personaCall {
+		call: func(t *testing.T, fixture *Case) personaCall {
 			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{probeLiteral("-c"), probeLiteral("pass")}}
 		},
 	},
@@ -462,7 +475,7 @@ var personaProbe = map[string]personaProbeRow{
 	// help and exits 0 for `--help`. The row proves the recorder fired and the writer
 	// answered; it does not prove a pin was written.
 	"avm-pin": {
-		call: func(t *testing.T, fixture *caseFixture) personaCall {
+		call: func(t *testing.T, fixture *Case) personaCall {
 			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{probeLiteral("--help")}}
 		},
 	},
@@ -471,7 +484,7 @@ var personaProbe = map[string]personaProbeRow{
 	// created, so the bash handover runs without a build: the row proves the recorder and
 	// the handover, not the adapter.
 	"recipe-build": {
-		call: func(t *testing.T, fixture *caseFixture) personaCall {
+		call: func(t *testing.T, fixture *Case) personaCall {
 			adapter := fixture.own(t, "persona-probe/recipe-build/adapter.sh", beingCreated)
 			fixture.write(t, adapter, []byte("#!/usr/bin/env bash\nset -euo pipefail\nprintf 'fixture adapter\\n'\n"))
 			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{adapter}}
@@ -522,9 +535,7 @@ func tableNames[V any](table map[string]V) []string {
 	return names
 }
 
-// requirePathRefusals is the negative table over the case path: every way a probe path
-// was found to escape in review, each with the refusal this package now gives it. A rule
-// requirePathRefusals is the negative table over the case path: every way a probe path
+// PathRefusalsControl is the negative table over the case path: every way a probe path
 // was found to escape in review, each with the refusal this package now gives it. A rule
 // stated only in a comment is what failed here three times, so the cases are the rule --
 // and each case that was once accepted is a row, not prose.
@@ -533,11 +544,11 @@ func tableNames[V any](table map[string]V) []string {
 // one a row would get. Where the point is that nothing happened, the row attempts the
 // prohibited operation through the value that must be refused and then proves the target
 // untouched -- an absence check over an attempt that never happened proves nothing.
-func requirePathRefusals(t *testing.T) {
+func PathRefusalsControl(t *testing.T) {
 	t.Helper()
-	fixture := newCase(t, "path-refusals")
+	fixture := New(t, "path-refusals")
 	home := fixture.resolvedRoot(t)
-	sibling := newCase(t, "path-refusals-sibling")
+	sibling := New(t, "path-refusals-sibling")
 	siblingVictim := sibling.own(t, "victim.txt", beingCreated)
 	sibling.write(t, siblingVictim, []byte("sibling bytes"))
 	outside := t.TempDir()
@@ -567,7 +578,7 @@ func requirePathRefusals(t *testing.T) {
 	// derives its subject from one of these rather than from a name typed again.
 	escape := casePath{fixture: fixture, relative: "../staging"}
 	escapeTarget := filepath.Join(home, escape.text())
-	forged := &caseFixture{root: outside}
+	forged := &Case{root: outside}
 	forgedStaging := casePath{fixture: forged, relative: "staging"}
 	forgedStagingTarget := filepath.Join(forged.root, forgedStaging.text())
 	dangling := casePath{fixture: fixture, relative: "dangling"}
@@ -760,7 +771,7 @@ func requirePathRefusals(t *testing.T) {
 		{
 			"own-missing-root", []string{"the case will not construct the path", "must exist and resolve"},
 			func(r reporter) {
-				(&caseFixture{root: filepath.Join(outside, "missing-root")}).own(r, "child", beingCreated)
+				(&Case{root: filepath.Join(outside, "missing-root")}).own(r, "child", beingCreated)
 			},
 			nil,
 		},
@@ -867,20 +878,19 @@ func linkTarget(t *testing.T, p casePath) string {
 	return target
 }
 
-// requireEveryPersonaRecorded is the control that makes the fixture's own claim true:
-// `every fixture call is recorded` (fixture.go's header) is a fact this checks, not a
-// sentence it repeats. Each persona in the registry is invoked once with a call it
-// answers, built from paths the case verified it owns, and that call must exit with the
-// status the answer has and leave exactly one event, the persona's own. `rm` was the
-// counterexample twice: it exec'd the real program and recorded nothing, then recorded a
-// call whose probe named a fixed path no case owned.
-func requireEveryPersonaRecorded(t *testing.T) {
+// PersonaControl is the control that makes the fixture's own claim true: `every fixture
+// call is recorded` is a fact this checks, not a sentence it repeats. Each persona in the
+// registry is invoked once with a call it answers, built from paths the case verified it
+// owns, and that call must exit with the status the answer has and leave exactly one event,
+// the persona's own. `rm` was the counterexample twice: it exec'd the real program and
+// recorded nothing, then recorded a call whose probe named a fixed path no case owned.
+func PersonaControl(t *testing.T) {
 	t.Helper()
 	requirePersonaTablesAgree(t)
 	// The grammar the rows are written in is exercised before the rows: a probe path that
 	// escapes has to be refused, not merely unrepresentable.
-	requirePathRefusals(t)
-	fixture := newCase(t, "persona-events")
+	PathRefusalsControl(t)
+	fixture := New(t, "persona-events")
 	for _, persona := range fixturenames.Personas {
 		harness.WriteFile(t, fixture.log, nil)
 		row := personaProbe[persona]
@@ -919,6 +929,100 @@ func requireEveryPersonaRecorded(t *testing.T) {
 		}
 		if row.check != nil {
 			row.check(t, fixture)
+		}
+	}
+}
+
+// OwnerLinesControl is the control over the owner-line accessor: zero, one and two
+// lines of each kind, a relative path, and a prefix that appears mid-line.
+func OwnerLinesControl(t *testing.T) {
+	t.Helper()
+	rows := []struct {
+		name     string
+		output   string
+		retained string
+		owner    string
+		problems []string
+	}{
+		{"none", "==> pinned @deepseek-ai/dsh@0.1.5-rc.2\n", "", "", nil},
+		{"one-of-each", "recovery material retained at /a/b\nowner scratch retained at /c/d\n", "/a/b", "/c/d", nil},
+		{"two-retained", "recovery material retained at /a/b\nrecovery material retained at /c/d\n", "", "",
+			[]string{`two "recovery material retained at " lines must be refused`}},
+		{"two-owners", "owner scratch retained at /a/b\nowner scratch retained at /c/d\n", "", "",
+			[]string{`two "owner scratch retained at " lines must be refused`}},
+		{"relative", "recovery material retained at a/b\n", "", "",
+			[]string{"does not name an absolute directory"}},
+		{"mid-line", "note: recovery material retained at /a/b\n", "", "", nil},
+		{"cleanup", "owner scratch cleanup failed (directory not empty; /e/f left behind)\n", "", "", nil},
+	}
+	for _, row := range rows {
+		report, problems := ownerLines(row.output)
+		if row.name == "cleanup" {
+			if len(report.cleanup) != 1 || !strings.Contains(report.cleanup[0], "/e/f left behind") {
+				t.Fatalf("the cleanup line was not read: %+v", report)
+			}
+			continue
+		}
+		if len(row.problems) == 0 && (report.retained != row.retained || report.owner != row.owner) {
+			t.Fatalf("%s: report %+v, want retained %q owner %q", row.name, report, row.retained, row.owner)
+		}
+		if len(problems) != len(row.problems) {
+			t.Fatalf("%s: problems %v, want %v", row.name, problems, row.problems)
+		}
+		for index, want := range row.problems {
+			if !strings.Contains(problems[index], want) {
+				t.Fatalf("%s: problem %q, want %q", row.name, problems[index], want)
+			}
+		}
+	}
+}
+
+// ScratchControl is the control over the two scratch readers: a log that names no scratch
+// is refused, two scratches are two entries, one named twice is one, the entries are
+// absolute, and a scratch that survived is named.
+func ScratchControl(t *testing.T) {
+	t.Helper()
+	fixture := New(t, "scratch-control")
+	publication := eventlog.Event{Kind: eventlog.KindAVMPin, Value: json.RawMessage(`["dsh-upgrade --project /nowhere"]`)}
+	if problems := scratchProblems(t, []eventlog.Event{publication}, "/nowhere"); len(problems) != 1 ||
+		!strings.Contains(problems[0], "named no scratch directory") {
+		t.Fatalf("a log without a scratch was accepted: %v", problems)
+	}
+	// The survival direction is exercised over an absolute scratch under a temporary
+	// root, in exactly the shape a row passes: a directory that exists, named by an event
+	// as a full path. A control built from a relative name would pass while measuring
+	// nothing -- which is the defect this accessor had.
+	root := fixture.root
+	named := eventlog.Event{Kind: eventlog.KindPNPM, Value: json.RawMessage(
+		`{"args": [], "cwd": "` + root + `/dsh-upgrade.7", "env": {}}`)}
+	// Gone.
+	if problems := scratchProblems(t, []eventlog.Event{named}, root); len(problems) != 0 {
+		t.Fatalf("a scratch that is gone must read as gone: %v", problems)
+	}
+	// Survived.
+	survivor := filepath.Join(root, "dsh-upgrade.7")
+	if err := os.MkdirAll(survivor, 0o755); err != nil {
+		t.Fatalf("cannot create the control's scratch: %v", err)
+	}
+	problems := scratchProblems(t, []eventlog.Event{named}, root)
+	if len(problems) != 1 || !strings.Contains(problems[0], "survived") ||
+		!strings.Contains(problems[0], survivor) {
+		t.Fatalf("a surviving scratch was accepted, or the path is not the run's: %v", problems)
+	}
+	// Two entries for two scratches, one entry for one named twice, and the entries
+	// are absolute: a dedupe by basename, or a relative entry, is the defect this
+	// accessor had.
+	other := eventlog.Event{Kind: eventlog.KindPNPM, Value: json.RawMessage(
+		`{"args": [], "cwd": "` + root + `/dsh-upgrade.8", "env": {}}`)}
+	if got := observedScratch(t, []eventlog.Event{named, other}, root); len(got) != 2 {
+		t.Fatalf("two scratches are %d entries, want two: %v", len(got), got)
+	}
+	if got := observedScratch(t, []eventlog.Event{named, named}, root); len(got) != 1 {
+		t.Fatalf("one scratch named twice is %d entries, want one: %v", len(got), got)
+	}
+	for _, path := range observedScratch(t, []eventlog.Event{named}, root) {
+		if !filepath.IsAbs(path) || path != survivor {
+			t.Fatalf("the entry is %q, want the absolute %q", path, survivor)
 		}
 	}
 }

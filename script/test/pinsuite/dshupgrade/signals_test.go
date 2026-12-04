@@ -2,14 +2,11 @@ package dshupgrade
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
 
-	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
+	fx "github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/fixture"
 )
 
 // TestPrePublicationSignals is the five signal rows.
@@ -39,169 +36,113 @@ func TestPrePublicationSignals(t *testing.T) {
 	// child's process group, removes the scratch and exits 128+N with the sources
 	// untouched.
 	run(t, "pre-publication-signal", func(t *testing.T) {
-		fixture := newCase(t, "pre-publication-signal")
-		ready := filepath.Join(fixture.root, "manager-ready.json")
-		out := fixture.runUntilMarker(invocation{args: []string{"next"}, mode: "pause-manager",
-			env: map[string]string{"DSH_TEST_READY": ready}}, ready, "the manager never started")
-		if out.status != 143 {
-			t.Fatalf("status %d, want 143\n%s", out.status, out.output)
+		fixture := fx.New(t, "pre-publication-signal")
+		out := fixture.RunUntilMarker(fixture.Call().Args("next").Mode("pause-manager").
+			Env("DSH_TEST_READY", fx.Name("manager-ready.json")), "manager-ready.json", "the manager never started")
+		if out.Status() != 143 {
+			t.Fatalf("status %d, want 143\n%s", out.Status(), out.Output())
 		}
-		pid := managerPid(t, ready)
-		requireContains(t, out.output, "interrupted before publication; sources unchanged")
-		requireAbsentText(t, out.output, "==> pinned ")
-		fixture.unchanged()
+		pid := fixture.ManagerPid(t, "manager-ready.json")
+		requireContains(t, out.Output(), "interrupted before publication; sources unchanged")
+		requireAbsentText(t, out.Output(), "==> pinned ")
+		fixture.Unchanged(t)
 		requirePidGone(t, pid, "the manager")
-		requireScratchGone(t, out.events, fixture.root)
-		fixture.requireClean()
+		fixture.RequireScratchGone(t, out)
+		fixture.RequireClean()
 	})
 
 	// The same signal, but the manager reacts to TERM by failing fast with an auth
 	// error. That cancellation must not decide the run's status, so the row asserts
 	// 143 and the owner's line, not the child's.
 	run(t, "pre-publication-signal-term-error", func(t *testing.T) {
-		fixture := newCase(t, "pre-publication-signal-term-error")
-		fixture.fastGate()
-		ready := filepath.Join(fixture.root, "manager-ready.json")
-		marker := filepath.Join(fixture.root, "manager-term-marker")
-		out := fixture.runUntilMarker(invocation{args: []string{"next"}, mode: "manager-term-error", env: map[string]string{
-			"DSH_TEST_READY": ready, "DSH_TEST_TERM_MARKER": marker}},
-			ready, "the manager never started")
-		if out.status != 143 {
-			t.Fatalf("status %d, want 143\n%s", out.status, out.output)
+		fixture := fx.New(t, "pre-publication-signal-term-error")
+		fixture.FastGate()
+		out := fixture.RunUntilMarker(fixture.Call().Args("next").Mode("manager-term-error").
+			Env("DSH_TEST_READY", fx.Name("manager-ready.json")).
+			Env("DSH_TEST_TERM_MARKER", fx.Name("manager-term-marker")),
+			"manager-ready.json", "the manager never started")
+		if out.Status() != 143 {
+			t.Fatalf("status %d, want 143\n%s", out.Status(), out.Output())
 		}
-		requireContains(t, out.output, "interrupted before publication; sources unchanged")
+		requireContains(t, out.Output(), "interrupted before publication; sources unchanged")
 		// Premise for the absent line: the handler really ran, so the run had an auth
 		// failure to report and did not.
-		if _, err := os.Lstat(marker); err != nil {
-			t.Fatalf("the manager's TERM handler did not run: %v", err)
+		if !fixture.Present(t, "manager-term-marker") {
+			t.Fatalf("the manager's TERM handler did not run: the marker is absent")
 		}
-		requireAbsentText(t, out.output, "manager is not authenticated")
-		fixture.unchanged()
-		requireScratchGone(t, out.events, fixture.root)
-		fixture.requireClean()
+		requireAbsentText(t, out.Output(), "manager is not authenticated")
+		fixture.Unchanged(t)
+		fixture.RequireScratchGone(t, out)
+		fixture.RequireClean()
 	})
 
 	// The ownership adjudication: the signal arrives while the publication is about
 	// to adopt the process. Exactly one owner wins; the adoption loses, writes
 	// nothing and exits with the guard's status.
 	run(t, "adoption-race", func(t *testing.T) {
-		fixture := newCase(t, "adoption-race")
-		fixture.fastGate()
-		out := fixture.runUntilPaused(invocation{args: []string{"next"}, seams: "pause-at=adopt"})
-		if out.status != 143 {
-			t.Fatalf("status %d, want 143\n%s", out.status, out.output)
+		fixture := fx.New(t, "adoption-race")
+		fixture.FastGate()
+		out := fixture.RunUntilPaused(fixture.Call().Args("next").Seams("pause-at=adopt"))
+		if out.Status() != 143 {
+			t.Fatalf("status %d, want 143\n%s", out.Status(), out.Output())
 		}
-		requireContains(t, out.output, "interrupted before publication; sources unchanged")
-		requireAbsentText(t, out.output, "==> pinned ")
-		fixture.unchanged()
-		requireAbsent(t, fixture.copiesLog())
-		requireScratchGone(t, out.events, fixture.root)
-		fixture.requireClean()
+		requireContains(t, out.Output(), "interrupted before publication; sources unchanged")
+		requireAbsentText(t, out.Output(), "==> pinned ")
+		fixture.Unchanged(t)
+		fixture.RequireNoCopies(t)
+		fixture.RequireScratchGone(t, out)
+		fixture.RequireClean()
 	})
 
 	// The signal is the transaction's, but a group whose leader exited leaving a
 	// descendant is still the guard's to end: it kills retained groups before it
 	// forwards. Without that, the descendant outlives the restored publication.
 	run(t, "signal-leaves-descendant", func(t *testing.T) {
-		fixture := newCase(t, "signal-leaves-descendant")
-		fixture.fastGate()
-		descendants := filepath.Join(fixture.root, "descendants")
-		fixture.env["DSH_TEST_DESCENDANT"] = descendants
-		proposal := fixture.reviewedMap("reviewed.json", "1.1.5")
-		out := fixture.runUntilPaused(invocation{args: []string{"--cordis-overrides", proposal}, seams: "pause-at=publish:0",
-			mode: "changed-map", gate: "manager-orphan"})
-		if out.status != 143 {
-			t.Fatalf("status %d, want 143\n%s", out.status, out.output)
+		fixture := fx.New(t, "signal-leaves-descendant")
+		fixture.FastGate()
+		fixture.Env("DSH_TEST_DESCENDANT", fx.Name("descendants"))
+		fixture.ReviewedMap(t, "reviewed.json", "1.1.5")
+		out := fixture.RunUntilPaused(fixture.Call().
+			Args("--cordis-overrides", fx.Name("reviewed.json")).Seams("pause-at=publish:0").
+			Mode("changed-map").Gate("manager-orphan"))
+		if out.Status() != 143 {
+			t.Fatalf("status %d, want 143\n%s", out.Status(), out.Output())
 		}
-		pids := readPids(t, descendants)
+		pids := fixture.ReadPids(t, "descendants")
 		if len(pids) == 0 {
-			t.Fatalf("the run recorded no descendant, so its survival is not measured\n%s", out.output)
+			t.Fatalf("the run recorded no descendant, so its survival is not measured\n%s", out.Output())
 		}
 		for _, pid := range pids {
 			requirePidGone(t, pid, "a descendant of a reaped child")
 		}
-		fixture.unchanged()
+		fixture.Unchanged(t)
 		// A mid-copy signal retains the recovery material, as the publication rows
 		// hold; the subject here is the descendants, not the retention.
-		report := ownerReportOrFail(t, out.output)
-		if report.retained == "" || report.owner == "" {
-			t.Fatalf("a mid-copy signal retained no recovery material\n%s", out.output)
+		report := fixture.Report(t, out)
+		if !report.HasRetention() || !report.HasOwner() {
+			t.Fatalf("a mid-copy signal retained no recovery material\n%s", out.Output())
 		}
-		fixture.requireClean()
+		fixture.RequireClean()
 	})
 
 	// The nested manager: `recipe-contract dsh-prepare-lock` runs it in a group of
 	// its own, so the outer lifecycle must give the helper time to finish its own
 	// TERM-to-KILL escalation before killing the helper's group.
 	run(t, "nested-manager-escalation", func(t *testing.T) {
-		fixture := newCase(t, "nested-manager-escalation")
-		fixture.fastGate()
-		nested := filepath.Join(fixture.root, "nested-ready")
-		out := fixture.runUntilMarker(invocation{args: []string{"next"}, gate: "nested-ignore-hard",
-			env: map[string]string{"DSH_TEST_NESTED_READY": nested}}, nested, "the nested manager never started")
-		if out.status != 143 {
-			t.Fatalf("status %d, want 143\n%s", out.status, out.output)
+		fixture := fx.New(t, "nested-manager-escalation")
+		fixture.FastGate()
+		out := fixture.RunUntilMarker(fixture.Call().Args("next").Gate("nested-ignore-hard").
+			Env("DSH_TEST_NESTED_READY", fx.Name("nested-ready")), "nested-ready", "the nested manager never started")
+		if out.Status() != 143 {
+			t.Fatalf("status %d, want 143\n%s", out.Status(), out.Output())
 		}
-		requireContains(t, out.output, "interrupted before publication; sources unchanged")
-		pid := readPid(t, nested)
-		fixture.unchanged()
+		requireContains(t, out.Output(), "interrupted before publication; sources unchanged")
+		pid := fixture.ReadPid(t, "nested-ready")
+		fixture.Unchanged(t)
 		requirePidGone(t, pid, "the nested manager")
-		requireScratchGone(t, out.events, fixture.root)
-		fixture.requireClean()
+		fixture.RequireScratchGone(t, out)
+		fixture.RequireClean()
 	})
-}
-
-// managerPid is the pid a manager wrote into its ready marker.
-func managerPid(t *testing.T, path string) int {
-	t.Helper()
-	var marker struct {
-		Pid int `json:"pid"`
-	}
-	if err := jsonUnmarshalFile(t, path, &marker); err != nil {
-		t.Fatalf("the manager's ready marker is unreadable: %v", err)
-	}
-	if marker.Pid <= 0 {
-		t.Fatalf("the manager's ready marker holds no pid: %d", marker.Pid)
-	}
-	return marker.Pid
-}
-
-// readPid is a marker file holding one pid.
-func readPid(t *testing.T, path string) int {
-	t.Helper()
-	body := strings.TrimSpace(string(harness.ReadFile(t, path)))
-	pid := 0
-	for _, character := range body {
-		if character < '0' || character > '9' {
-			t.Fatalf("%s holds %q, not a pid", filepath.Base(path), body)
-		}
-		pid = pid*10 + int(character-'0')
-	}
-	if pid <= 0 {
-		t.Fatalf("%s holds no pid", filepath.Base(path))
-	}
-	return pid
-}
-
-// readPids is one pid per line.
-func readPids(t *testing.T, path string) []int {
-	t.Helper()
-	body := harness.ReadFile(t, path)
-	var pids []int
-	for _, line := range strings.Split(strings.TrimSpace(string(body)), "\n") {
-		if line == "" {
-			continue
-		}
-		pid := 0
-		for _, character := range line {
-			if character < '0' || character > '9' {
-				t.Fatalf("%s holds %q, not a pid", filepath.Base(path), line)
-			}
-			pid = pid*10 + int(character-'0')
-		}
-		pids = append(pids, pid)
-	}
-	return pids
 }
 
 // requirePidGone polls `kill(pid, 0)` until the process is gone, bounded.
@@ -224,10 +165,4 @@ func requirePidGone(t *testing.T, pid int, what string) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("pid %d survived the signal (%s)", pid, what)
-}
-
-// jsonUnmarshalFile reads one small JSON fixture file.
-func jsonUnmarshalFile(t *testing.T, path string, value any) error {
-	t.Helper()
-	return jsonUnmarshal(harness.ReadFile(t, path), value)
 }

@@ -1,4 +1,4 @@
-package dshupgrade
+package fixture
 
 import (
 	"fmt"
@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/fixturenames"
@@ -17,10 +18,20 @@ import (
 // lists them; the fifth target is the image's Dockerfile.
 var inputs = []string{"package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "pnpm-inputs.sha256"}
 
-// overrides is the reviewed Cordis map the committed fixture carries, in the
+// The five files the publication rewrites, by the case-relative name a row names them
+// with. They are names, not paths: Read and Write resolve them in the case doing the work.
+const (
+	Manifest   = "images/tools/dsh/" + "package.json"
+	Lock       = "images/tools/dsh/" + "pnpm-lock.yaml"
+	Workspace  = "images/tools/dsh/" + "pnpm-workspace.yaml"
+	Pins       = "images/tools/dsh/" + "pnpm-inputs.sha256"
+	Dockerfile = "images/standard/Dockerfile"
+)
+
+// ReviewedOverrides is the reviewed Cordis map the committed fixture carries, in the
 // order the fixture was written in: the order is the map's bytes, and the map is
 // published.
-func overrides() *orderedjson.Object {
+func ReviewedOverrides() *orderedjson.Object {
 	reviewed := orderedjson.New()
 	reviewed.Set("@deepseek-ai/dsh>@deepseek-ai/cordis", orderedjson.Value("4.0.2"))
 	reviewed.Set("@deepseek-ai/dsh>@deepseek-ai/cordis-plugin-loader", orderedjson.Value("1.0.3"))
@@ -29,9 +40,9 @@ func overrides() *orderedjson.Object {
 	return reviewed
 }
 
-// timerSelector is the one family the mode fixtures move: every cordis case and
+// TimerSelector is the one family the mode fixtures move: every cordis case and
 // every tentative resolution is about a newer timer beside the reviewed 1.1.4.
-const timerSelector = "@deepseek-ai/dsh>@deepseek-ai/cordis-plugin-timer"
+const TimerSelector = "@deepseek-ai/dsh>@deepseek-ai/cordis-plugin-timer"
 
 // fastGate is the trivial consumer harness for cases whose subject is not the
 // focused gate.
@@ -43,23 +54,27 @@ const timerSelector = "@deepseek-ai/dsh>@deepseek-ai/cordis-plugin-timer"
 //
 // Declared limit: a fast-gate row asserts nothing about the focused gate. The one
 // thing it must still prove is that the gate it configured ran at all, which is
-// the funnel's rule (see run): a run that reaches the publication carries the
+// the funnel's rule (see Run): a run that reaches the publication carries the
 // configured gate's own line.
 const fastGate = `#!/usr/bin/env bash
-# Publication-only fixture: see the fast_gate note in dshupgrade/case.go.
+# Publication-only fixture: see the fast_gate note in fixture/staging.go.
 set -euo pipefail
 printf 'fast-gate-consumers: %s docker-config=%s\n' "$*" "${DOCKER_CONFIG-<unset>}"
 `
 
-// caseFixture is one disposable copy of the dsh sources plus the fake tools.
+// Case is one disposable copy of the dsh sources plus the fake tools.
 //
 // The checkout is the Python case's `__init__` in the same order, because the
 // bytes it stages are the bytes the publication rewrites: a seed encoded
 // differently would be a different subject, which is what the differential's
 // pre-run census proved while it existed.
-type caseFixture struct {
+//
+// Every field is this package's: a row names a case file through Write, Read,
+// Remove, Mkdir, Absent, Present or Mode, and names a place in an argv word, an
+// environment value or a working directory with Name, which carries CaseToken and
+// is resolved at use. No field is exported and no accessor returns one.
+type Case struct {
 	t      *testing.T
-	name   string
 	root   string
 	prefix string
 	// targets are the five files the publication may rewrite, and before is
@@ -71,7 +86,7 @@ type caseFixture struct {
 	state   string
 	graph   string
 	// nativeContract is the composed helper directory the staged project is
-	// authorized against; cleanCheckout moves it.
+	// authorized against; CleanCheckout moves it.
 	nativeContract string
 	contract       string
 	tools          string
@@ -85,11 +100,11 @@ type caseFixture struct {
 	fail reporter
 }
 
-// newCase stages one case directory. The directory is removed first, with 0700
+// New stages one case directory. The directory is removed first, with 0700
 // restored on anything a previous rotation locked, so `-count=2` re-creates it.
-func newCase(t *testing.T, name string) *caseFixture {
+func New(t *testing.T, name string) *Case {
 	t.Helper()
-	fixture := &caseFixture{t: t, name: name, root: filepath.Join(suite.root, name)}
+	fixture := &Case{t: t, root: filepath.Join(suite.root, name)}
 	removeCase(t, fixture.root)
 	if err := os.MkdirAll(fixture.root, 0o755); err != nil {
 		t.Fatalf("cannot create the case directory: %v", err)
@@ -150,13 +165,13 @@ func newCase(t *testing.T, name string) *caseFixture {
 // stageDerivation writes the seeded derivation project: the manifest, the
 // workspace with the reviewed map, the lock, their pins, and the graph the
 // fixture manager edits.
-func (f *caseFixture) stageDerivation(repository string) {
+func (f *Case) stageDerivation(repository string) {
 	seed := filepath.Join(repository, "script/test/fixtures/pnpm-lock/derivation")
 	manifest := readObject(f.t, filepath.Join(seed, "package.json"))
 	workspace := readObject(f.t, filepath.Join(seed, "pnpm-workspace.yaml"))
 	graph := readObject(f.t, filepath.Join(seed, "pnpm-lock.yaml"))
-	workspace.Set("overrides", overrides())
-	graph.Set("overrides", overrides())
+	workspace.Set("overrides", ReviewedOverrides())
+	graph.Set("overrides", ReviewedOverrides())
 	snapshots, err := objectMember(graph, "snapshots")
 	if err != nil {
 		f.t.Fatalf("%v", err)
@@ -213,7 +228,7 @@ var hostTools = []string{
 }
 
 // stageTools installs the one fake binary and the names it answers under.
-func (f *caseFixture) stageTools() {
+func (f *Case) stageTools() {
 	f.tools = filepath.Join(f.root, "bin")
 	if err := os.MkdirAll(f.tools, 0o755); err != nil {
 		f.t.Fatalf("cannot create the fixture bin directory: %v", err)
@@ -249,7 +264,7 @@ func (f *caseFixture) stageTools() {
 // caseEnv is the Python suite's `Case.env`, key by key: start from this process's
 // environment, drop the ambient package-manager and Node settings, then name this
 // case's own paths.
-func (f *caseFixture) caseEnv() map[string]string {
+func (f *Case) caseEnv() map[string]string {
 	environment := map[string]string{}
 	for _, entry := range os.Environ() {
 		name, value, found := strings.Cut(entry, "=")
@@ -295,8 +310,94 @@ func (f *caseFixture) caseEnv() map[string]string {
 	return environment
 }
 
-// fastGate substitutes the trivial harness for the real focused one.
-func (f *caseFixture) fastGate() {
+// ---- the surface a row uses ---------------------------------------------------------------
+
+// Write stages bytes at a case-relative name, creating its directory.
+func (f *Case) Write(t *testing.T, relative string, body []byte) {
+	t.Helper()
+	f.write(t, f.own(t, relative, beingCreated), body)
+}
+
+// Append adds text to a case-relative file, creating it.
+func (f *Case) Append(t *testing.T, relative, body string) {
+	t.Helper()
+	path, ok := f.own(t, relative, beingCreated).usable(t, f, fmt.Sprintf("the append to the case path %q was refused", relative))
+	if !ok {
+		return
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0o644)
+	if err != nil {
+		t.Fatalf("cannot append to %s: %v", path, err)
+		return
+	}
+	defer func() { _ = file.Close() }()
+	if _, err := file.WriteString(body); err != nil {
+		t.Fatalf("cannot append to %s: %v", path, err)
+	}
+}
+
+// Read is the bytes at a case-relative name.
+func (f *Case) Read(t *testing.T, relative string) []byte {
+	t.Helper()
+	return f.read(t, f.own(t, relative, beingCreated))
+}
+
+// Remove deletes a case-relative file or directory and everything below it.
+func (f *Case) Remove(t *testing.T, relative string) {
+	t.Helper()
+	path, ok := f.own(t, relative, beingCreated).usable(t, f, fmt.Sprintf("the removal of the case path %q was refused", relative))
+	if !ok {
+		return
+	}
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatalf("cannot remove %s: %v", path, err)
+	}
+}
+
+// Mkdir creates a case-relative directory.
+func (f *Case) Mkdir(t *testing.T, relative string) {
+	t.Helper()
+	f.mkdir(t, f.own(t, relative, beingCreated))
+}
+
+// Absent reports whether a case-relative name is not there, refusing every error but
+// absence.
+func (f *Case) Absent(t *testing.T, relative string) bool {
+	t.Helper()
+	return !f.present(t, f.own(t, relative, beingCreated))
+}
+
+// Present reports whether a case-relative name is there.
+func (f *Case) Present(t *testing.T, relative string) bool {
+	t.Helper()
+	return f.present(t, f.own(t, relative, beingCreated))
+}
+
+// Mode is a case-relative name's file mode.
+func (f *Case) Mode(t *testing.T, relative string) os.FileMode {
+	t.Helper()
+	path, ok := f.own(t, relative, mustExist).usable(t, f, fmt.Sprintf("the case will not inspect the mode of %q", relative))
+	if !ok {
+		return 0
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("cannot inspect the case path %q: %v", relative, err)
+		return 0
+	}
+	return info.Mode()
+}
+
+// RequireAbsent requires a case-relative name not to be there, naming what that means.
+func (f *Case) RequireAbsent(t *testing.T, relative, what string) {
+	t.Helper()
+	if f.present(t, f.own(t, relative, beingCreated)) {
+		t.Fatalf("%s: the case path %q is there", what, relative)
+	}
+}
+
+// FastGate substitutes the trivial harness for the real focused one.
+func (f *Case) FastGate() {
 	harness.WriteFile(f.t, filepath.Join(f.root, "script/test/standard-node-consumers.sh"), []byte(fastGate))
 }
 
@@ -306,7 +407,7 @@ func (f *caseFixture) fastGate() {
 // The focused harness's `go version` is not a build, so a floor over `go` alone
 // cannot witness that the recipe-contract build is observable. This wrapper logs
 // the adapter call a moved refusal would reach and then execs the same script.
-func (f *caseFixture) recordAdapter() {
+func (f *Case) recordAdapter() {
 	script := filepath.Join(f.root, "script/build/recipe-contract.sh")
 	real := filepath.Join(f.root, "script/build/recipe-contract-real.sh")
 	if err := os.Rename(script, real); err != nil {
@@ -320,6 +421,12 @@ func (f *caseFixture) recordAdapter() {
 	}
 }
 
+// RecordAdapter is recordAdapter for a row whose subject is the adapter seam.
+func (f *Case) RecordAdapter(t *testing.T) {
+	t.Helper()
+	f.recordAdapter()
+}
+
 // cleanCheckout models a source checkout: no AGENT_VM_CONTRACT_DIR, only a
 // composed build.
 //
@@ -328,7 +435,7 @@ func (f *caseFixture) recordAdapter() {
 // compile a host checkout would run. What the case proves is that upgrade-dsh.sh
 // reaches that adapter at all: while the fallback sat below the guard, the guard
 // refused this environment before the build written for exactly this case.
-func (f *caseFixture) cleanCheckout() {
+func (f *Case) cleanCheckout() {
 	context := filepath.Join(f.root, "host-build")
 	if err := os.MkdirAll(context, 0o755); err != nil {
 		f.t.Fatalf("cannot create the checkout context: %v", err)
@@ -342,15 +449,32 @@ func (f *caseFixture) cleanCheckout() {
 	f.env["RECIPE_CONTRACT_CONTEXT"] = context
 }
 
+// CleanCheckout is cleanCheckout for a row whose subject is the host checkout.
+func (f *Case) CleanCheckout(t *testing.T) {
+	t.Helper()
+	f.cleanCheckout()
+}
+
+// UseCheckoutContext is the checkout's reuse context, after a row has removed it: the
+// adapter resolves the composed helper from there instead of building one.
+func (f *Case) UseCheckoutContext() {
+	f.env["RECIPE_CONTRACT_CONTEXT"] = filepath.Dir(f.nativeContract)
+}
+
+// ForgetCheckoutContext removes the reuse context, so a leg reaches the adapter without one.
+func (f *Case) ForgetCheckoutContext() {
+	delete(f.env, "RECIPE_CONTRACT_CONTEXT")
+}
+
 // readOnlyScratch makes the fast gate leave a directory the publisher cannot
 // empty inside the invocation scratch.
 //
 // #138's observed cause: a read-only directory holding a file, so the writer's
 // own scratch removal fails after a decided success. A read-only *file* would not
 // fail a root-run test; this case is run as a normal user, as #138 was.
-func (f *caseFixture) readOnlyScratch() {
+func (f *Case) readOnlyScratch() {
 	script := fmt.Sprintf(`#!/usr/bin/env bash
-# Publication-only fixture: see the fast_gate note in dshupgrade/case.go.
+# Publication-only fixture: see the fast_gate note in fixture/staging.go.
 set -euo pipefail
 for scratch in %s/dsh-upgrade.*; do
   mkdir -p "$scratch/locked"
@@ -363,15 +487,21 @@ printf 'fast-gate-consumers: %%s docker-config=%%s\n' "$*" "${DOCKER_CONFIG-<uns
 	harness.WriteFile(f.t, filepath.Join(f.root, "script/test/standard-node-consumers.sh"), []byte(script))
 }
 
-// dockerfileWithLabel is the original Dockerfile with its dsh label fallback set
+// ReadOnlyScratch is readOnlyScratch for the P6 row.
+func (f *Case) ReadOnlyScratch(t *testing.T) {
+	t.Helper()
+	f.readOnlyScratch()
+}
+
+// DockerfileWithLabel is the original Dockerfile with its dsh label fallback set
 // by the helper itself.
 //
 // The subject is the helper the run uses, not a copy of its rule: the suite runs
 // `dockerfile-label.sh` on the original bytes, so a hand-written regex here
 // cannot agree with a broken helper.
-func (f *caseFixture) dockerfileWithLabel(version string) []byte {
+func (f *Case) DockerfileWithLabel(version string) []byte {
 	probe := filepath.Join(f.root, "expected-Dockerfile")
-	harness.WriteFile(f.t, probe, f.before[len(f.before)-1])
+	harness.WriteFile(f.t, probe, f.before[4])
 	source := filepath.Join(harness.Repository(f.t), "script/build/dockerfile-label.sh")
 	result := harness.Run(f.t, harness.Spec{
 		Argv: []string{"bash", "-c", `. "$1"; set_version_label "$2" dsh AGENT_VERSION_DSH "$3"`, "_",
@@ -385,7 +515,7 @@ func (f *caseFixture) dockerfileWithLabel(version string) []byte {
 }
 
 // unchanged is the five targets still holding the committed bytes.
-func (f *caseFixture) unchanged() {
+func (f *Case) unchanged() {
 	f.t.Helper()
 	for index, target := range f.targets {
 		body := harness.ReadFile(f.t, target)
@@ -395,14 +525,26 @@ func (f *caseFixture) unchanged() {
 	}
 }
 
+// Unchanged is the five targets still holding the committed bytes.
+func (f *Case) Unchanged(t *testing.T) {
+	t.Helper()
+	f.unchanged()
+}
+
 // snapshot re-reads the targets as the new committed bytes, for a case that edits
 // one of them before it runs.
-func (f *caseFixture) snapshot() {
+func (f *Case) snapshot() {
 	f.t.Helper()
 	f.before = nil
 	for _, target := range f.targets {
 		f.before = append(f.before, harness.ReadFile(f.t, target))
 	}
+}
+
+// Snapshot is snapshot for a row that edits a target before it runs.
+func (f *Case) Snapshot(t *testing.T) {
+	t.Helper()
+	f.snapshot()
 }
 
 // diffBody is the first line two bodies disagree on, so a failure names the text.
@@ -506,19 +648,24 @@ func copyRegular(t *testing.T, source, destination string) {
 // reviewedMap writes a Cordis map: the committed overrides with one timer value
 // substituted, in the committed order. It is the file the reviewed routes are
 // handed, so every cordis case builds it the same way.
-func (f *caseFixture) reviewedMap(name, timer string) string {
+func (f *Case) reviewedMap(name, timer string) {
 	f.t.Helper()
-	reviewed := overrides()
-	reviewed.Set(timerSelector, orderedjson.Value(timer))
-	path := filepath.Join(f.root, name)
-	harness.WriteFile(f.t, path, []byte(string(orderedjson.Compact(reviewed))))
-	return path
+	reviewed := ReviewedOverrides()
+	reviewed.Set(TimerSelector, orderedjson.Value(timer))
+	f.write(f.t, f.own(f.t, name, beingCreated), []byte(string(orderedjson.Compact(reviewed))))
+}
+
+// ReviewedMap writes a reviewed override map under a case-relative name. The row
+// hands it to a child with Name(name); this method never returns a path.
+func (f *Case) ReviewedMap(t *testing.T, name, timer string) {
+	t.Helper()
+	f.reviewedMap(name, timer)
 }
 
 // editDerivation rewrites the staged manifest through the mutator and re-pins it:
 // a case that changes the manifest must change its pins, or the product refuses the
 // pins as stale and the row measures the wrong rule.
-func (f *caseFixture) editDerivation(mutate func(manifest *orderedjson.Object)) {
+func (f *Case) editDerivation(mutate func(manifest *orderedjson.Object)) {
 	f.t.Helper()
 	manifest := readObject(f.t, filepath.Join(f.prefix, "package.json"))
 	mutate(manifest)
@@ -526,8 +673,14 @@ func (f *caseFixture) editDerivation(mutate func(manifest *orderedjson.Object)) 
 	writePins(f.t, f.prefix)
 }
 
+// EditDerivation is editDerivation for a row that changes the staged manifest.
+func (f *Case) EditDerivation(t *testing.T, mutate func(manifest *orderedjson.Object)) {
+	t.Helper()
+	f.editDerivation(mutate)
+}
+
 // setPin rewrites images/pnpm/pin.json, the reviewed base manager.
-func (f *caseFixture) setPin(version string) {
+func (f *Case) setPin(version string) {
 	f.t.Helper()
 	pin := orderedjson.New()
 	pin.Set("version", orderedjson.Value(version))
@@ -539,61 +692,42 @@ func (f *caseFixture) setPin(version string) {
 	harness.WriteFile(f.t, filepath.Join(f.root, "images/pnpm/pin.json"), append(orderedjson.Indent2(pin), '\n'))
 }
 
-// mapValue is one string member of one map member, for a map the product wrote.
-func mapValue(t *testing.T, object *orderedjson.Object, member, key string) string {
+// SetPin is setPin for a row about the reviewed base manager.
+func (f *Case) SetPin(t *testing.T, version string) {
 	t.Helper()
-	mapObject, err := objectMember(object, member)
-	if err != nil {
-		t.Fatalf("%v", err)
+	f.setPin(version)
+}
+
+// Env sets one variable in the case's environment. A value may carry CaseToken in a
+// leading component, resolved at use; a value without it is passed through untouched.
+func (f *Case) Env(name, value string) {
+	f.env[name] = value
+}
+
+// SetEnv sets several variables at once.
+func (f *Case) SetEnv(values map[string]string) {
+	for name, value := range values {
+		f.env[name] = value
 	}
-	return stringValue(t, mapObject, key)
 }
 
-// stringValue is one member that must be a string.
-func stringValue(t *testing.T, object *orderedjson.Object, key string) string {
-	t.Helper()
-	value, found := object.Get(key)
-	if !found {
-		t.Fatalf("the map carries no %q", key)
+// UnsetEnv removes variables from the case's environment.
+func (f *Case) UnsetEnv(names ...string) {
+	for _, name := range names {
+		delete(f.env, name)
 	}
-	text, isString := value.(string)
-	if !isString {
-		t.Fatalf("%q is %s, not a string", key, orderedjson.Kind(value))
-	}
-	return text
 }
 
-// orderedjsonCompactOf is a map's bytes as the fixture writes them.
-func orderedjsonCompactOf(object *orderedjson.Object) []byte { return orderedjson.Compact(object) }
-
-// withTimer is the committed map with the timer substituted.
-func withTimer(object *orderedjson.Object, timer string) *orderedjson.Object {
-	copied := orderedjson.New()
-	for _, member := range object.Members {
-		if member.Key == timerSelector {
-			copied.Set(member.Key, orderedjson.Value(timer))
-			continue
-		}
-		copied.Set(member.Key, member.Value)
-	}
-	return copied
+// UseOperatorHome runs the child with the operator's HOME: the directory the suite
+// created once, carrying a `.docker/config.json` the gate must keep reading.
+func (f *Case) UseOperatorHome() {
+	f.env["HOME"] = suite.operatorHome
+	f.UnsetEnv("DOCKER_CONFIG")
 }
 
-// withExtra is the committed map with one key the reviewed set does not have.
-func withExtra(object *orderedjson.Object) *orderedjson.Object {
-	copied := withTimer(object, "1.1.5")
-	copied.Set("unexpected", orderedjson.Value("1.0.0"))
-	return copied
-}
-
-// entryPointArgv is the argv the policy hands the recorder: `dsh-upgrade --project
-// <prefix>` and then the caller's own arguments. A case knows it because it builds it,
-// so the refusal rows can require the recorder was invoked *that* way and no other.
-func (f *caseFixture) entryPointArgv(args []string) []string {
-	return append([]string{"dsh-upgrade", "--project", f.prefix}, args...)
-}
-
-// entryPointOf is that argv as the recorder joins it.
-func (f *caseFixture) entryPointOf(args []string) string {
-	return strings.Join(f.entryPointArgv(args), " ")
+// UseBareHome runs the child with a HOME that has no `.docker`: the docker-config-absent
+// row's premise.
+func (f *Case) UseBareHome() {
+	f.env["HOME"] = suite.bareHome
+	f.UnsetEnv("DOCKER_CONFIG")
 }

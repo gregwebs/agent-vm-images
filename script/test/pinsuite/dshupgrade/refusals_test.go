@@ -3,7 +3,7 @@ package dshupgrade
 import (
 	"testing"
 
-	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/eventlog"
+	fx "github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/fixture"
 )
 
 // refusal is one Python tuple: the case directory, its argv, the status it must
@@ -95,31 +95,29 @@ func TestRefusals(t *testing.T) {
 	for _, row := range refusals {
 		row := row
 		run(t, row.name, func(t *testing.T) {
-			fixture := newCase(t, row.name)
-			out := fixture.run(invocation{args: row.args, mode: row.mode})
+			fixture := fx.New(t, row.name)
+			out := fixture.Run(fixture.Call().Args(row.args...).Mode(row.mode))
 
-			if out.status != row.status {
-				t.Fatalf("status %d, want %d\n%s", out.status, row.status, out.output)
+			if out.Status() != row.status {
+				t.Fatalf("status %d, want %d\n%s", out.Status(), row.status, out.Output())
 			}
 			// The premise for every negative in this table: the policy ran at all, and it
 			// is the *only* thing that ran. The whole event list is asserted, not a
 			// filtered view of it: a fixture-mediated `python3` child before a refusal is
 			// a child, and a kind list would not have looked.
-			if !hasKind(out.events, eventlog.KindAVMPin) {
-				t.Fatalf("the run recorded no avm-pin event, so its refusals are not measured\n%s", out.output)
-			}
-			requireContains(t, out.output, row.message)
+			fixture.RequireEntryPointRecorded(t, out)
+			requireContains(t, out.Output(), row.message)
 			for _, line := range row.also {
-				requireContains(t, out.output, line)
+				requireContains(t, out.Output(), line)
 			}
 			for _, line := range row.absent {
-				requireAbsentText(t, out.output, line)
+				requireAbsentText(t, out.Output(), line)
 			}
 			if row.noStart {
-				requireOnlyEntryPointEvents(t, out, fixture.entryPointArgv(row.args))
+				fixture.RequireOnlyEntryPointEvents(t, out)
 			}
-			fixture.unchanged()
-			fixture.requireClean()
+			fixture.Unchanged(t)
+			fixture.RequireClean()
 		})
 	}
 }

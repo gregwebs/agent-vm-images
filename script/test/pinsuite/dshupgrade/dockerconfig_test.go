@@ -1,8 +1,9 @@
 package dshupgrade
 
 import (
-	"path/filepath"
 	"testing"
+
+	fx "github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/fixture"
 )
 
 // TestDockerClientConfig is the caller's Docker client configuration.
@@ -14,62 +15,45 @@ import (
 // here relies on that default rather than on an exported variable.
 func TestDockerClientConfig(t *testing.T) {
 	run(t, "docker-config", func(t *testing.T) {
-		fixture := newCase(t, "docker-config")
-		fixture.env["HOME"] = suite.operatorHome
-		delete(fixture.env, "DOCKER_CONFIG")
-		out := fixture.run(invocation{})
-		if out.status != 0 {
-			t.Fatalf("status %d, want 0\n%s", out.status, out.output)
+		fixture := fx.New(t, "docker-config")
+		fixture.UseOperatorHome()
+		out := fixture.Run(fixture.Call())
+		if out.Status() != 0 {
+			t.Fatalf("status %d, want 0\n%s", out.Status(), out.Output())
 		}
-		configs := dockerConfigs(t, out)
-		// The premise for the set comparison below: the real focused gate really ran
-		// the client. Over an empty list "every config is the operator's" would be
-		// green and would measure nothing.
-		if len(configs) == 0 {
-			t.Fatalf("the gate ran no docker client, so its configuration is not measured\n%s", out.output)
-		}
-		operator := filepath.Join(suite.operatorHome, ".docker")
-		// Exactly the operator's directory, so neither the redirect's own HOME nor an
-		// invented path was used.
-		for _, config := range configs {
-			if config == nil {
-				t.Fatalf("a docker event recorded no configuration, want %s", operator)
-			}
-			if *config != operator {
-				t.Fatalf("the docker client was given %s, want %s", *config, operator)
-			}
-		}
-		fixture.requireClean()
+		// The premise for the set comparison below -- the real focused gate really ran
+		// the client -- is inside RequireDockerConfigIsOperator: over an empty list
+		// "every config is the operator's" would be green and would measure nothing.
+		fixture.RequireDockerConfigIsOperator(t, out)
+		fixture.RequireClean()
 	})
 
 	run(t, "docker-config-absent", func(t *testing.T) {
-		fixture := newCase(t, "docker-config-absent")
-		fixture.fastGate()
-		fixture.env["HOME"] = suite.bareHome
-		delete(fixture.env, "DOCKER_CONFIG")
-		out := fixture.run(invocation{})
-		if out.status != 0 {
-			t.Fatalf("status %d, want 0\n%s", out.status, out.output)
+		fixture := fx.New(t, "docker-config-absent")
+		fixture.FastGate()
+		fixture.UseBareHome()
+		out := fixture.Run(fixture.Call())
+		if out.Status() != 0 {
+			t.Fatalf("status %d, want 0\n%s", out.Status(), out.Output())
 		}
 		// A caller with neither DOCKER_CONFIG nor $HOME/.docker has nothing to
 		// preserve: no path is invented and no directory is created.
-		requireContains(t, out.output, "docker-config=<unset>")
-		bare := filepath.Join(suite.bareHome, ".docker")
-		requireAbsent(t, bare)
-		fixture.requireClean()
+		requireContains(t, out.Output(), "docker-config=<unset>")
+		fixture.RequireBareDockerAbsent(t)
+		fixture.RequireClean()
 	})
 
 	run(t, "docker-config-explicit", func(t *testing.T) {
-		fixture := newCase(t, "docker-config-explicit")
-		fixture.fastGate()
-		fixture.env["HOME"] = suite.operatorHome
-		fixture.env["DOCKER_CONFIG"] = "/nonexistent/client-config"
-		out := fixture.run(invocation{})
-		if out.status != 0 {
-			t.Fatalf("status %d, want 0\n%s", out.status, out.output)
+		fixture := fx.New(t, "docker-config-explicit")
+		fixture.FastGate()
+		fixture.UseOperatorHome()
+		fixture.Env("DOCKER_CONFIG", "/nonexistent/client-config")
+		out := fixture.Run(fixture.Call())
+		if out.Status() != 0 {
+			t.Fatalf("status %d, want 0\n%s", out.Status(), out.Output())
 		}
 		// An explicit caller value is passed through verbatim, existing or not.
-		requireContains(t, out.output, "docker-config=/nonexistent/client-config")
-		fixture.requireClean()
+		requireContains(t, out.Output(), "docker-config=/nonexistent/client-config")
+		fixture.RequireClean()
 	})
 }
