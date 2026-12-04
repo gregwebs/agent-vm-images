@@ -629,7 +629,9 @@ func TestPreparePublication(t *testing.T) {
 		result := c.Prepare(t, "0.1.5-rc.1", "")
 		requireStatus(t, result, 1, "a restored publication failure must exit 1")
 		requireContains(t, result, "publication failed")
-		c.Remove(t, "prefix/node_modules")
+		// The manager's planted node_modules link is left where it is: it points outside the case, so
+		// no case-relative name may reach it, and the case's own cleanup removes the prefix tree
+		// (links included) when this row is done.
 		c.RequirePrefixUnchanged(t, before)
 		c.RequireNoScratch(t)
 	})
@@ -949,6 +951,18 @@ func TestInstallSignals(t *testing.T) {
 func TestStoreRecording(t *testing.T) {
 	runCase(t, func(t *testing.T) {
 		fixture.StoreControl(t, fixture.New(t, "store-recording"))
+	})
+}
+
+// TestFixtureContainment is the control for the containment rule every case-relative operation
+// depends on: empty, absolute and climbing names are refused, and so is a link at any component,
+// including the last -- the shape that returned the manager's record through Read in review.
+//
+// The body is the fixture's (ContainmentControl), because planting a link at a name inside the case
+// needs the case's own paths.
+func TestFixtureContainment(t *testing.T) {
+	runCase(t, func(t *testing.T) {
+		fixture.ContainmentControl(t, fixture.New(t, "fixture-containment"))
 	})
 }
 

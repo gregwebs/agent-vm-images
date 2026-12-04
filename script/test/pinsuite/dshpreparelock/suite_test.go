@@ -3,10 +3,11 @@
 //
 // The cases live here: the roster, the per-rotation census and its floor, and one row per
 // behaviour the two shipped entry points promise. Everything a case stages and every piece of
-// evidence it asserts on belongs to the suite's own `fixture` package, which is what makes the
-// validation unbypassable: the record paths and the fake manager's process are not reachable from
-// this package, so a row obtains manager evidence through an accessor or not at all (#284). The
-// fixture's compile control is what keeps that true, and it is compiled by
+// evidence it asserts on belongs to the suite's own `fixture` package: the record, a record path and
+// the fake manager's process are not values this package can obtain, so the ordinary way to reach
+// evidence is an accessor, and every accessor validates first (#284). That is a guarantee about the
+// fixture's API, not about a row that composes an absolute path of its own -- the fixture package's
+// doc states that residue. The fixture's compile control keeps the guarantee, and it runs under
 // `go test ./script/test/pinsuite/dshpreparelock/...`.
 //
 // Two census rules are stated here because both are whole-run properties and both are easy to get
@@ -40,16 +41,15 @@ const partialRunAcknowledgement = "AGENT_VM_DSHPREPARELOCK_ALLOW_PARTIAL_RUN"
 // lets a renamed case pass, and a set alone would be a set that defines its own pass if it
 // quietly shrank, so a rotation must complete exactly the roster *and* reach this number.
 // The shell suite's 54 cases are ported one to one except one duplicate it carried
-// (refresh-noop, whose argv and assertions are equal); #226's option-looking prefix is the
-// 54th, and five harness controls are the last five: the package's no-skip scan, the control over
-// that scan, the control over manager-record binding, the store-recording control and the
-// recovery-validation control.
+// (refresh-noop, whose argv and assertions are equal); #226's option-looking prefix is the 54th.
+// The roster below is the authority on the count: 55 product rows and six harness controls -- the
+// package's no-skip scan, the control over that scan, the control over manager-record binding, the
+// store-recording control, the recovery-validation control and the containment control.
 //
-// The floor counts this package's cases. The fixture's own compile control is a test of the
-// package the rows cannot write, so it is graded by `go test ./script/test/pinsuite/dshpreparelock/...`
-// and not by the rotation: a case that counted here would have to be a row, and a row cannot
-// read the record it controls.
-const caseFloor = 60
+// The floor counts this package's cases. The fixture's own compile control is not one of them: it
+// builds the two expressions #284 reproduced, which is not a case a row runs, and it is graded by
+// `go test ./script/test/pinsuite/dshpreparelock/...` beside the rotation.
+const caseFloor = 61
 
 // roster is every case this package runs, alphabetical. A rotation -- one iteration of
 // the whole package -- must complete exactly this set, which is what makes a case that
@@ -112,6 +112,7 @@ var roster = []string{
 	"TestPrepareUsage/bad-version",
 	"TestPrepareUsage/usage",
 	"TestFactBinding",
+	"TestFixtureContainment",
 	"TestRecoveryValidation",
 	"TestSkipScan",
 	"TestStoreRecording",

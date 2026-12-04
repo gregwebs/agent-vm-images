@@ -170,15 +170,26 @@ func StoreControl(t *testing.T, c *Case) {
 // product invocation, so there is no product state to check: the states it is handed are the
 // subject. Its shape is fixed here -- one argv, one HOME, one record file, under the fixture root
 // this case owns -- so a caller cannot hand it an arbitrary process.
+//
+// The record destination is baked into a program written for this invocation, the same way the
+// case's own manager is written: the control names where its record goes, and the environment
+// names no destination at all (#284 review).
 func (c *Case) runFixture(t *testing.T, argv []string, home, record string) {
 	t.Helper()
+	dir := t.TempDir()
+	manager := filepath.Join(dir, "pnpm-fake")
+	writeExecutable(t, manager, recordPaths{
+		argv:  filepath.Join(dir, "argv.log"),
+		env:   record,
+		stage: filepath.Join(dir, "stage.log"),
+		pid:   filepath.Join(dir, "manager.pid"),
+	}.program())
 	harness.Run(t, harness.Spec{
-		Argv:  append([]string{filepath.Join(c.run.fixtureRoot, "pnpm-fake")}, argv...),
-		Dir:   t.TempDir(),
+		Argv:  append([]string{manager}, argv...),
+		Dir:   dir,
 		Clean: true,
 		Env: map[string]string{
 			"PATH":                  suite.tools + ":/usr/bin:/bin",
-			"STUB_ENV_LOG":          record,
 			"AGENT_VM_FIXTURE_ROOT": c.run.fixtureRoot,
 			"HOME":                  home,
 		},
@@ -371,5 +382,70 @@ func removeFile(t *testing.T, path string) {
 	t.Helper()
 	if err := os.Remove(path); err != nil {
 		t.Fatalf("cannot remove %s: %v", path, err)
+	}
+}
+
+// ContainmentControl is the control for the rule every case-relative operation depends on: a name
+// that leaves the case is refused, and a link is refused at every component, the last included.
+// The row package's TestFixtureContainment is the case.
+//
+// The positive half is part of it -- a name the case staged reads normally, and a link whose target
+// is inside the case, which is the shape a manager's installed payload has -- so the control cannot
+// be satisfied by a resolver that refuses everything or by one that refuses every link. The two
+// outside rows are the ones this control exists for: a link the case planted as its own final
+// component, and one as a parent, both naming bytes outside the case. The refusal is returned
+// instead of the bytes, and the bytes are then read here, where they legitimately live, to show the
+// link was the only way to them and that it was refused.
+func ContainmentControl(t *testing.T, c *Case) {
+	t.Helper()
+	c.Write(t, "staged.txt", []byte("inside the case\n"))
+	if body := string(c.Read(t, "staged.txt")); body != "inside the case\n" {
+		t.Fatalf("a name the case staged must read normally, and it read %q", body)
+	}
+
+	outside := filepath.Join(suite.outside, "containment-"+filepath.Base(c.dir))
+	harness.WriteFile(t, outside, []byte("outside the case\n"))
+	t.Cleanup(func() { removeFile(t, outside) })
+
+	for _, row := range []struct{ name, relative, want string }{
+		{"empty", "", "the name is empty"},
+		{"absolute", "/etc/passwd", "is absolute"},
+		{"climbs-out", "../outside", "climbs out of the case"},
+		{"climbs-deep", "../../outside", "climbs out of the case"},
+	} {
+		if _, err := c.contained(row.relative, "read "+row.relative); err == nil || !strings.Contains(err.Error(), row.want) {
+			t.Fatalf("%s: %q must be refused (%s), and the resolver said: %v", row.name, row.relative, row.want, err)
+		}
+	}
+
+	for _, row := range []struct{ name, link, relative string }{
+		{"final-link", "leak", "leak"},
+		{"parent-link", "waypoint", "waypoint/anything"},
+	} {
+		link := filepath.Join(c.dir, row.link)
+		if err := os.Symlink(outside, link); err != nil {
+			t.Fatalf("%s: cannot plant the link: %v", row.name, err)
+		}
+		t.Cleanup(func() { _ = os.Remove(link) })
+		_, err := c.contained(row.relative, "read "+row.relative)
+		if err == nil || !strings.Contains(err.Error(), "symlink") || !strings.Contains(err.Error(), row.link) {
+			t.Fatalf("%s: %q must be refused by the link's own name, and the resolver said: %v", row.name, row.relative, err)
+		}
+	}
+
+	// A link whose target is inside the case is the case: a manager hoists its payload and links it
+	// back, and a resolver that refused every link could not read what a case installed.
+	if err := os.Symlink(filepath.Join(c.dir, "staged.txt"), filepath.Join(c.dir, "inside-link")); err != nil {
+		t.Fatalf("cannot plant the inside link: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Remove(filepath.Join(c.dir, "inside-link")) })
+	if body := string(c.Read(t, "inside-link")); body != "inside the case\n" {
+		t.Fatalf("a link that stays inside the case must read normally, and it read %q", body)
+	}
+
+	// The bytes the links pointed at were reachable all along, and only from here: the refusal above
+	// is a refusal, not an absent target.
+	if body := string(harness.ReadFile(t, outside)); body != "outside the case\n" {
+		t.Fatalf("the outside bytes changed, so the refusal above was not what this control measured: %q", body)
 	}
 }

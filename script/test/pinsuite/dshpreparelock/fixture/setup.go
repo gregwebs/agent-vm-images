@@ -97,7 +97,6 @@ func Setup(reporter harness.Reporter) {
 	for _, name := range []string{"npm", "pnpm", "npx"} {
 		writeExecutable(reporter, filepath.Join(suite.bin, name), sentinel)
 	}
-	writeExecutable(reporter, filepath.Join(suite.fixtureRoot, "pnpm-fake"), fakeManager)
 	writeFile(reporter, filepath.Join(suite.fixtureRoot, "pnpm", "pin.json"), fmt.Sprintf("{\"version\":\"%s\"}\n", Pnpm))
 	writeFile(reporter, filepath.Join(suite.foreignRoot, "pnpm", "pin.json"), fmt.Sprintf("{\"version\":\"%s\"}\n", ForeignPnpm))
 	// A file the payload must never reach through a symlink the fake manager planted.
@@ -168,11 +167,12 @@ func writeExecutable(reporter harness.Reporter, path, body string) {
 	}
 }
 
-// sentinel is what a PATH manager lookup finds. It records the invocation in the case's
-// manager log and fails, so a case that expects zero manager calls and a case that
-// expects the authorized fake both see the defect.
+// sentinel is what a PATH manager lookup finds: it fails loudly, so a case that expects the
+// authorized fake sees the defect in the product's own status and streams. It writes no record,
+// because the record destinations are baked into the fake manager and nothing else may name them;
+// a sentinel that wrote into the argv log through an environment variable would be a second
+// channel a row could redirect (#284 review).
 const sentinel = `#!/usr/bin/env bash
-printf 'forbidden PATH manager: %s %s\n' "${0##*/}" "$*" >>"${STUB_LOG:-/dev/null}"
 echo "sentinel: PATH manager invoked: ${0##*/}" >&2
 exit 9
 `

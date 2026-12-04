@@ -1,13 +1,24 @@
 // Package fixture is the dsh preparation and install suite's fixture: the case's own scratch,
 // the fake manager, the record parser and the validation of every manager call.
 //
-// It is a package rather than a file in the suite for one reason: the rows must be unable to
-// obtain manager evidence the validator has not seen. In one package the funnel is a property
-// of the accessors and a row can decline to take it by reading the record file or the fake
-// process directly; from another package the record paths and the process do not exist, so a
-// direct read is a compile error (#284). The boundary is what enforces the rule, and
-// `testdata/bypasses` is compiled by this package's own test so the rule cannot lapse into a
+// It is a package of its own because the two expressions #284 reproduced -- reading the fake
+// manager's record off a fixture field, and waiting on the entry point's process beside the check --
+// must not compile in a row, and because no value this package returns is the record, a record path
+// or a process: the four record destinations are baked into the fake manager when this package
+// writes it, and evidence is read through accessors that validate first. `testdata/bypasses` holds
+// those two expressions and this package's own test requires the build to fail naming them, with
+// `testdata/rows` as the correct row the same machinery must build, so the rule cannot lapse into a
 // comment.
+//
+// The residue, stated here because it is a property of the shape and not a defect to be found
+// later: a row is trusted Go in the same process. It can compose an absolute path, enumerate a
+// temporary tree, read a file with os.ReadFile, or find the entry point's pid, and the evidence the
+// rows compare -- HOME, the working directory, the prefix a report prints -- is deliberately
+// path-shaped, because every case is about where a manager wrote. The boundary makes the accident
+// impossible: no field, no name the fixture chose and no environment variable a row sets can point
+// the fixture at a record the validator has not read. A row that decides to go around that is a
+// review finding, not a compile error. Slice 2 (`dshupgrade`'s fixture) is the same shape with the
+// same residue.
 //
 // Two shipped entry points are driven and neither is imported:
 // images/tools/dsh/prepare-lock.sh and images/tools/dsh/install-dsh.sh. Both resolve the
@@ -136,6 +147,7 @@ type Case struct {
 	home       string
 	prefix     string
 	result     string
+	manager    string
 	managerLog string
 	envLog     string
 	stageLog   string
@@ -197,6 +209,7 @@ func New(t *testing.T, name string) *Case {
 	for _, log := range []string{c.managerLog, c.envLog, c.stageLog} {
 		harness.WriteFile(t, log, nil)
 	}
+	c.writeManager(t, c.run.fixtureRoot)
 	if left := c.scratchDirs(t); len(left) != 0 {
 		t.Fatalf("the fixture root held scratch before this case started: %v", left)
 	}
@@ -212,24 +225,67 @@ func New(t *testing.T, name string) *Case {
 	return c
 }
 
+// writeManager writes this case's fake manager under the fixture root the invocation is
+// authorized against -- the product requires its manager to be inside that root -- with this
+// case's record destinations baked into the program. The destinations are not environment: a
+// value a row could inject must not be able to point a record somewhere the validator does not
+// read (#284 review).
+func (c *Case) writeManager(t *testing.T, fixtureRoot string) {
+	t.Helper()
+	c.manager = filepath.Join(fixtureRoot, "f-"+filepath.Base(c.dir), "pnpm-fake")
+	if err := os.MkdirAll(filepath.Dir(c.manager), 0o755); err != nil {
+		t.Fatalf("cannot create %s: %v", filepath.Dir(c.manager), err)
+	}
+	manager := c.manager
+	writeExecutable(t, manager, recordPaths{
+		argv:  c.managerLog,
+		env:   c.envLog,
+		stage: c.stageLog,
+		pid:   c.pidFile,
+	}.program())
+	t.Cleanup(func() { removeTree(t, filepath.Dir(manager)) })
+}
+
 // ---- case-relative operations -------------------------------------------------------------
 
-// resolve is the one place a case-relative name becomes an absolute path: `prefix/...` is the
-// case's prefix (the tree under the fixture root the invocation is authorized against) and
-// anything else is the case's own scratch. A name that is absolute, empty or climbs out is
-// refused, and so is a name whose parent resolves outside the tree it belongs to, so a row
-// cannot stage bytes outside the place it named.
+// resolve is the one place a case-relative name becomes an absolute path, and the place a name
+// that leaves the case is refused.
 func (c *Case) resolve(t *testing.T, relative, operation string) string {
 	t.Helper()
+	path, err := c.contained(relative, operation)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	return path
+}
+
+// contained is resolve as a value: `prefix/...` is the case's prefix (the tree under the fixture
+// root the invocation is authorized against) and anything else is the case's own scratch.
+//
+// A name is refused when it is empty, absolute, climbs out, or goes through a link at *any*
+// component -- the last one included -- whose target leaves the tree the name belongs to. The last
+// component is the one a case plants most easily, and a final link was how a Read returned the
+// manager's record in review: checking parents only protects nothing, because the leaf is the part
+// a row controls.
+//
+// The test is where a link points, not that it is a link: a manager's installed payload is a set of
+// links *inside* the prefix (pnpm hoists each package to `node_modules/.pnpm` and links it back), and
+// refusing those would refuse the case's subject. A link that resolves inside the tree is the tree.
+//
+// It is a value rather than a failure so the control over this rule (ContainmentControl, behind
+// TestFixtureContainment) can assert the refusal instead of failing on it. A component that does
+// not exist yet is where the walk stops: the operation that asked creates the rest, and nothing
+// below a missing component can be a link.
+func (c *Case) contained(relative, operation string) (string, error) {
 	if relative == "" {
-		t.Fatalf("%s: the name is empty", operation)
+		return "", fmt.Errorf("%s: the name is empty", operation)
 	}
 	if filepath.IsAbs(relative) {
-		t.Fatalf("%s: %q is absolute, and a row names a case-relative name", operation, relative)
+		return "", fmt.Errorf("%s: %q is absolute, and a row names a case-relative name", operation, relative)
 	}
 	clean := filepath.Clean(relative)
 	if clean == ".." || strings.HasPrefix(clean, "../") {
-		t.Fatalf("%s: %q climbs out of the case", operation, relative)
+		return "", fmt.Errorf("%s: %q climbs out of the case", operation, relative)
 	}
 	root := c.dir
 	if clean == prefixName || strings.HasPrefix(clean, prefixName+"/") {
@@ -237,25 +293,30 @@ func (c *Case) resolve(t *testing.T, relative, operation string) string {
 		clean = strings.TrimPrefix(strings.TrimPrefix(clean, prefixName), "/")
 	}
 	if clean == "" || clean == "." {
-		return root
+		return root, nil
 	}
-	full := filepath.Join(root, clean)
-	// The parent may not exist yet -- Write and Mkdir create it -- so containment is measured at
-	// the nearest ancestor that does: a symlink on the way is resolved rather than walked through.
-	for probe := filepath.Dir(full); probe != root && strings.HasPrefix(probe, root+"/"); probe = filepath.Dir(probe) {
-		if _, err := os.Lstat(probe); err != nil {
-			continue
-		}
-		resolved, err := filepath.EvalSymlinks(probe)
+	current := root
+	parts := strings.Split(clean, "/")
+	for index, component := range parts {
+		current = filepath.Join(current, component)
+		info, err := os.Lstat(current)
 		if err != nil {
-			t.Fatalf("%s: cannot resolve %s: %v", operation, relative, err)
+			break
 		}
-		if !strings.HasPrefix(resolved+"/", root+"/") {
-			t.Fatalf("%s: %q resolves outside the case: %s", operation, relative, resolved)
+		if info.Mode()&os.ModeSymlink != 0 {
+			link := strings.Join(parts[:index+1], "/")
+			target, err := filepath.EvalSymlinks(current)
+			if err != nil {
+				return "", fmt.Errorf("%s: %q goes through the symlink %s, whose target cannot be resolved: %v",
+					operation, relative, link, err)
+			}
+			if !strings.HasPrefix(target+"/", root+"/") {
+				return "", fmt.Errorf("%s: %q goes through the symlink %s, which resolves to %s outside the case, and a case-relative name may not leave the case",
+					operation, relative, link, target)
+			}
 		}
-		break
 	}
-	return full
+	return filepath.Join(root, clean), nil
 }
 
 // Write stages bytes at one case-relative name, creating the directories above it. The two
@@ -579,6 +640,9 @@ func (c *Case) StageForeignRoot(t *testing.T) {
 	c.run.contractDir = filepath.Join(suite.foreignRoot, "recipe-contract")
 	c.prefix = filepath.Join(suite.foreignRoot, name)
 	removeTree(t, c.prefix)
+	// The product requires the manager inside the root the invocation is authorized against, so the
+	// program moves with the root; its record destinations do not, because they are the case's.
+	c.writeManager(t, suite.foreignRoot)
 	if err := os.MkdirAll(c.prefix, 0o755); err != nil {
 		t.Fatalf("cannot create %s: %v", c.prefix, err)
 	}
@@ -695,6 +759,12 @@ func (c *Case) MissingContract() {
 // SetEnv adds environment to the next invocations. A value may carry CaseToken or OutsideToken,
 // which the fixture resolves when it builds the invocation, so an injected word can name a place
 // inside this case without the row holding the path.
+//
+// The manager's record destinations are not environment and are not here: they are baked into the
+// program this case's fixture writes, so no value set here can point a record somewhere the
+// validator does not read. A name from the fake manager's old knobs (STUB_LOG, STUB_ENV_LOG,
+// STUB_STAGE_LOG, STUB_PID_FILE) is therefore inert -- it is passed through like any other
+// variable and read by nobody.
 func (c *Case) SetEnv(env map[string]string) { c.run.env = env }
 
 // expand resolves the two tokens in an environment value or an argv word.
@@ -714,12 +784,9 @@ func (c *Case) prepareEnv(t *testing.T) map[string]string {
 		"HOME":                       c.home,
 		"TMPDIR":                     filepath.Join(c.dir, "tmp"),
 		"AGENT_VM_FIXTURE_ROOT":      c.run.fixtureRoot,
-		"AGENT_VM_FIXTURE_PNPM":      filepath.Join(suite.fixtureRoot, "pnpm-fake"),
+		"AGENT_VM_FIXTURE_PNPM":      c.manager,
 		"AGENT_VM_CONTRACT_DIR":      c.run.contractDir,
 		"AGENT_VM_FIXTURE_BASE_PNPM": "",
-		"STUB_LOG":                   c.managerLog,
-		"STUB_ENV_LOG":               c.envLog,
-		"STUB_STAGE_LOG":             c.stageLog,
 		"STUB_RESULT":                c.run.result,
 		"STUB_LAYOUT":                c.run.layout,
 		"STUB_FAIL_LOCK":             yesNo(c.run.failLock),
@@ -729,7 +796,6 @@ func (c *Case) prepareEnv(t *testing.T) map[string]string {
 		"STUB_MUTATE_PREFIX":         yesNo(c.run.mutatePrefix),
 		"STUB_SLEEP":                 c.run.sleep,
 		"STUB_SLEEP_LOCK":            c.run.sleepLock,
-		"STUB_PID_FILE":              c.pidFile,
 		"STUB_INSTALLED_VERSION":     c.run.installedVersion,
 		"STUB_PREFIX":                c.prefix,
 		"STUB_OUTSIDE":               suite.outside,
@@ -763,7 +829,7 @@ func (c *Case) installEnv(t *testing.T) map[string]string {
 		"HOME":                    c.home,
 		"TMPDIR":                  filepath.Join(c.dir, "tmp"),
 		"AGENT_VM_FIXTURE_ROOT":   c.run.fixtureRoot,
-		"AGENT_VM_FIXTURE_PNPM":   filepath.Join(suite.fixtureRoot, "pnpm-fake"),
+		"AGENT_VM_FIXTURE_PNPM":   c.manager,
 		"AGENT_VM_CONTRACT_DIR":   c.run.contractDir,
 		"AGENT_VM_DSH_SOURCE_DIR": filepath.Join(c.repo, "images", "tools", "dsh"),
 		"AGENT_VM_DSH_PREFIX":     c.prefix,
@@ -771,9 +837,6 @@ func (c *Case) installEnv(t *testing.T) map[string]string {
 		"AGENT_VM_VERSION_DSH":    c.run.dshSlot,
 		"AGENT_VM_VERSION_PNPM":   c.run.pnpmSlot,
 		"AGENT_INSTALL_SOFT_FAIL": c.run.softFail,
-		"STUB_LOG":                c.managerLog,
-		"STUB_ENV_LOG":            c.envLog,
-		"STUB_STAGE_LOG":          c.stageLog,
 		"STUB_RESULT":             c.run.result,
 		"STUB_LAYOUT":             c.run.layout,
 		"STUB_FAIL_LOCK":          yesNo(c.run.failLock),
@@ -782,7 +845,6 @@ func (c *Case) installEnv(t *testing.T) map[string]string {
 		"STUB_VERSION":            c.run.managerVersion,
 		"STUB_SLEEP":              c.run.sleep,
 		"STUB_SLEEP_LOCK":         c.run.sleepLock,
-		"STUB_PID_FILE":           c.pidFile,
 		"STUB_INSTALLED_VERSION":  c.run.installedVersion,
 		"STUB_PREFIX":             c.prefix,
 		"STUB_OUTSIDE":            suite.outside,
@@ -1247,6 +1309,11 @@ func (c *Case) scratchDirs(t *testing.T) []string {
 }
 
 // removeTree removes one fixture tree, opening up what a publication case made read-only.
+//
+// A link is left alone: chmod on a link follows it (or fails on the link itself), and the target is
+// not this fixture's to open up. A containment refusal leaves a link behind by design, so cleanup
+// has to tolerate the state its own refusal produced rather than reporting an error while cleaning
+// up a correct refusal (#284 review). RemoveAll unlinks, so nothing below is followed.
 func removeTree(t *testing.T, path string) {
 	t.Helper()
 	if _, err := os.Lstat(path); err != nil {
@@ -1255,9 +1322,12 @@ func removeTree(t *testing.T, path string) {
 		}
 		t.Fatalf("cannot inspect %s: %v", path, err)
 	}
-	if err := filepath.WalkDir(path, func(entry string, _ fs.DirEntry, err error) error {
+	if err := filepath.WalkDir(path, func(entry string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
 		}
 		return os.Chmod(entry, 0o755)
 	}); err != nil {

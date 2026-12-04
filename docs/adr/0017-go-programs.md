@@ -399,12 +399,13 @@ the `sandbox-error` row is a named case citing the issue, never a skip.
 deleted and 53 of its 54 cases keep their names in `script/test/pinsuite/dshpreparelock`, over
 `pinsuite/harness` and importing nothing under `internal`; the 54th (`refresh-noop`) repeats
 another's argv and assertions exactly and is dropped rather than ported, #226's option-looking
-prefix is a case that freezes today's defect instead of fixing it, and five harness controls are
+prefix is a case that freezes today's defect instead of fixing it, and six harness controls are
 the last: the package's own skip scan, which reads the syntax tree so a skip cannot hide in a
 method value and refuses a `reflect` import by its decoded path; the control over that scan; the
-control over the manager record's binding; the store-recording control; and the
-recovery-validation control. 60 in all, graded against that roster every rotation, and a run that
-grades no rotation at all is a failure rather than an empty pass.
+control over the manager record's binding; the store-recording control; the recovery-validation
+control; and the containment control over the names a case may say. 61 in all, graded against that
+roster every rotation, and a run that grades no rotation at all is a failure rather than an empty
+pass.
 
 Three of those controls exist because the first attempts at the same assertions compared outputs
 of the code under test with other outputs of the code under test, and the last round of that
@@ -423,7 +424,8 @@ Each rule has the row that only it can refuse, and the pull request's table says
 (`<scratch>/cache`) are the two spelling witnesses: their resolution is this invocation's own, so
 deleting a spelling comparison accepts them. `home-wrong-sibling` and `home-elsewhere` are refused
 by the resolution and link rules instead. `TestRecoveryValidation` is the recovery rule,
-`TestFactBinding` the record-binding and shortfall rule, and `TestSkipScan` the no-skip scan.
+`TestFactBinding` the record-binding and shortfall rule, `TestFixtureContainment` the containment
+rule over case-relative names, and `TestSkipScan` the no-skip scan.
 
 The check is not a step a row remembers: `checkManagerState` is the only statement of the
 private-state rule, `runEntry` and `startEntry` run a shipped entry point and check it, `Entry.Wait`
@@ -431,21 +433,29 @@ checks before a row can see a result, and every *accessor* that returns manager 
 `Calls`, `Call.Value`, `Call.Facts`, `InstallCall`, `Env`, `EnvValues`, `RequireSeed`,
 `RequireCalls`, `RequireResolutionFlags` -- calls the validator first.
 
-Since #284 that funnel is also a boundary, because the rows are no longer the fixture's package. The
-record, the fake manager's process, the record paths and the validation live in
-`script/test/pinsuite/dshpreparelock/fixture`; the rows name case-relative names for the bytes they
-stage and read, name `{case}` or `{outside}` in a caller word or an injected environment value for
-the places a program must look, and ask for evidence through an accessor or not at all. So the
+Since #284 the fixture is a package of its own, and the boundary buys exactly three things. The
 issue's two in-package expressions, `os.ReadFile(c.envLog)` and `p.process.Wait(t)`, do not compile
-in the row package, and `go doc ./script/test/pinsuite/dshpreparelock/fixture` shows no field, no
-method and no function returning a record path, a raw record or a process. What keeps that true is a
-compiled control, not a convention: `fixture/testdata/bypasses` holds those two expressions and the
-fixture's own test requires the build to fail naming `c.envLog` and `p.process`, while
-`fixture/testdata/rows` holds an equivalent correct row that the same machinery must build -- so the
-control cannot pass over a build that never ran. A row that needs a piece of the record that no
-accessor returns needs a new accessor, and the validator is where the accessor starts. The same holds
-for the source scan this replaced: it was deleted rather than repaired, because a scan for "who calls
-the harness" cannot be made sound.
+in the row package; no value the fixture's API returns is the manager's record, a record path or a
+process, and `go doc ./script/test/pinsuite/dshpreparelock/fixture` shows no field, no method and no
+function of that shape; and the manager's four record destinations are baked into the program the
+fixture writes rather than read from the environment, so no case can point a record somewhere the
+validator does not read. What keeps those three true is a compiled control, not a convention:
+`fixture/testdata/bypasses` holds the two expressions and the fixture's own test requires the build
+to fail naming `c.envLog` and `p.process`, while `fixture/testdata/rows` holds an equivalent correct
+row the same machinery must build -- so the control cannot pass over a build that never ran.
+
+What the boundary does not buy, so no later reader takes it for more: a row is trusted Go in the
+same process. It can build an absolute path of its own, enumerate a temporary tree, read a file with
+`os.ReadFile`, or `os.FindProcess` the pid `Entry.Pid` reports, and the evidence the rows compare is
+deliberately path-shaped -- `Env`, `EnvValues`, `Call.Value` and `Result.Report` return the HOME, the
+working directory and the prefix because every case is about where a manager wrote. The boundary
+makes the accident impossible: a row cannot reach the record through the fixture, by an in-package
+field, a name it did not choose or an environment variable it set. A row that decides to go around
+it is a review finding, not a compile error, and slice 2's `dshupgrade/fixture` is the same shape
+with the same residue. A row that needs a piece of the record that no accessor returns needs a new
+accessor, and the validator is where the accessor starts. The same holds for the source scan this
+replaced: it was deleted rather than repaired, because a scan for "who calls the harness" cannot be
+made sound.
 
 Each call's record is a terminated block, written before the work so a call the envelope kills still
 has one, and the block count must equal the number of invocations: a call whose environment was
