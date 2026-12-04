@@ -20,7 +20,7 @@
 # by a no-break space, which BuildKit refuses (measured against a builder, #238).
 #
 # Read by both gates, and this file is the only copy of the sets:
-#   script/test/example-layers.sh   `reviewed_args`, the four examples/layers
+#   script/test/example-layers.sh   `reviewed_args`, the five examples/layers
 #   script/test/image-sources/tests/image_sources.rs  `reviewed_args`, which
 #       include_str!s this file for every maintained recipe
 # A recipe added to one reader and not the other is therefore impossible, and a
@@ -28,6 +28,7 @@
 examples/base-extension/Dockerfile AGENT_VM_BASE_IDENTITY BASE_IMAGE
 examples/layers/chrome-devtools/Dockerfile BASE_IMAGE
 examples/layers/go-dev/Dockerfile BASE_IMAGE GO_AMD64_SHA256 GO_ARM64_SHA256 GO_PREFIX GO_TOOLS_BIN GO_VERSION GOLANGCI_LINT_AMD64_SHA256 GOLANGCI_LINT_ARM64_SHA256 GOLANGCI_LINT_VERSION GOPLS_VERSION
+examples/layers/roc-dev/Dockerfile BASE_IMAGE ROC_AMD64_SHA256 ROC_ARM64_SHA256 ROC_VERSION
 examples/layers/rust-dev/Dockerfile BASE_IMAGE CARGO_HOME KACHE_AMD64_SHA256 KACHE_ARM64_SHA256 KACHE_DIR KACHE_RELEASE_CERT_SHA256 KACHE_VERSION RUSTUP_HOME RUST_TOOLCHAIN VERUS_DIR VERUS_RELEASE VERUS_SHA256
 examples/layers/wirenboard-cpp/Dockerfile BASE_IMAGE
 images/Dockerfile BUILD_CA_SHA256 CA_SHIM_CACHEBUST TARGETARCH ZELLIJ_SHA256_AMD64 ZELLIJ_SHA256_ARM64 ZELLIJ_VERSION

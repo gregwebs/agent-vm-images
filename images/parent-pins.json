@@ -112,6 +112,12 @@
         "pin": "standard-release"
       }
     ],
+    "examples/layers/roc-dev/Dockerfile": [
+      {
+        "stage": null,
+        "pin": "standard-release"
+      }
+    ],
     "examples/layers/rust-dev/Dockerfile": [
       {
         "stage": "rust-dev-helper",

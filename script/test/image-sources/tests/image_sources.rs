@@ -5348,10 +5348,11 @@ fn parent_documents() -> BTreeMap<String, String> {
 /// new recipe is accepted once it is registered in the parent inventory, so
 /// onboarding a layer does not edit a count here. What this list forbids is
 /// deleting a maintained recipe silently, even together with its inventory entry.
-const REQUIRED_RECIPES: [&str; 7] = [
+const REQUIRED_RECIPES: [&str; 8] = [
     "examples/base-extension/Dockerfile",
     "examples/layers/chrome-devtools/Dockerfile",
     "examples/layers/go-dev/Dockerfile",
+    "examples/layers/roc-dev/Dockerfile",
     "examples/layers/rust-dev/Dockerfile",
     "examples/layers/wirenboard-cpp/Dockerfile",
     "images/Dockerfile",
@@ -5480,6 +5481,7 @@ fn the_parent_inventory_pins_every_maintained_recipe() {
     for recipe in [
         "examples/layers/chrome-devtools/Dockerfile",
         "examples/layers/go-dev/Dockerfile",
+        "examples/layers/roc-dev/Dockerfile",
         "examples/layers/rust-dev/Dockerfile",
         "examples/layers/wirenboard-cpp/Dockerfile",
         "examples/layers/README.md",

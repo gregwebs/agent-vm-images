@@ -92,8 +92,8 @@ writer convention, not launcher display parity: the launcher prints a non-defaul
 port as `tcp://h:p` and accepts either.
 
 **Empty** means "inventoried, contacts nothing". **Absent** means "not
-inventoried". `agent.dsh`, `image.chrome-devtools` and `image.wirenboard-cpp`
-ship as empty strings. No key in this repository is absent: every component here
+inventoried". `agent.dsh`, `image.chrome-devtools`, `image.roc-dev` and
+`image.wirenboard-cpp` ship as empty strings. No key in this repository is absent: every component here
 has been inventoried, so absent is now only a state a Dockerfile outside these
 recipes can express, and the launcher must keep reading it as "not inventoried"
 rather than as "contacts nothing".
@@ -181,6 +181,7 @@ artifact inspections of the pinned copilot and agy selections, recorded below.
 | `image.rust-dev` | `index.crates.io`, `static.crates.io`, `crates.io` | cargo's sparse index, crate downloads, search/publish API |
 | `image.go-dev` | `proxy.golang.org`, `sum.golang.org` | the `GOPROXY`/`GOSUMDB` defaults; the recipe sets `GOTOOLCHAIN=local`, so no toolchain is downloaded |
 | `image.chrome-devtools` | *(empty)* | browsing is project-dependent; Chromium's background services are not needed |
+| `image.roc-dev` | *(empty)* | platform and package downloads are project-chosen URLs |
 | `image.wirenboard-cpp` | *(empty)* | apt, debootstrap and sbuild use plain-HTTP Debian mirrors |
 
 **apt is excluded on purpose.** Debian's mirrors are plain HTTP

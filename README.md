@@ -170,9 +170,9 @@ Ordinary user-owned Dockerfiles; each README is the canonical build guide.
 
 - [Base extension](examples/base-extension/README.md): tool-free, numeric-UID
   extension `FROM` your local base build.
-- [Tool examples](examples/layers/README.md): `chrome-devtools`, `go-dev`, `rust-dev`
-  and `wirenboard-cpp`, each `FROM` the released, digest-pinned standard image with its
-  own directory as build context (moved from agent-vm; see
+- [Tool examples](examples/layers/README.md): `chrome-devtools`, `go-dev`, `roc-dev`,
+  `rust-dev` and `wirenboard-cpp`, each `FROM` the released, digest-pinned standard image with its
+  own directory as build context (all but `roc-dev` moved from agent-vm; see
   [example ownership](docs/image-source-ownership.md#example-images-exampleslayers)).
   CI builds each one cold on both native architectures when a change touches it — see
   [CI builds](examples/layers/README.md#ci-builds) and

@@ -2,7 +2,7 @@
 
 This is the canonical policy for the *external* inputs of every maintained image
 recipe. It covers the base, the standard image, the copied base extension and the
-four layer examples. Payload, lock and toolchain ownership is separate and stays
+five layer examples. Payload, lock and toolchain ownership is separate and stays
 with [dsh graph freeze](adr/0003-dsh-graph-freeze.md), [Go build helpers](adr/0004-go-build-helpers.md)
 and the [ownership manifest](image-source-ownership.md).
 
@@ -39,9 +39,11 @@ first-use download. Only the explicit maintenance paths below - a
 [release-artifact refresh](#maintenance-refreshing-a-pinned-release-artifact), a
 [Codex payload closure refresh](#codex-standalone-payloads), an
 [agy hash-only pin refresh](#the-agy-hash-only-artifact) and a
-[Claude payload refresh](#claude-native-payload) - may resolve and
-re-place a pin, and they write a reviewed proposal for a human to
-commit; they never auto-adopt or auto-merge, and they refuse to run in CI. Installs that a user or their project triggers are outside this guarantee.
+[Claude payload refresh](#claude-native-payload) - and the manual
+[Roc release bump](#the-roc-examples-release-archive) may resolve and re-place a
+pin. The writers among them write a reviewed proposal for a human to commit; they
+never auto-adopt or auto-merge, and they refuse to run in CI. The Roc bump has no
+writer: a maintainer runs its fail-closed procedure and edits the three `ARG`s. Installs that a user or their project triggers are outside this guarantee.
 
 A wrong parent identity, wrong source, or digest mismatch fails. There is no
 fallback to a tag: the resolver hashes the bytes it received and compares them
@@ -134,7 +136,18 @@ the verb, line continuations, quoting, `:arch` qualifiers, globs and
 `name=version` are all normalised first). Both rules cover every maintained helper
 whose text is a program, not only `.sh` files. A recipe may not download an
 archive and unpack it by hand: that installation surface belongs to
-`images/install-artifact.sh`, and the gate refuses a recipe that does it. The gate
+`images/install-artifact.sh`. The gate enforces this per Dockerfile instruction:
+it refuses one instruction that both fetches an archive (`curl` or `wget` with a
+`.tar.gz`, `.tar.xz`, `.tgz`, `.zip` or `.tar` name, or an `ADD` of an `http(s)`
+URL) and, in that same instruction, runs `tar`, `unzip`, `gunzip`, `zcat` or
+`bsdtar` with an `-x` flag. An `ADD` of a URL on its own is not refused by this
+rule. Nor does the rule read bind-mounted scripts: the example layers' own archive
+installers (`go-dev`'s Go and golangci-lint,
+[`roc-dev`'s Roc release](#the-roc-examples-release-archive)) fetch and unpack
+inside such a script after checking an `ARG`-pinned SHA-256. For those,
+`script/test/example-layers.sh` is a text guard over the script — a non-comment
+`sha256sum` token in each, and for `roc-dev` its first `sha256sum … -c` line
+before its first `tar … -x` line — and the layer builds are what run them. The gate
 also requires both `images/apt-policy/check-sources.sh` call sites — the baseline
 before the first package step and the final set after the last one — so deleting
 either is a failure rather than a silently weaker build.
@@ -591,6 +604,33 @@ Maintenance:
 bash script/dev/upgrade-gopls.sh v0.23.0 --review-determination YYYY-MM-DD --reviewer NAME
 bash script/dev/upgrade-gopls.sh --check          # offline verification only
 ```
+
+## The Roc example's release archive
+
+`examples/layers/roc-dev` pins one third-party release with plain recipe `ARG`s,
+as `go-dev` pins its Go and golangci-lint archives: `ARG ROC_VERSION` and the
+per-architecture `ROC_AMD64_SHA256`/`ROC_ARM64_SHA256`. Its bind-mounted
+`install-roc.sh` refuses a version that is not a three-number release tag and a
+digest that is not one lowercase SHA-256, runs `sha256sum --strict -c` on the
+downloaded tarball before it extracts anything, and requires the archive's
+entries to be exactly the release directory and three regular files
+(`script/test/example-layers.sh` holds the check-before-extract order as a text
+guard; `script/test/layer-build.sh --self-test` runs the installer against a fake
+download and requires the refusals). There is no pin file, writer or helper.
+
+The digests are the build's only authentication. Roc's release is immutable on
+GitHub and carries a GitHub release attestation over every asset's SHA-256; the
+maintainer moves the pin by hand with the
+[bump procedure](../examples/layers/README.md#bumping-the-roc-pin), which prints
+the new `ARG` values only after `gh release verify-asset` accepted both tarballs
+and both listed cleanly as the reviewed layout. A build cannot check the
+attestation itself: the check needs the network and a token, and the
+attestation's certificate is GitHub's release attester rather than an Actions
+workflow, so `gh attestation verify --bundle` refuses it offline. This is not the `hash-only`
+kind of [ADR 0012](adr/0012-agy-hash-only-artifact-pin.md), which names a
+committed pin record whose upstream publishes nothing verifiable: nothing here is
+recorded under `images/artifacts/` or in a pin file, and the recipe's only
+inventory entry is its parent in `images/parent-pins.json` `recipes`.
 
 ## Repository base identity: a committed input manifest
 
