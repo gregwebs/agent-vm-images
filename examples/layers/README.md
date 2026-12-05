@@ -99,7 +99,14 @@ recipe is added to `script/test/example-layers.sh`'s guarded list.
 
 A layer directory holds its `Dockerfile`, its `README.md`, shebang scripts and a
 `data/` directory for everything else — the one convention that suite enforces. A
-script is named in `GUARDED`; any other input lives under `data/` and is named in
+layer directory is any directory directly under `examples/layers`: its position
+decides that, not what it holds, because the suite allows a layer's own
+`README.md` there and the CI selector refuses a directory with no `Dockerfile`
+([#303](https://github.com/gregwebs/agent-vm-images/issues/303)). The suite's
+`EXAMPLES` list must therefore name every one of those directories, compared as
+one whole name, and a directory the list does not name fails by name — including
+one that holds only a `README.md`.
+A script is named in `GUARDED`; any other input lives under `data/` and is named in
 `GUARDED_DATA`, one entry per file. Nothing else is allowed: a file dropped at a
 layer root fails by name, and a file under `data/` that nobody listed fails as an
 unreviewed input, whether or not a `Dockerfile` mounts it.
