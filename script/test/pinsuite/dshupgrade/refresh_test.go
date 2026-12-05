@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/eventlog"
-	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
+	fx "github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/fixture"
 )
 
 // TestRefresh is the unseeded refresh: the manifest and the reviewed workspace are
@@ -13,18 +13,18 @@ import (
 // instead of restating it.
 func TestRefresh(t *testing.T) {
 	run(t, "refresh-drops-changed-metadata", func(t *testing.T) {
-		fixture := newCase(t, "refresh-drops-changed-metadata")
-		fixture.fastGate()
-		out := fixture.run(invocation{upstream: "deprecated-dropped"})
-		if out.status != 0 {
-			t.Fatalf("status %d, want 0\n%s", out.status, out.output)
+		fixture := fx.New(t, "refresh-drops-changed-metadata")
+		fixture.FastGate()
+		out := fixture.Run(fixture.Call().Upstream("deprecated-dropped"))
+		if out.Status() != 0 {
+			t.Fatalf("status %d, want 0\n%s", out.Status(), out.Output())
 		}
 		var published struct {
 			Packages map[string]struct {
 				Deprecated string `json:"deprecated"`
 			} `json:"packages"`
 		}
-		if err := json.Unmarshal(harness.ReadFile(t, fixture.targets[1]), &published); err != nil {
+		if err := json.Unmarshal(fixture.Read(t, fx.Lock), &published); err != nil {
 			t.Fatalf("the published lock is not JSON: %v", err)
 		}
 		if _, kept := published.Packages["leaf@1.0.1"]; !kept {
@@ -38,7 +38,7 @@ func TestRefresh(t *testing.T) {
 				t.Fatalf("%s still carries the upstream deprecation", name)
 			}
 		}
-		fixture.requireClean()
+		fixture.RequireClean()
 	})
 
 	// Retaining the record is refused: the freeze does not absorb new metadata.
@@ -51,60 +51,50 @@ func TestRefresh(t *testing.T) {
 	} {
 		row := row
 		run(t, row.name, func(t *testing.T) {
-			fixture := newCase(t, row.name)
-			fixture.fastGate()
-			inv := invocation{upstream: "deprecated-retained"}
+			fixture := fx.New(t, row.name)
+			fixture.FastGate()
+			call := fixture.Call().Upstream("deprecated-retained")
 			if row.reviewed {
-				proposal := fixture.reviewedMap("reviewed.json", "1.1.5")
-				inv = invocation{args: []string{"--cordis-overrides", proposal}, mode: "changed-map",
-					upstream: "deprecated-retained"}
+				fixture.ReviewedMap(t, "reviewed.json", "1.1.5")
+				call = fixture.Call().Args("--cordis-overrides", fx.Name("reviewed.json")).
+					Mode("changed-map").Upstream("deprecated-retained")
 			}
-			out := fixture.run(inv)
-			if out.status != 1 {
-				t.Fatalf("status %d, want 1\n%s", out.status, out.output)
+			out := fixture.Run(call)
+			if out.Status() != 1 {
+				t.Fatalf("status %d, want 1\n%s", out.Status(), out.Output())
 			}
-			requireContains(t, out.output, "retained archive changed: leaf@1.0.0")
+			requireContains(t, out.Output(), "retained archive changed: leaf@1.0.0")
 			// Premise for "no docker child": the run reached the comparison that names
 			// the retained record, which is past the resolutions.
-			if !hasKindRole(out.events, eventlog.KindPNPM, eventlog.RoleResolve) {
-				t.Fatalf("the run recorded no manager resolution\n%s", out.output)
-			}
-			if hasKind(out.events, eventlog.KindDocker) {
-				t.Fatalf("the refused run started a docker child")
-			}
-			fixture.unchanged()
-			fixture.requireClean()
+			fixture.RequireKindRole(t, out, eventlog.KindPNPM, eventlog.RoleResolve)
+			fixture.RequireNoDockerChild(t, out)
+			fixture.Unchanged(t)
+			fixture.RequireClean()
 		})
 	}
 
 	// A changed selection with a changed map completes with no resolver seed: the
 	// unchanged-map half is TestSuccess/exact, through prepare-lock.sh.
 	run(t, "changed-selection-reviewed-map", func(t *testing.T) {
-		fixture := newCase(t, "changed-selection-reviewed-map")
-		fixture.fastGate()
-		proposal := fixture.reviewedMap("reviewed.json", "1.1.5")
-		out := fixture.run(invocation{args: []string{"0.1.5-rc.1", "--cordis-overrides", proposal},
-			mode: "changed-map", upstream: "deprecated-dropped"})
-		if out.status != 0 {
-			t.Fatalf("status %d, want 0\n%s", out.status, out.output)
+		fixture := fx.New(t, "changed-selection-reviewed-map")
+		fixture.FastGate()
+		fixture.ReviewedMap(t, "reviewed.json", "1.1.5")
+		out := fixture.Run(fixture.Call().Args("0.1.5-rc.1", "--cordis-overrides", fx.Name("reviewed.json")).
+			Mode("changed-map").Upstream("deprecated-dropped"))
+		if out.Status() != 0 {
+			t.Fatalf("status %d, want 0\n%s", out.Status(), out.Output())
 		}
-		var manifest struct {
-			Dependencies map[string]string `json:"dependencies"`
+		if selection := manifestSelection(t, fixture); selection != "0.1.5-rc.1" {
+			t.Fatalf("package.json selects %q, want 0.1.5-rc.1", selection)
 		}
-		if err := json.Unmarshal(harness.ReadFile(t, fixture.targets[0]), &manifest); err != nil {
-			t.Fatalf("the published package.json is not JSON: %v", err)
-		}
-		if got := manifest.Dependencies["@deepseek-ai/dsh"]; got != "0.1.5-rc.1" {
-			t.Fatalf("package.json selects %q, want 0.1.5-rc.1", got)
-		}
-		published := fixture.publishedWorkspace()
-		if got := mapValue(t, published, "overrides", timerSelector); got != "1.1.5" {
+		published := fixture.PublishedWorkspace(t)
+		if got := mapValue(t, published, "overrides", fx.TimerSelector); got != "1.1.5" {
 			t.Fatalf("the published workspace names %q, want 1.1.5", got)
 		}
 		var lock struct {
 			Packages map[string]any `json:"packages"`
 		}
-		if err := json.Unmarshal(harness.ReadFile(t, fixture.targets[1]), &lock); err != nil {
+		if err := json.Unmarshal(fixture.Read(t, fx.Lock), &lock); err != nil {
 			t.Fatalf("the published lock is not JSON: %v", err)
 		}
 		if _, kept := lock.Packages["leaf@1.0.1"]; !kept {
@@ -113,21 +103,21 @@ func TestRefresh(t *testing.T) {
 		if _, stale := lock.Packages["leaf@1.0.0"]; stale {
 			t.Fatalf("the published lock still carries leaf@1.0.0")
 		}
-		requireContains(t, string(harness.ReadFile(t, fixture.targets[4])), "${AGENT_VERSION_DSH:-0.1.5-rc.1}")
-		fixture.requireClean()
+		fixture.RequireDockerfileCarries(t, "${AGENT_VERSION_DSH:-0.1.5-rc.1}")
+		fixture.RequireClean()
 	})
 
 	// An unreachable addition fails on the refresh path too. The assertion names the
 	// rule ('orphan archive'), not the fixture key it mentions.
 	run(t, "refresh-orphan", func(t *testing.T) {
-		fixture := newCase(t, "refresh-orphan")
-		fixture.fastGate()
-		out := fixture.run(invocation{mode: "orphan"})
-		if out.status != 1 {
-			t.Fatalf("status %d, want 1\n%s", out.status, out.output)
+		fixture := fx.New(t, "refresh-orphan")
+		fixture.FastGate()
+		out := fixture.Run(fixture.Call().Mode("orphan"))
+		if out.Status() != 1 {
+			t.Fatalf("status %d, want 1\n%s", out.Status(), out.Output())
 		}
-		requireContains(t, out.output, "orphan archive")
-		fixture.unchanged()
-		fixture.requireClean()
+		requireContains(t, out.Output(), "orphan archive")
+		fixture.Unchanged(t)
+		fixture.RequireClean()
 	})
 }

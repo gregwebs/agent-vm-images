@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
+	fx "github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/fixture"
 )
 
 // TestRollbackMatrix is the inclusive rollback matrix: a forward failure at each of
@@ -58,46 +58,46 @@ func TestRollbackMatrix(t *testing.T) {
 // rollbackMatrixCell runs one cell: the forward failure at `index`, and the restore
 // failure at `rollback` when the cell has one.
 func rollbackMatrixCell(t *testing.T, index int, rollback string) {
-	fixture := newCase(t, fmt.Sprintf("publish-%d-restore-%s", index, rollback))
-	fixture.fastGate()
+	fixture := fx.New(t, fmt.Sprintf("publish-%d-restore-%s", index, rollback))
+	fixture.FastGate()
 	seams := fmt.Sprintf("fail-write=%d", index)
 	if rollback != "" {
 		seams += fmt.Sprintf(",fail-restore=%s", rollback)
 	}
-	out := fixture.run(invocation{args: []string{"next"}, seams: seams})
+	out := fixture.Run(fixture.Call().Args("next").Seams(seams))
 	want := 1
 	if rollback != "" {
 		want = 3
 	}
-	if out.status != want {
-		t.Fatalf("status %d, want %d\n%s", out.status, want, out.output)
+	if out.Status() != want {
+		t.Fatalf("status %d, want %d\n%s", out.Status(), want, out.Output())
 	}
 	// The publication's own record: the forward walk stopped at `index`, and every
 	// touched destination was restored in reverse -- the walk does not stop at a
 	// refused restore.
-	published := fixture.copies("publish")
+	published := fixture.Copies("publish")
 	if walk := fmt.Sprint(published); walk != fmt.Sprint(rangeTo(index)) {
 		t.Fatalf("publish walk %v, want %v", published, rangeTo(index))
 	}
-	restored := fixture.copies("restore")
+	restored := fixture.Copies("restore")
 	if walk := fmt.Sprint(restored); walk != fmt.Sprint(rangeDown(index)) {
 		t.Fatalf("restore walk %v, want %v", restored, rangeDown(index))
 	}
-	report := ownerReportOrFail(t, out.output)
+	report := fixture.Report(t, out)
 	if want == 1 {
 		// The restored failure: the sources are back and nothing is retained.
-		if report.retained != "" || report.owner != "" {
-			t.Fatalf("a restored failure retained material:\n%s", out.output)
+		if report.HasRetention() || report.HasOwner() {
+			t.Fatalf("a restored failure retained material:\n%s", out.Output())
 		}
-		fixture.unchanged()
+		fixture.Unchanged(t)
 		// The restored failure must not claim a publication either: the row is about
 		// the rollback, and a report printed on failure would read as success.
-		requireAbsentText(t, out.output, "==> pinned ")
+		requireAbsentText(t, out.Output(), "==> pinned ")
 	} else {
-		requireAbsentText(t, out.output, "==> pinned ")
-		requireDirectory(t, report.retained)
-		requireRegular(t, report.owner+"/final/pnpm-workspace.yaml")
-		requireBackups(t, report.retained, fixture.before)
+		requireAbsentText(t, out.Output(), "==> pinned ")
+		report.RequireDirectory(t)
+		report.RequireOwnerFile(t, "final/pnpm-workspace.yaml")
+		fixture.RequireBackups(t, report)
 		// Every destination the forward walk touched before the failure is back to the
 		// committed bytes, except the one whose restore was refused; every destination
 		// it never reached is untouched.
@@ -105,25 +105,19 @@ func rollbackMatrixCell(t *testing.T, index int, rollback string) {
 			if fmt.Sprint(destination) == rollback {
 				continue
 			}
-			if body := harness.ReadFile(t, fixture.targets[destination]); string(body) != string(fixture.before[destination]) {
-				t.Fatalf("destination %d was not restored: %s", destination, diffBody(fixture.before[destination], body))
-			}
+			fixture.RequireTargetUnchanged(t, destination)
 		}
 		for destination := index; destination < 5; destination++ {
 			if fmt.Sprint(destination) == rollback || destination == index {
 				continue
 			}
-			if body := harness.ReadFile(t, fixture.targets[destination]); string(body) != string(fixture.before[destination]) {
-				t.Fatalf("destination %d was never reached and its bytes changed: %s", destination,
-					diffBody(fixture.before[destination], body))
-			}
+			fixture.RequireTargetUnchanged(t, destination)
 		}
 		// The refused restore is named by the owner, which is the only evidence left
 		// when the staged bytes equal the committed ones.
-		needle := fmt.Sprintf("restore incomplete (%s: ", fixture.targets[atoi(rollback)])
-		requireContains(t, out.output, needle)
+		fixture.RequireRestoreIncomplete(t, out, atoi(rollback))
 	}
-	fixture.requireClean()
+	fixture.RequireClean()
 }
 
 // matrixRosterDiff is the twenty cell names the roster must carry, by name.

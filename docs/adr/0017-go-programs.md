@@ -286,7 +286,7 @@ it.
 
 **Black-box pin suites.** A ported component's suite lives in
 `script/test/pinsuite/`, one package per suite -- plus, where the fixture has to be out of the
-rows' reach, a `fixture` subpackage, as `dshpreparelock` has since #284 -- over `pinsuite/harness`
+rows' reach, a `fixture` subpackage, as `dshpreparelock` and `dshupgrade` have since #284 -- over `pinsuite/harness`
 — the fixture bytes (tar/gz/xz, ELF headers, a throwaway gpg signer) and the process
 plumbing. `harness` imports nothing under `internal`: a suite must be able to
 fail because the program is wrong, and must never pass because a helper agreed
@@ -451,11 +451,51 @@ deliberately path-shaped -- `Env`, `EnvValues`, `Call.Value` and `Result.Report`
 working directory and the prefix because every case is about where a manager wrote. The boundary
 makes the accident impossible: a row cannot reach the record through the fixture, by an in-package
 field, a name it did not choose or an environment variable it set. A row that decides to go around
-it is a review finding, not a compile error, and slice 2's `dshupgrade/fixture` is the same shape
-with the same residue. A row that needs a piece of the record that no accessor returns needs a new
-accessor, and the validator is where the accessor starts. The same holds for the source scan this
-replaced: it was deleted rather than repaired, because a scan for "who calls the harness" cannot be
-made sound.
+it is a review finding, not a compile error. The same holds for the source scan this replaced: it
+was deleted rather than repaired, because a scan for "who calls the harness" cannot be made sound.
+
+Slice 2 is the same shape for `script/test/pinsuite/dshupgrade/fixture`, and the two controls are
+named together because they prove different things. `dshpreparelock/fixture` proves that a row
+cannot reach a manager's record unvalidated: its `testdata/bypasses` holds the issue's
+expressions and the build must fail naming `c.envLog` and `p.process`. `dshupgrade/fixture`
+proves that a row cannot reach a case's root, a case name, a record destination or an
+environment seam through the fixture's API:
+
+- `caseFixture{root: …}`, `casePath{relative: …}` and `suite.root = …` are compiled *into the row
+  package's namespace* by `go build -overlay`, and the build must fail with exactly
+  `undefined: caseFixture`, `undefined: casePath` and `undefined: suite` -- the types are not
+  exported, so the compiler says only that the names are missing, and the control requires that
+  diagnostic set exactly. A second checked-in file with one unrelated missing identifier is the
+  negative control: the same exactness rule must reject it.
+- a case file is named by a case-relative name (`Write`, `Append`, `Read`, `Remove`, `Mkdir`,
+  `Absent`, `Present`, `Mode`), and a place in an argv word, an environment value or a working
+  directory by `Name` or `Marker`; every name is resolved at use by the same
+  `EvalSymlinks`-resolved, prefix-checked rule, which refuses an empty, absolute, `..` or link
+  component. A name with a `..` component is refused *by name*, so the rule the docs state and the
+  rule the code applies are the same sentence.
+- the constructor refuses a case name that is empty, absolute, contains a separator, is `.`/`..`,
+  is one of the suite's own directories, or is already a link in the suite root -- before it
+  removes or stages anything. An earlier version joined the caller's name and deleted the result
+  first, so `New("../<directory>")` recursively deleted that directory; the same defect was in
+  `dshpreparelock/fixture` on `main` and is fixed here with a control in that package.
+- the event log, the capture, the fake docker state and the markers are written into a record tree
+  outside every case root, under names no case-relative operation resolves, and are read only
+  through accessors. Every environment name the fixture composes is reserved and refused by both
+  the case-level and call-level setters when the row writes it, and the list is checked again where
+  the environment is composed, so a row cannot point the recorder somewhere `validate` does not
+  read (a redirected `DSH_TEST_LOG` was a green run over an empty log), and cannot remove one (an
+  absent log reads as "no events").
+- the run's outcome is opaque: a row reads its status, its output and the evidence accessors,
+  never its events, a record's bytes or a process.
+
+The residue is shared, and it is still the reason neither control is a confinement claim: a row is
+trusted Go in the same process, it can compose an absolute path and call `os.ReadFile` on it, and
+the owner's retained directory, the copy log and the destinations a publication reported are
+deliberately path-shaped because every case is about where the product wrote. What each boundary
+buys is that the accident cannot happen through the fixture, and that the two suites' evidence
+readers start at a validator; a row that goes around it is a review finding, not a compile error.
+A row that needs a piece of evidence no accessor returns needs a new accessor, and the validator is
+where the accessor starts.
 
 Each call's record is a terminated block, written before the work so a call the envelope kills still
 has one, and the block count must equal the number of invocations: a call whose environment was

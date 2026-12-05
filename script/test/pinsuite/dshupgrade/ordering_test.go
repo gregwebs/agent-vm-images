@@ -1,9 +1,10 @@
 package dshupgrade
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
+
+	fx "github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/fixture"
 )
 
 // TestGateOrdering is the two gate-failure rows: the focused consumer harness runs
@@ -28,34 +29,33 @@ func TestGateOrdering(t *testing.T) {
 	for _, row := range rows {
 		row := row
 		run(t, row.name, func(t *testing.T) {
-			fixture := newCase(t, row.name)
-			out := fixture.run(invocation{gate: row.gate})
+			fixture := fx.New(t, row.name)
+			out := fixture.Run(fixture.Call().Gate(row.gate))
 			// The exact status, not "not zero": a run that stopped for another reason
 			// (a fixture defect, a refusal) would otherwise satisfy this row.
-			if out.status != row.status {
-				t.Fatalf("status %d, want %d\n%s", out.status, row.status, out.output)
+			if out.Status() != row.status {
+				t.Fatalf("status %d, want %d\n%s", out.Status(), row.status, out.Output())
 			}
 			// The gate's own line, both ends of it: the child it failed in and the
 			// status it exited with.
 			var failing []string
-			for _, line := range strings.Split(out.output, "\n") {
+			for _, line := range strings.Split(out.Output(), "\n") {
 				if strings.HasPrefix(line, row.headline) {
 					failing = append(failing, line)
 				}
 			}
 			if len(failing) != 1 {
 				t.Fatalf("the output carries %d gate failure lines beginning %q, want exactly one\n%s",
-					len(failing), row.headline, out.output)
+					len(failing), row.headline, out.Output())
 			}
 			requireContains(t, failing[0], row.tail)
 			// The publication never started: the capture is created by the
-			// transaction, and a refused gate precedes it.
-			requireAbsent(t, filepath.Join(fixture.capture, "copies.log"))
-			// requireAbsent, not `if err == nil`: an Lstat that failed for a reason other
-			// than "not there" must fail the row rather than read as an absence.
-			requireAbsent(t, filepath.Join(fixture.capture, "destinations.json"))
-			fixture.unchanged()
-			fixture.requireClean()
+			// transaction, and a refused gate precedes it. Absence is decided by an
+			// Lstat that refuses every error but "not there", so an unreadable capture
+			// cannot read as "nothing was published".
+			fixture.RequireNoPublication(t)
+			fixture.Unchanged(t)
+			fixture.RequireClean()
 		})
 	}
 }

@@ -1,4 +1,4 @@
-package dshupgrade
+package fixture
 
 import (
 	"errors"
@@ -17,16 +17,16 @@ import (
 // root, refuses an escape or a link, and refuses the value in any case but the one doing
 // the work.
 //
-// The limit, so no reader takes this for more than it is: an unexported field is not
-// private within a package, so this type prevents an accidental misuse and makes ownership
-// explicit; it is not a boundary against code in the same package, where a literal can
-// build any fixture or any suite root. Making it a boundary is a package split, which is
-// #284 slice 2 -- and this control's five rounds are the evidence there: each fix was correct and
-// each round found the next field.
+// What that buys, now that this type is not in the rows' package: the binding cannot be
+// undone by a literal -- there is no `casePath` a row can write, and the two fields below
+// are not visible outside this package -- so a path a row uses was built by this package for
+// that case. What it does not buy is confinement against a row that ignores the surface: a
+// row is trusted Go and can compose an absolute string of its own with os.ReadFile. The
+// package doc states that residue and why it is not a defect this type can close.
 type casePath struct {
 	// fixture is the case the path belongs to: the root is read from it at every use, so
 	// a path carries no copy of the root that could disagree with the case.
-	fixture *caseFixture
+	fixture *Case
 	// relative is the name inside that case's root. text names it; it is never executed.
 	relative string
 }
@@ -53,7 +53,7 @@ func (p casePath) text() string { return p.relative }
 // write's refusal are different texts. A row about one of them cannot then pass on the
 // other -- which is what happened while both said the same thing, and a guard that was
 // bypassed left the suite green because a later operation repeated the expected sentence.
-func (p casePath) usable(r reporter, active *caseFixture, op string) (string, bool) {
+func (p casePath) usable(r reporter, active *Case, op string) (string, bool) {
 	r.Helper()
 	resolved, problem := p.resolve(active)
 	if problem != "" {
@@ -68,14 +68,14 @@ func (p casePath) usable(r reporter, active *caseFixture, op string) (string, bo
 // subject from "" when the value was refused -- and Lstat("") is ENOENT, which a proof reads
 // as "nothing was written". A proof whose subject could not be verified must fail, not pass
 // over a subject it never had.
-func (p casePath) verify(r reporter, active *caseFixture) (string, bool) {
+func (p casePath) verify(r reporter, active *Case) (string, bool) {
 	r.Helper()
 	return p.usable(r, active, fmt.Sprintf("the call cannot use the case path %q", p.relative))
 }
 
 // resolve is verify's work as a value, so the negative table puts every case to the
 // function the rows call rather than to a copy of its rule.
-func (p casePath) resolve(active *caseFixture) (string, string) {
+func (p casePath) resolve(active *Case) (string, string) {
 	if p.fixture == nil || active == nil {
 		return "", fmt.Sprintf("the case path %q carries no case: only a case can say what it owns", p.relative)
 	}
@@ -83,26 +83,55 @@ func (p casePath) resolve(active *caseFixture) (string, string) {
 		return "", fmt.Sprintf("the case path %q belongs to the case %q and is used in the call of the case %q: a path is only usable where it was built",
 			p.relative, p.fixture.root, active.root)
 	}
-	if p.relative == "" || filepath.IsAbs(p.relative) {
-		return "", fmt.Sprintf("the case path %q is not a case-relative name: a probe path is named from the case root, not from the host", p.relative)
+	if problem := relativeNameProblem(p.relative); problem != "" {
+		return "", fmt.Sprintf("the case path %q is not a case-relative name: %s", p.relative, problem)
 	}
 	root, problem := p.fixture.resolveRoot()
 	if problem != "" {
 		return "", problem
 	}
-	link, problem := linkIn(root, p.relative)
+	return contained(root, p.relative, "case path", "the case root")
+}
+
+// relativeNameProblem is the syntax half of the ownership rule, shared by case files and
+// the fixture's records: a name is relative, carries no climbing component, and is not the
+// empty string. A ".." component is refused by name, not by resolving it and looking at the
+// result -- the sentence is "a case-relative name never climbs", and a name that climbs to
+// somewhere inside the case is still a name the rule does not allow. (An earlier version
+// resolved first and refused only an escape, which made the stated rule broader than the
+// code; the row `inside-dotdot` is the one that caught it.)
+func relativeNameProblem(relative string) string {
+	if relative == "" {
+		return "a name is named from its root, not left empty"
+	}
+	if filepath.IsAbs(relative) {
+		return "a name is relative, not absolute"
+	}
+	for _, component := range strings.Split(relative, string(filepath.Separator)) {
+		if component == ".." {
+			return `it has a ".." component, and a name never climbs`
+		}
+	}
+	return ""
+}
+
+// contained resolves a relative name inside base: no link at any component, and a resolved
+// path that is still under base. noun and where name the namespace in the refusal, so a
+// record path and a case path do not borrow each other's sentences.
+func contained(base, relative, noun, where string) (string, string) {
+	link, problem := linkIn(base, relative, noun)
 	if problem != "" {
 		return "", problem
 	}
 	if link != "" {
-		return "", fmt.Sprintf("the case path %q has the link %s in it: a link can mean something else by the time it is used, so a probe path is a name the case created", p.relative, link)
+		return "", fmt.Sprintf("the %s %q has the link %s in it: a link can mean something else by the time it is used, so a probe path is a name the case created", noun, relative, link)
 	}
-	resolved, err := resolveChain(filepath.Join(root, p.relative))
+	resolved, err := resolveChain(filepath.Join(base, relative))
 	if err != nil {
-		return "", fmt.Sprintf("the case path %q cannot be resolved: %v", p.relative, err)
+		return "", fmt.Sprintf("the %s %q cannot be resolved: %v", noun, relative, err)
 	}
-	if !insideRoot(root, resolved) {
-		return "", fmt.Sprintf("the case path %q resolves to %q, outside the case root %q", p.relative, resolved, root)
+	if !insideRoot(base, resolved) {
+		return "", fmt.Sprintf("the %s %q resolves to %q, outside %s %q", noun, relative, resolved, where, base)
 	}
 	return resolved, ""
 }
@@ -110,7 +139,7 @@ func (p casePath) resolve(active *caseFixture) (string, string) {
 // linkIn is the first component of the path that is a link, walking from the root so the
 // suite's own temporary directory's links are not mistakes. A name the call is about to
 // create is not a link; a dangling one is, and Lstat is what tells them apart.
-func linkIn(root, relative string) (string, string) {
+func linkIn(root, relative, noun string) (string, string) {
 	current := root
 	for _, component := range strings.Split(relative, string(filepath.Separator)) {
 		if component == "" || component == "." {
@@ -127,7 +156,7 @@ func linkIn(root, relative string) (string, string) {
 			// that is not there is not a link. resolveChain refuses a link that is.
 			return "", ""
 		default:
-			return "", fmt.Sprintf("cannot inspect the case path %q at %s: %v", relative, current, err)
+			return "", fmt.Sprintf("cannot inspect the %s %q at %s: %v", noun, relative, current, err)
 		}
 	}
 	return "", ""
@@ -168,9 +197,10 @@ func resolveChain(path string) (string, error) {
 //
 // It is resolved on every use and never cached, because a cache is a proof stored in a
 // field. The suite-root requirement refuses the ordinary forged fixture; it does not make
-// the suite root itself unforgeable in one package (see the limit on casePath, #284 slice 2). One
+// the suite root itself unforgeable inside this package, where the seam controls build a
+// forged Case on purpose to prove the refusal (see the package doc's residue). One
 // EvalSymlinks per use costs nothing beside the children it guards.
-func (f *caseFixture) resolveRoot() (string, string) {
+func (f *Case) resolveRoot() (string, string) {
 	if f == nil {
 		return "", "the case path carries no case: only a case can say what it owns"
 	}
@@ -185,7 +215,7 @@ func (f *caseFixture) resolveRoot() (string, string) {
 }
 
 // resolvedRoot is resolveRoot against a reporter.
-func (f *caseFixture) resolvedRoot(r reporter) string {
+func (f *Case) resolvedRoot(r reporter) string {
 	r.Helper()
 	root, problem := f.resolveRoot()
 	if problem != "" {
@@ -218,22 +248,15 @@ func insideRoot(root, path string) bool {
 // ownRoot is the case root itself, as the directory a call runs in. It is built as the
 // name "." rather than through own, because the root is what own measures against; every
 // use verifies it, so the literal carries no authority.
-func (f *caseFixture) ownRoot(r reporter) casePath {
+func (f *Case) ownRoot(r reporter) casePath {
 	r.Helper()
 	return casePath{fixture: f, relative: "."}
-}
-
-// statePath is the fake docker client's state file as a case path: the client refuses to
-// start without it, so a probe that needs the client must be able to name it.
-func (f *caseFixture) statePath(r reporter) casePath {
-	r.Helper()
-	return f.own(r, dockerStateFile, beingCreated)
 }
 
 // own resolves one case-relative name and returns it as a casePath. Construction verifies
 // the same way every use does, and mustExist additionally requires the case to have
 // written it.
-func (f *caseFixture) own(r reporter, relative string, state pathState) casePath {
+func (f *Case) own(r reporter, relative string, state pathState) casePath {
 	r.Helper()
 	path := casePath{fixture: f, relative: relative}
 	resolved, ok := path.usable(r, f, fmt.Sprintf("the case will not construct the path %q", relative))
@@ -253,18 +276,70 @@ func (f *caseFixture) own(r reporter, relative string, state pathState) casePath
 	return path
 }
 
-// The filesystem operations are methods on the fixture, not on the path: the receiver is
+// tokenPath is where a row's word becomes the string a child receives: `{case}` in an argv
+// word, an environment value or a working directory stands for the case's own root, and the
+// name after it is resolved by the same rule every case file is (it is the one place a row
+// names a place without holding one). A word without the token is passed through untouched,
+// which is what keeps a row's deliberate literal -- an unreviewed `--pnpm`, an absolute path
+// the product must refuse -- expressible.
+func (f *Case) tokenPath(r reporter, token, operation string) string {
+	r.Helper()
+	switch {
+	case strings.HasPrefix(token, CaseToken):
+		relative := strings.TrimPrefix(token, CaseToken)
+		relative = strings.TrimPrefix(relative, string(filepath.Separator))
+		if relative == "" {
+			relative = "."
+		}
+		path := casePath{fixture: f, relative: relative}
+		resolved, ok := path.usable(r, f, operation)
+		if !ok {
+			return ""
+		}
+		return resolved
+	case strings.HasPrefix(token, RecordToken):
+		relative := strings.TrimPrefix(token, RecordToken)
+		relative = strings.TrimPrefix(relative, string(filepath.Separator))
+		resolved, problem := f.resolveRecord(relative)
+		if problem != "" {
+			r.Fatalf("%s: %s", operation, problem)
+			return ""
+		}
+		return resolved
+	}
+	return token
+}
+
+// resolveRecord is the records' half of the same rule: a record name may not be empty,
+// absolute, climbing or reach a link, and it resolves inside the case's record directory.
+// The record directory is not a place a case-relative name reaches, so this is the only
+// namespace a marker is read and written through.
+func (f *Case) resolveRecord(relative string) (string, string) {
+	if problem := relativeNameProblem(relative); problem != "" {
+		return "", fmt.Sprintf("the record name %q is not a record-relative name: %s", relative, problem)
+	}
+	base, err := filepath.EvalSymlinks(f.records)
+	if err != nil {
+		return "", fmt.Sprintf("the case's record directory %q must exist and resolve: %v", f.records, err)
+	}
+	if !insideRoot(suite.root, base) {
+		return "", fmt.Sprintf("the case's record directory %q is not under the suite root", base)
+	}
+	return contained(base, relative, "record path", "the case's record directory")
+}
+
+// The filesystem operations are methods on the case, not on the path: the receiver is
 // the case doing the work, so the active case is never taken from the value being operated
 // on. A path built for one case cannot be written, read or inspected while handling
 // another -- the binding is the method's receiver, not a comparison the caller could skip.
 //
 // Every method that takes a casePath is a place where that binding can be undone, so each
-// one needs its own row in requirePathRefusals AND its own recorded mutation. There are
+// one needs its own row in PathRefusalsControl AND its own recorded mutation. There are
 // four -- write, read, mkdir, present -- and each has both (the mutation takes the active
 // case from the path instead of the receiver, and only that method's row reddens). A fifth
-// method has to arrive with a fifth row: the rule is the rows, not this sentence. The
-// package split in #284 slice 2 is what would remove the need, by making the binding a
-// compile-time one.
+// method has to arrive with a fifth row: the rule is the rows, not this sentence. Since the
+// split the rows cannot express the mutation at all from their package: the receiver is the
+// only case a row can hand one of these methods.
 //
 // write stages bytes at the path, creating its directory. It resolves again, and creates
 // the file with O_NOFOLLOW, so a link at the final component is refused rather than
@@ -277,7 +352,7 @@ func (f *caseFixture) own(r reporter, relative string, state pathState) casePath
 // O_BENEATH, or a handle per component), which this suite does not do and does not need:
 // the claim here is about the calls the fixture makes in one case under the suite's own
 // temporary root, not confinement against a process racing the suite inside it.
-func (f *caseFixture) write(r reporter, p casePath, body []byte) {
+func (f *Case) write(r reporter, p casePath, body []byte) {
 	r.Helper()
 	path, ok := p.usable(r, f, fmt.Sprintf("the write to the case path %q was refused", p.relative))
 	if !ok {
@@ -299,7 +374,7 @@ func (f *caseFixture) write(r reporter, p casePath, body []byte) {
 }
 
 // read is the bytes at the path.
-func (f *caseFixture) read(r reporter, p casePath) []byte {
+func (f *Case) read(r reporter, p casePath) []byte {
 	r.Helper()
 	path, ok := p.usable(r, f, fmt.Sprintf("the read of the case path %q was refused", p.relative))
 	if !ok {
@@ -315,7 +390,7 @@ func (f *caseFixture) read(r reporter, p casePath) []byte {
 
 // present reports whether the path exists, refusing every error but absence: an
 // unreadable directory reported as "gone" would make a precondition believe it.
-func (f *caseFixture) present(r reporter, p casePath) bool {
+func (f *Case) present(r reporter, p casePath) bool {
 	r.Helper()
 	path, ok := p.usable(r, f, fmt.Sprintf("the case will not inspect the path %q", p.relative))
 	if !ok {
@@ -334,7 +409,7 @@ func (f *caseFixture) present(r reporter, p casePath) bool {
 }
 
 // mkdir creates the path as a directory, so a call can run in it.
-func (f *caseFixture) mkdir(r reporter, p casePath) {
+func (f *Case) mkdir(r reporter, p casePath) {
 	r.Helper()
 	path, ok := p.usable(r, f, fmt.Sprintf("the case will not make the directory %q", p.relative))
 	if !ok {

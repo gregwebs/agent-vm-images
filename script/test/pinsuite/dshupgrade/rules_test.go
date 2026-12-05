@@ -2,14 +2,12 @@ package dshupgrade
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/eventlog"
+	fx "github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/fixture"
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/orderedjson"
-	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
 )
 
 // TestRules is the nine rules that had no row before #263, each with its mutation
@@ -24,59 +22,50 @@ func TestRules(t *testing.T) {
 	// 1. Runtime injection: a Node preload would make every later check
 	// untrustworthy, so it is refused before any fixture-mediated child.
 	run(t, "runtime-injection", func(t *testing.T) {
-		fixture := newCase(t, "runtime-injection")
-		fixture.env["NODE_OPTIONS"] = "--require=/tmp/evil.js"
-		out := fixture.run(invocation{})
-		if out.status != 1 {
-			t.Fatalf("status %d, want 1\n%s", out.status, out.output)
+		fixture := fx.New(t, "runtime-injection")
+		fixture.Env("NODE_OPTIONS", "--require=/tmp/evil.js")
+		out := fixture.Run(fixture.Call())
+		if out.Status() != 1 {
+			t.Fatalf("status %d, want 1\n%s", out.Status(), out.Output())
 		}
-		requireContains(t, out.output, "runtime injection is unsupported")
+		requireContains(t, out.Output(), "runtime injection is unsupported")
 		// Premise: the policy ran, so the empty fixture-mediated child list is a measurement.
-		if !hasKind(out.events, eventlog.KindAVMPin) {
-			t.Fatalf("the run recorded no avm-pin event\n%s", out.output)
-		}
-		if started := children(out); len(started) != 0 {
-			t.Fatalf("the refused run started fixture-mediated children: %v\n%s", childKinds(started), out.output)
-		}
-		fixture.unchanged()
-		fixture.requireClean()
+		fixture.RequireEntryPointRecorded(t, out)
+		fixture.RequireNoChildren(t, out)
+		fixture.Unchanged(t)
+		fixture.RequireClean()
 	})
 
 	// 2. The CI refusal, and its scope: a real manager is refused in CI, the
 	// fixture manager (which the same code path uses) is not.
 	run(t, "ci-refusal", func(t *testing.T) {
-		fixture := newCase(t, "ci-refusal")
-		fixture.env["GITHUB_ACTIONS"] = "true"
-		delete(fixture.env, "AGENT_VM_FIXTURE_PNPM")
-		delete(fixture.env, "AGENT_VM_FIXTURE_ROOT")
-		out := fixture.run(invocation{})
-		if out.status != 1 {
-			t.Fatalf("status %d, want 1\n%s", out.status, out.output)
+		fixture := fx.New(t, "ci-refusal")
+		fixture.Env("GITHUB_ACTIONS", "true")
+		fixture.UseHostManager()
+		out := fixture.Run(fixture.Call())
+		if out.Status() != 1 {
+			t.Fatalf("status %d, want 1\n%s", out.Status(), out.Output())
 		}
-		requireContains(t, out.output, "developer upgrade cannot run in GitHub Actions")
-		if !hasKind(out.events, eventlog.KindAVMPin) {
-			t.Fatalf("the run recorded no avm-pin event\n%s", out.output)
-		}
-		if started := children(out); len(started) != 0 {
-			t.Fatalf("the refused run started fixture-mediated children: %v\n%s", childKinds(started), out.output)
-		}
-		fixture.unchanged()
-		fixture.requireClean()
+		requireContains(t, out.Output(), "developer upgrade cannot run in GitHub Actions")
+		fixture.RequireEntryPointRecorded(t, out)
+		fixture.RequireNoChildren(t, out)
+		fixture.Unchanged(t)
+		fixture.RequireClean()
 	})
 
 	run(t, "ci-refusal-scoped", func(t *testing.T) {
-		fixture := newCase(t, "ci-refusal-scoped")
-		fixture.fastGate()
-		fixture.env["GITHUB_ACTIONS"] = "true"
-		out := fixture.run(invocation{})
-		if out.status != 0 {
-			t.Fatalf("status %d, want 0\n%s", out.status, out.output)
+		fixture := fx.New(t, "ci-refusal-scoped")
+		fixture.FastGate()
+		fixture.Env("GITHUB_ACTIONS", "true")
+		out := fixture.Run(fixture.Call())
+		if out.Status() != 0 {
+			t.Fatalf("status %d, want 0\n%s", out.Status(), out.Output())
 		}
 		// The scoped claim is that the same code path *does* run with the fixture
 		// manager, so the run must have published -- a stub exiting 0 passed the
 		// Python row.
-		requireContains(t, out.output, "==> pinned @deepseek-ai/dsh@"+fixtureDSH)
-		fixture.requireClean()
+		requireContains(t, out.Output(), "==> pinned @deepseek-ai/dsh@"+fx.DSH)
+		fixture.RequireClean()
 	})
 
 	// 3. The unsupported base: the pin must be the one reviewed manager.
@@ -86,49 +75,40 @@ func TestRules(t *testing.T) {
 	// pnpm-lock on the committed bytes, so the row reddens on the message rather than
 	// on a status.
 	run(t, "unsupported-base", func(t *testing.T) {
-		fixture := newCase(t, "unsupported-base")
-		fixture.fastGate()
-		fixture.setPin("12.0.0")
-		fixture.editDerivation(func(manifest *orderedjson.Object) {
+		fixture := fx.New(t, "unsupported-base")
+		fixture.FastGate()
+		fixture.SetPin(t, "12.0.0")
+		fixture.EditDerivation(t, func(manifest *orderedjson.Object) {
 			manifest.Set("packageManager", orderedjson.Value("pnpm@12.0.0"))
 		})
-		fixture.snapshot()
-		out := fixture.run(invocation{})
-		if out.status != 1 {
-			t.Fatalf("status %d, want 1\n%s", out.status, out.output)
+		fixture.Snapshot(t)
+		out := fixture.Run(fixture.Call())
+		if out.Status() != 1 {
+			t.Fatalf("status %d, want 1\n%s", out.Status(), out.Output())
 		}
-		requireContains(t, out.output, "unsupported base manager")
-		if !hasKind(out.events, eventlog.KindAVMPin) {
-			t.Fatalf("the run recorded no avm-pin event\n%s", out.output)
-		}
-		if started := children(out); len(started) != 0 {
-			t.Fatalf("the refused run started fixture-mediated children: %v\n%s", childKinds(started), out.output)
-		}
-		fixture.unchanged()
-		fixture.requireClean()
+		requireContains(t, out.Output(), "unsupported base manager")
+		fixture.RequireEntryPointRecorded(t, out)
+		fixture.RequireNoChildren(t, out)
+		fixture.Unchanged(t)
+		fixture.RequireClean()
 	})
 
 	// 4. The documented interface accepts empty-or-base, and the entry point this
 	// replaces treated `--pnpm ''` as "not given". Parity, witnessed rather than
 	// tightened.
 	run(t, "pnpm-empty", func(t *testing.T) {
-		fixture := newCase(t, "pnpm-empty")
-		fixture.fastGate()
-		out := fixture.run(invocation{args: []string{"--pnpm", ""}})
-		if out.status != 0 {
-			t.Fatalf("status %d, want 0\n%s", out.status, out.output)
+		fixture := fx.New(t, "pnpm-empty")
+		fixture.FastGate()
+		out := fixture.Run(fixture.Call().Args("--pnpm", ""))
+		if out.Status() != 0 {
+			t.Fatalf("status %d, want 0\n%s", out.Status(), out.Output())
 		}
-		var manifest struct {
-			Dependencies map[string]string `json:"dependencies"`
+		selection := manifestSelection(t, fixture)
+		if selection != fx.DSH {
+			t.Fatalf("package.json selects %q, want %q", selection, fx.DSH)
 		}
-		if err := json.Unmarshal(harness.ReadFile(t, fixture.targets[0]), &manifest); err != nil {
-			t.Fatalf("the published package.json is not JSON: %v", err)
-		}
-		if got := manifest.Dependencies["@deepseek-ai/dsh"]; got != fixtureDSH {
-			t.Fatalf("package.json selects %q, want %q", got, fixtureDSH)
-		}
-		requireContains(t, out.output, "==> pinned @deepseek-ai/dsh@"+fixtureDSH)
-		fixture.requireClean()
+		requireContains(t, out.Output(), "==> pinned @deepseek-ai/dsh@"+fx.DSH)
+		fixture.RequireClean()
 	})
 
 	// 5. packageManager is an assertion, not another selection.
@@ -139,122 +119,108 @@ func TestRules(t *testing.T) {
 	// authority -- both legs are here because deleting the rule reddens them
 	// differently.
 	run(t, "package-manager-mismatch", func(t *testing.T) {
-		fixture := newCase(t, "package-manager-mismatch")
-		fixture.fastGate()
-		fixture.editDerivation(func(manifest *orderedjson.Object) {
+		fixture := fx.New(t, "package-manager-mismatch")
+		fixture.FastGate()
+		fixture.EditDerivation(t, func(manifest *orderedjson.Object) {
 			manifest.Set("packageManager", orderedjson.Value("pnpm@12.0.0"))
 		})
-		fixture.snapshot()
+		fixture.Snapshot(t)
 		message := `manifest.packageManager: expected "pnpm@11.11.0"`
 
-		out := fixture.run(invocation{})
-		if out.status != 1 {
-			t.Fatalf("unchanged-map leg: status %d, want 1\n%s", out.status, out.output)
+		out := fixture.Run(fixture.Call())
+		if out.Status() != 1 {
+			t.Fatalf("unchanged-map leg: status %d, want 1\n%s", out.Status(), out.Output())
 		}
-		requireContains(t, out.output, message)
-		fixture.unchanged()
-		requireAbsent(t, fixture.copiesLog())
+		requireContains(t, out.Output(), message)
+		fixture.Unchanged(t)
+		fixture.RequireNoCopies(t)
 
-		proposal := fixture.reviewedMap("reviewed.json", "1.1.5")
-		out = fixture.run(invocation{args: []string{"--cordis-overrides", proposal}, mode: "changed-map"})
-		if out.status != 1 {
-			t.Fatalf("changed-map leg: status %d, want 1\n%s", out.status, out.output)
+		fixture.ReviewedMap(t, "reviewed.json", "1.1.5")
+		out = fixture.Run(fixture.Call().Args("--cordis-overrides", fx.Name("reviewed.json")).Mode("changed-map"))
+		if out.Status() != 1 {
+			t.Fatalf("changed-map leg: status %d, want 1\n%s", out.Status(), out.Output())
 		}
-		requireContains(t, out.output, message)
-		fixture.unchanged()
-		requireAbsent(t, fixture.copiesLog())
-		fixture.requireClean()
+		requireContains(t, out.Output(), message)
+		fixture.Unchanged(t)
+		fixture.RequireNoCopies(t)
+		fixture.RequireClean()
 	})
 
 	// 6. A lock-generation tree must not reach the gate. The reviewed-map branch is
 	// the one where prepare-lock.sh's own check does not shadow this rule.
 	run(t, "lock-installed-tree", func(t *testing.T) {
-		fixture := newCase(t, "lock-installed-tree")
-		proposal := fixture.reviewedMap("reviewed.json", "1.1.5")
-		out := fixture.run(invocation{args: []string{"--cordis-overrides", proposal}, mode: "node-modules"})
-		if out.status != 1 {
-			t.Fatalf("status %d, want 1\n%s", out.status, out.output)
+		fixture := fx.New(t, "lock-installed-tree")
+		fixture.ReviewedMap(t, "reviewed.json", "1.1.5")
+		out := fixture.Run(fixture.Call().Args("--cordis-overrides", fx.Name("reviewed.json")).Mode("node-modules"))
+		if out.Status() != 1 {
+			t.Fatalf("status %d, want 1\n%s", out.Status(), out.Output())
 		}
-		requireContains(t, out.output, "lock generation installed a tree")
+		requireContains(t, out.Output(), "lock generation installed a tree")
 		// The premise for "the gate did not run": this run reached the resolutions,
 		// so the gate it must precede is one that could have run.
-		if !hasKindRole(out.events, eventlog.KindPNPM, eventlog.RoleResolve) {
-			t.Fatalf("the run recorded no manager resolution, so its gate is not measured\n%s", out.output)
-		}
+		fixture.RequireKindRole(t, out, eventlog.KindPNPM, eventlog.RoleResolve)
 		// The real focused harness is the gate this refusal must precede: neither its
 		// output nor a docker event exists.
-		requireAbsentText(t, out.output, "standard-node-consumers")
-		if hasKind(out.events, eventlog.KindDocker) {
-			t.Fatalf("the refused run started a docker child: %v", childKinds(children(out)))
-		}
-		fixture.unchanged()
-		fixture.requireClean()
+		requireAbsentText(t, out.Output(), "standard-node-consumers")
+		fixture.RequireNoDockerChild(t, out)
+		fixture.Unchanged(t)
+		fixture.RequireClean()
 	})
 
 	// 7. A relative Cordis path is resolved once, against the caller's directory.
 	// From the repository root the spelling names the tracked file and collides; from
 	// another directory the same spelling names a different file and is the caller's.
 	run(t, "relative-cordis", func(t *testing.T) {
-		fixture := newCase(t, "relative-cordis")
-		fixture.fastGate()
-		out := fixture.run(invocation{args: []string{"--propose-cordis-overrides", "reviewed.json"},
-			mode: "changed-map", cwd: fixture.root})
-		if out.status != 0 {
-			t.Fatalf("leg 1: status %d, want 0\n%s", out.status, out.output)
+		fixture := fx.New(t, "relative-cordis")
+		fixture.FastGate()
+		out := fixture.Run(fixture.Call().Args("--propose-cordis-overrides", "reviewed.json").
+			Mode("changed-map").In(fx.Name(".")))
+		if out.Status() != 0 {
+			t.Fatalf("leg 1: status %d, want 0\n%s", out.Status(), out.Output())
 		}
-		proposal := filepath.Join(fixture.root, "reviewed.json")
-		if got := readObject(t, proposal); timerValue(t, got) != "1.1.5" {
-			t.Fatalf("leg 1: the proposal names %q, want 1.1.5", timerValue(t, got))
+		proposal := decodeObject(t, fixture.Read(t, "reviewed.json"), "the proposal")
+		if got := timerValue(t, proposal); got != "1.1.5" {
+			t.Fatalf("leg 1: the proposal names %q, want 1.1.5", got)
 		}
-		elsewhere := filepath.Join(fixture.root, "elsewhere")
-		if err := os.MkdirAll(filepath.Join(elsewhere, "images/tools/dsh"), 0o755); err != nil {
-			t.Fatalf("cannot create the caller's directory: %v", err)
-		}
-		harness.CopyFile(t, proposal, filepath.Join(elsewhere, "reviewed.json"))
+		fixture.Mkdir(t, "elsewhere/images/tools/dsh")
+		fixture.Write(t, "elsewhere/reviewed.json", fixture.Read(t, "reviewed.json"))
 		// The same relative spelling from another working directory is another file:
 		// the tracked-collision check must see the caller's file, not the repository's.
-		out = fixture.run(invocation{args: []string{"--propose-cordis-overrides", "images/tools/dsh/package.json"},
-			mode: "changed-map", cwd: elsewhere})
-		if out.status != 0 {
-			t.Fatalf("leg 2: status %d, want 0\n%s", out.status, out.output)
+		out = fixture.Run(fixture.Call().Args("--propose-cordis-overrides", "images/tools/dsh/package.json").
+			Mode("changed-map").In(fx.Name("elsewhere")))
+		if out.Status() != 0 {
+			t.Fatalf("leg 2: status %d, want 0\n%s", out.Status(), out.Output())
 		}
-		written := readObject(t, filepath.Join(elsewhere, "images/tools/dsh/package.json"))
+		written := decodeObject(t, fixture.Read(t, "elsewhere/images/tools/dsh/package.json"), "the written file")
 		if timerValue(t, written) != "1.1.5" {
 			t.Fatalf("leg 2: the written file names %q, want 1.1.5", timerValue(t, written))
 		}
 		// From the repository root the same spelling *is* the tracked file.
-		out = fixture.run(invocation{args: []string{"--propose-cordis-overrides", "images/tools/dsh/package.json"},
-			mode: "changed-map", cwd: fixture.root})
-		if out.status != 1 {
-			t.Fatalf("leg 3: status %d, want 1\n%s", out.status, out.output)
+		out = fixture.Run(fixture.Call().Args("--propose-cordis-overrides", "images/tools/dsh/package.json").
+			Mode("changed-map").In(fx.Name(".")))
+		if out.Status() != 1 {
+			t.Fatalf("leg 3: status %d, want 1\n%s", out.Status(), out.Output())
 		}
-		requireContains(t, out.output, "proposal collides with tracked source")
+		requireContains(t, out.Output(), "proposal collides with tracked source")
 		// And the reviewed map, given relatively from another directory, decides the
 		// graph.
-		out = fixture.run(invocation{args: []string{"--cordis-overrides", "reviewed.json"},
-			mode: "changed-map", cwd: elsewhere})
-		if out.status != 0 {
-			t.Fatalf("leg 4: status %d, want 0\n%s", out.status, out.output)
+		out = fixture.Run(fixture.Call().Args("--cordis-overrides", "reviewed.json").
+			Mode("changed-map").In(fx.Name("elsewhere")))
+		if out.Status() != 0 {
+			t.Fatalf("leg 4: status %d, want 0\n%s", out.Status(), out.Output())
 		}
-		var manifest struct {
-			Dependencies map[string]string `json:"dependencies"`
+		if selection := manifestSelection(t, fixture); selection != fx.DSH {
+			t.Fatalf("leg 4 selects %q, want %q", selection, fx.DSH)
 		}
-		if err := json.Unmarshal(harness.ReadFile(t, fixture.targets[0]), &manifest); err != nil {
-			t.Fatalf("the published package.json is not JSON: %v", err)
-		}
-		if got := manifest.Dependencies["@deepseek-ai/dsh"]; got != fixtureDSH {
-			t.Fatalf("leg 4 selects %q, want %q", got, fixtureDSH)
-		}
-		fixture.requireClean()
+		fixture.RequireClean()
 	})
 
 	// 8. A duplicated label is refused through the entry point, on the original
 	// Dockerfile, with every source unchanged.
 	run(t, "duplicate-label", func(t *testing.T) {
-		fixture := newCase(t, "duplicate-label")
-		fixture.fastGate()
-		dockerfile := fixture.targets[4]
-		body := string(harness.ReadFile(t, dockerfile))
+		fixture := fx.New(t, "duplicate-label")
+		fixture.FastGate()
+		body := string(fixture.Read(t, fx.Dockerfile))
 		var labelled []string
 		for _, line := range strings.Split(body, "\n") {
 			if strings.Contains(line, "org.agent-vm.version.dsh=") {
@@ -274,39 +240,27 @@ func TestRules(t *testing.T) {
 				break
 			}
 		}
-		harness.WriteFile(t, dockerfile, []byte(strings.Join(lines, "\n")+"\n"))
-		fixture.snapshot()
-		out := fixture.run(invocation{})
-		if out.status != 1 {
-			t.Fatalf("status %d, want 1\n%s", out.status, out.output)
+		fixture.Write(t, fx.Dockerfile, []byte(strings.Join(lines, "\n")+"\n"))
+		fixture.Snapshot(t)
+		out := fixture.Run(fixture.Call())
+		if out.Status() != 1 {
+			t.Fatalf("status %d, want 1\n%s", out.Status(), out.Output())
 		}
-		requireContains(t, out.output, "expected exactly one dsh label")
-		fixture.unchanged()
-		requireAbsent(t, fixture.copiesLog())
-		fixture.requireClean()
+		requireContains(t, out.Output(), "expected exactly one dsh label")
+		fixture.Unchanged(t)
+		fixture.RequireNoCopies(t)
+		fixture.RequireClean()
 	})
 }
 
-// hasKindRole reports whether a run recorded a child of one kind under one role.
-func hasKindRole(events []eventlog.Event, kind eventlog.Kind, role eventlog.Role) bool {
-	for _, event := range events {
-		if event.Kind == kind && event.Role == role {
-			return true
-		}
-	}
-	return false
-}
-
-// timerValue is the timer override a proposal or a workspace names.
-func timerValue(t *testing.T, object *orderedjson.Object) string {
+// manifestSelection is the published manifest's dsh dependency.
+func manifestSelection(t *testing.T, fixture *fx.Case) string {
 	t.Helper()
-	value, found := object.Get(timerSelector)
-	if !found {
-		t.Fatalf("the map carries no %s", timerSelector)
+	var manifest struct {
+		Dependencies map[string]string `json:"dependencies"`
 	}
-	text, isString := value.(string)
-	if !isString {
-		t.Fatalf("%s is %s, not a version", timerSelector, orderedjson.Kind(value))
+	if err := json.Unmarshal(fixture.Read(t, fx.Manifest), &manifest); err != nil {
+		t.Fatalf("the published package.json is not JSON: %v", err)
 	}
-	return text
+	return manifest.Dependencies["@deepseek-ai/dsh"]
 }

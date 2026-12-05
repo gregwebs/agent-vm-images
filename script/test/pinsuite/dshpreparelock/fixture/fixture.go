@@ -155,14 +155,51 @@ type Case struct {
 	run        knobs
 }
 
+// caseNameProblem is the constructor's rule: a case is one directory named by a single
+// component, so a name with a separator (which is also the only way to climb), an absolute
+// name, an empty name and "." or ".." are refused before the name is joined to anything.
+func caseNameProblem(name string) string {
+	switch {
+	case name == "":
+		return "a case name is a single directory name, and it is empty"
+	case name == "." || name == "..":
+		return fmt.Sprintf("the case name %q names a directory relative to the cases' root, and a case is a name inside it", name)
+	case filepath.IsAbs(name):
+		return fmt.Sprintf("the case name %q is absolute, and a case is a name inside the cases' root", name)
+	case strings.ContainsRune(name, filepath.Separator):
+		return fmt.Sprintf("the case name %q contains a separator, and a case is one directory directly under the cases' root", name)
+	}
+	return ""
+}
+
 // New stages one case and registers its cleanup. The layout is the shell's new_case, and a
 // repeated run in one process (-count=2) starts from an empty directory rather than the previous
 // iteration's leftovers.
 func New(t *testing.T, name string) *Case {
 	t.Helper()
+	return newCase(t, t, name)
+}
+
+// newCase is New against a reporter, so the control over the name rule puts its rows to the
+// constructor a row calls without failing the test.
+func newCase(t *testing.T, r harness.Reporter, name string) *Case {
+	t.Helper()
+	// The name is the one row-supplied value that exists before any validated value, and the
+	// next statement removes two directories derived from it. A name that is empty, absolute,
+	// climbs, contains a separator or names a link at the case's place is refused here, before
+	// any cleanup: `../<directory>` used to remove that directory, and the prefix's `p-` join
+	// reaches the same place (found in review of #308, slice 2).
+	if problem := caseNameProblem(name); problem != "" {
+		r.Fatalf("the case will not be created: %s", problem)
+		return nil
+	}
 	repository := harness.Repository(t)
 	dir := filepath.Join(suite.cases, name)
 	prefix := filepath.Join(suite.fixtureRoot, "p-"+name)
+	if info, err := os.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		r.Fatalf("the case will not be created: %s is a link, and a case is a directory this suite created", dir)
+		return nil
+	}
 	for _, stale := range []string{dir, prefix} {
 		removeTree(t, stale)
 	}

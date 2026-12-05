@@ -10,6 +10,11 @@
 // self-test's own fakes. Every call it answers is recorded; a call it refuses is
 // a violation event, and a run that carries one fails whatever its status.
 //
+// The fixture, the case path, the run and its outcome, and the evidence readers live in
+// `dshupgrade/fixture`. This package is the rows: the roster, the floor, the census, one
+// `Test*` per case, and one-line calls into the fixture's controls. The boundary and its
+// residue are stated once, in that package's doc.
+//
 // Two whole-run rules are stated here because both are easy to get wrong in a way
 // that looks green. The case floor compares *executed* cases and nothing else: a
 // case counts when its body returns normally, never when it is registered, so a
@@ -32,18 +37,6 @@
 // expectation below is a committed claim about the Go program, checked by this suite
 // alone, and a fixture defect that agrees with a product defect is no longer caught by
 // a second fixture.
-//
-// Every path handed to a program is absolute, the suite root is resolved before
-// anything is staged in it, every absence is an `os.Lstat` at a path, and a
-// required record is read through an accessor that refuses a missing, unreadable
-// or empty file.
-//
-// The case path type is an ownership device, not a boundary: it holds a name that resolves
-// again through the case root at every use and refuses a value built for another case,
-// which keeps an accidental misuse out and makes ownership explicit. It is not a boundary
-// against code in this package, where an unexported field is not private and a literal can
-// build any fixture or any suite root; a package split is what would make it one, and that
-// is #284 slice 2.
 package dshupgrade
 
 import (
@@ -56,29 +49,15 @@ import (
 // partialRunAcknowledgement is the only way to run a subset of this suite.
 const partialRunAcknowledgement = "AGENT_VM_DSHUPGRADE_ALLOW_PARTIAL_RUN"
 
-// witnessStubVariable replaces the fixture writer with a program that only exits
-// with a given status. It exists for one claim: every product case can fail. A
-// case that still passes under the stub has no witness, because nothing it
-// asserted was a measurement of the program.
-//
-// It is a knob rather than a case because the claim is about the whole roster at
-// once, in a process where every case it covers must be red; a case that made the
-// others red would have to re-execute the package, and the case it produced would
-// be a filter the floor cannot grade.
-const witnessStubVariable = "AGENT_VM_DSHUPGRADE_WITNESS_STUB"
-
-// The selection and the base pin the committed tiny-dsh fixture carries.
-const (
-	fixtureDSH  = "0.1.5-rc.2"
-	fixturePnpm = "11.11.0"
-)
-
 // caseFloor is the number of cases one rotation of this package grades: the
 // Python suite's 80 case directories, one Go case each (it printed 49 PASS lines
 // because several directories shared one line), and five harness controls -- the
 // skip scan, its control, the event-log control, the owner-lines control and the
 // offline scan. Stated twice, as here and as the roster: a rotation must complete
 // exactly the roster *and* reach this number.
+//
+// A control that moved into the fixture package did not move this number: it is
+// still one case, invoked from the row that keeps its name.
 const caseFloor = 85
 
 // matrixCells is the inclusive rollback matrix: a forward failure at each of the
@@ -176,22 +155,7 @@ var roster = []string{
 	"TestSuccess/tag",
 }
 
-// suite is the shared fixture tree and the case census. It is built in TestMain
-// because it outlives every case: the built fake, the fixture writer and the
-// composed helper are made once, as the Python suite built them once.
-var suite = struct {
-	root         string
-	harness      string
-	operatorHome string
-	bareHome     string
-	tools        string
-	writer       string
-	helper       string
-	python       string
-	census       census
-}{}
-
-// census counts the cases that ran, one rotation at a time.
+// caseCensus counts the cases that ran, one rotation at a time.
 //
 // A rotation is one iteration of the whole package. `-count=2` runs every case
 // twice in one process, and a single cumulative count would let the second
@@ -205,6 +169,10 @@ type census struct {
 	rotations  int
 	failures   []error
 }
+
+// caseCensus is the one census of this process. It stays in this package because the floor
+// is a property of the rows' rotations, not of the fixture the cases stage inside.
+var caseCensus census
 
 // register opens a case. A name seen twice in one process means the previous
 // rotation finished: it is graded here, so each iteration answers for itself.
@@ -311,15 +279,15 @@ func rotationWord(count int) string {
 // matrix counts the cells that completed.
 func run(t *testing.T, name string, body func(*testing.T)) bool {
 	return t.Run(name, func(t *testing.T) {
-		suite.census.register(t.Name())
+		caseCensus.register(t.Name())
 		body(t)
-		suite.census.complete(t.Name())
+		caseCensus.complete(t.Name())
 	})
 }
 
 // runCase is run for a case that is a whole test.
 func runCase(t *testing.T, body func(*testing.T)) {
-	suite.census.register(t.Name())
+	caseCensus.register(t.Name())
 	body(t)
-	suite.census.complete(t.Name())
+	caseCensus.complete(t.Name())
 }
