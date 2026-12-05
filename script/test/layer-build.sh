@@ -64,6 +64,7 @@ PLATFORM=''
 EVID=''
 SELF_TEST=0
 SELFTEST_SCRATCH=''
+SELFTEST_VERIFIER_SCRATCH=''
 ORIGINAL_ARGUMENTS=("$@")
 
 usage() {
@@ -276,7 +277,7 @@ self_test() {
     # Global, not local: the EXIT trap runs after this function returns.
     SELFTEST_SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/layer-build-selftest.XXXXXX")
     scratch=$SELFTEST_SCRATCH
-    trap 'rm -rf "$SELFTEST_SCRATCH"' EXIT
+    trap 'rm -rf "$SELFTEST_SCRATCH" "$SELFTEST_VERIFIER_SCRATCH"' EXIT
     mkdir -p "$scratch/bin"
     # No case needs a daemon: the sentinel socket below is used unless the caller
     # already set DOCKER_HOST, and the fake on PATH is the only Docker reachable.
@@ -1029,6 +1030,190 @@ SHIM
     selftest_expect "$(printf '%s' "$roc_uppercase" | grep -c '^[0-9A-F]\{64\}$')" 1 \
         'roc uppercase-digest: the control supplies an uppercase SHA-256'
     roc_uppercase_refusal uppercase-digest "$roc_uppercase"
+
+    # --- the roc verifier's own failure path (#301) --------------------------
+    # The image build proves verify-toolchain.sh on its positive path only, and
+    # example-layers.sh only drift-checks its source tokens, so a regression that
+    # made it exit 0 before running its checks (`if [ "${ROC_VERSION:-}" != 1 ];
+    # then exit 0; fi` after `set -euo pipefail`) left every committed gate green.
+    # These controls run the script itself against a shimmed toolchain and hold
+    # what it refuses, which check names each refusal, and the completion path a
+    # bare exit 0 would otherwise fake.
+    #
+    # Two committed literals -- /opt/roc and the root owner 0:0 -- name a state a
+    # host cannot create, so a scratch copy repoints both, the way the Verus
+    # control above repoints its fixed /tmp archive path. Nothing else changes,
+    # and the copy is asserted to carry no /opt/roc, so a rewrite that stops
+    # matching cannot leave a control that passes without running the script.
+    echo 'self-test: the roc verifier refuses what it was built to refuse'
+    local vroot vprefix vbundle vtrace vfixture tree_owner wrong_owner invocation
+    local vexpects vroot_owned vmutant
+    # The verifier is a GNU-tools script: it runs on Debian and calls `stat -c`
+    # and `timeout`. A host without them would fail every row below for a reason
+    # that is not the verifier's, which is the one outcome this section must not
+    # report as a result (CONTRIBUTING, contributor prerequisites).
+    stat -c '%u:%g %a' / >/dev/null 2>&1 ||
+        fail 'GNU stat (stat -c) required for the roc verifier controls'
+    command -v timeout >/dev/null 2>&1 || fail 'GNU timeout required for the roc verifier controls'
+    # The repointed path is spliced into the script's own literals, one of which
+    # is an unquoted word, so this tree has to sit at a path a shell token can
+    # hold. A maintainer's TMPDIR may carry a space or a quote (#306), and these
+    # rows may not fail for a reason that is not the verifier's, so the tree goes
+    # in the one directory a host keeps token-safe, with an explicit template so
+    # TMPDIR is not consulted at all. It is still invocation-owned scratch.
+    vroot=$(mktemp -d /tmp/roc-verifier.XXXXXX)
+    SELFTEST_VERIFIER_SCRATCH=$vroot
+    vprefix=$vroot/roc
+    vbundle=$vroot/bundle
+    vtrace=$vroot/trace
+    vfixture=$vbundle/data/smoke/Smoke.roc
+    mkdir -p "$vprefix/bin" "$vbundle/data"
+    # The verifier's own fixtures, so the copy formats, checks and tests the
+    # committed module and compares the committed LSP reply.
+    cp -R "$ROOT/examples/layers/roc-dev/data/smoke" "$vbundle/data/smoke"
+    printf 'the verifier controls never read these bytes\n' >"$vprefix/LICENSE"
+    printf 'the verifier controls never read these bytes\n' >"$vprefix/legal_details"
+    chmod 0755 "$vprefix" "$vprefix/bin"
+    chmod 0644 "$vprefix/LICENSE" "$vprefix/legal_details"
+    # The owner this host gives a tree it created. A host cannot hand one to
+    # root, so that is the expectation the copy states; the image build still
+    # compares the committed 0:0.
+    tree_owner=$(stat -c '%u:%g' "$vprefix")
+    # A row that keeps the committed 0:0 therefore needs another wrong owner, one
+    # that differs from this tree even when this suite runs as root.
+    wrong_owner=0:0
+    [ "$tree_owner" != 0:0 ] || wrong_owner=1:1
+    roc_verify_source() { # DESTINATION [OWNER]
+        local owner=${2:-$tree_owner}
+        sed -e "s|/opt/roc|$vprefix|g" -e "s| 0:0 | $owner |g" \
+            "$ROOT/examples/layers/roc-dev/verify-toolchain.sh" >"$1"
+    }
+    roc_verify_source "$vbundle/verify-toolchain.sh"
+    selftest_expect "$(grep -cF '/opt/roc' "$vbundle/verify-toolchain.sh" || true)" 0 \
+        'roc verifier: the scratch copy carries no /opt/roc'
+    # The installed `roc` is the shim, which is what makes `command -v roc`
+    # resolve to the prefix the verifier insists on. It holds no scratch path: it
+    # finds its trace and the reviewed LSP reply by walking above the prefix, so
+    # the tree can sit anywhere and the path may hold any byte.
+    cat >"$vprefix/bin/roc" <<'SHIM'
+#!/usr/bin/env bash
+set -uo pipefail
+here=${0%/*}
+here=$(cd "$here/../.." && pwd)
+{ printf 'roc'; for arg in "$@"; do printf ' %s' "$arg"; done; printf '\n'; } >>"$here/trace"
+mode=${FAKE_ROC_MODE:-healthy}
+case "${1:-}" in
+    version)
+        if [ "$mode" = version ]; then
+            printf 'Roc compiler version 0.0.0-impostor\n'
+        else
+            printf 'Roc compiler version %s\n' "${ROC_VERSION:-}"
+        fi
+        exit 0 ;;
+    fmt) [ "$mode" != fmt ] || { printf 'FORMAT PROBLEM\n' >&2; exit 1; } ;;
+    check) [ "$mode" != check ] || { printf 'TYPE PROBLEM\n' >&2; exit 1; } ;;
+    test)
+        # roc exits 0 when it finds none of a module's expects, so the count it
+        # reports is the only thing that says the fixture's expect ran.
+        count=1
+        [ "$mode" != test-count ] || count=0
+        printf 'All (%s) tests passed\n' "$count" ;;
+    experimental-lsp)
+        # Every frame is read: a server that stops early gives its client SIGPIPE,
+        # and the verifier's pipeline runs under pipefail.
+        cat >/dev/null
+        golden=$here/bundle/data/smoke/lsp-initialize.json
+        size=$(wc -c <"$golden")
+        printf 'Content-Length: %d\r\n\r\n' "$((size - 1))"
+        head -c "$((size - 1))" "$golden"
+        # The reviewed shutdown result, unless this row asks for a server that
+        # answers initialize and then stops.
+        [ "$mode" != lsp-short ] || exit 0
+        reply='{"jsonrpc":"2.0","id":2,"result":null}'
+        printf 'Content-Length: %d\r\n\r\n%s' "${#reply}" "$reply" ;;
+esac
+exit 0
+SHIM
+    chmod 0755 "$vprefix/bin/roc"
+    roc_verify() { # LABEL SCRIPT [MODE]
+        local label=$1 candidate=$2 mode=${3:-healthy} status=0
+        : >"$vtrace"
+        env PATH="$vprefix/bin:$PATH" FAKE_ROC_MODE="$mode" ROC_VERSION="$roc_version" \
+            bash "$candidate" >"$vroot/$label.log" 2>&1 || status=$?
+        ROC_VERIFY_STATUS=$status
+    }
+    roc_verify healthy "$vbundle/verify-toolchain.sh"
+    selftest_expect "$ROC_VERIFY_STATUS" 0 'roc verifier: the shimmed healthy toolchain passes'
+    selftest_grep '== roc-dev layer sanity OK ==' "$vroot/healthy.log" \
+        'roc verifier: the completion banner is reached'
+    # Every load-bearing invocation is in the shim's trace, so a mutant that
+    # deletes one fails here and not only in the row that would have caught it.
+    for invocation in 'roc version' "roc fmt --check $vfixture" "roc check $vfixture" \
+        "roc test $vfixture" 'roc experimental-lsp'; do
+        selftest_expect "$(grep -cF -- "$invocation" "$vtrace" || true)" 1 \
+            "roc verifier: it ran \`$invocation\`"
+    done
+    # The check a review skims: `roc test` exited 0, so the count it printed is
+    # what decides. A run that found none of the fixture's expects is one failure
+    # and nothing else, so no later check can be what refuses it.
+    vexpects=$(grep -c '^expect ' "$vfixture" || true)
+    selftest_expect "$vexpects" 1 'roc verifier: the fixture carries exactly one expect'
+    roc_verify test-count "$vbundle/verify-toolchain.sh" test-count
+    selftest_refused "$ROC_VERIFY_STATUS" 'roc verifier test-count: a run that found no expect is refused'
+    selftest_grep "roc test did not report $vexpects passing expect(s)" "$vroot/test-count.log" \
+        'roc verifier test-count: the failing check is named'
+    # A language server that answers initialize and then stops also exits 0, so
+    # only the byte comparison refuses it.
+    roc_verify lsp-short "$vbundle/verify-toolchain.sh" lsp-short
+    selftest_refused "$ROC_VERIFY_STATUS" 'roc verifier lsp-short: a truncated reply is refused'
+    selftest_grep 'the language server did not send exactly the reviewed initialize and shutdown responses' \
+        "$vroot/lsp-short.log" 'roc verifier lsp-short: the failing check is named'
+    # The version string is metadata the header says is not authentication, so its
+    # comparison is the one a reviewer may think is free to drop.
+    roc_verify version "$vbundle/verify-toolchain.sh" version
+    selftest_refused "$ROC_VERIFY_STATUS" 'roc verifier version: a different build is refused'
+    selftest_grep "roc version printed 'Roc compiler version 0.0.0-impostor', not the pinned $roc_version" \
+        "$vroot/version.log" 'roc verifier version: the failing check names both strings'
+    # The installed state: one mode wrong and nothing else, so the refusal cannot
+    # come from a later check.
+    chmod 0700 "$vprefix/legal_details"
+    roc_verify mode "$vbundle/verify-toolchain.sh"
+    chmod 0644 "$vprefix/legal_details"
+    selftest_refused "$ROC_VERIFY_STATUS" 'roc verifier mode: a writable installed file is refused'
+    selftest_grep "legal_details is $tree_owner 700, not $tree_owner 644" "$vroot/mode.log" \
+        'roc verifier mode: the failing check names the path and both modes'
+    selftest_expect "$(cat "$vtrace")" '' 'roc verifier mode: the refusal comes before roc is invoked'
+    # The owner field is compared, not only the mode: the same tree with the
+    # committed 0:0 left in place refuses on the owner alone.
+    vroot_owned=$vroot/verify-toolchain-root-owned.sh
+    roc_verify_source "$vroot_owned" "$wrong_owner"
+    roc_verify root-owner "$vroot_owned"
+    selftest_refused "$ROC_VERIFY_STATUS" 'roc verifier root-owner: a tree it did not install is refused'
+    selftest_grep "is $tree_owner 755, not $wrong_owner 755" "$vroot/root-owner.log" \
+        'roc verifier root-owner: the owner expectation is what refused it'
+    selftest_expect "$(cat "$vtrace")" '' 'roc verifier root-owner: nothing was invoked'
+    # The control is not vacuous, and the regression it holds is the issue's own:
+    # a guard clause after `set -euo pipefail` that exits 0 before a single check
+    # runs. The toolchain and the mode the committed script refused above now
+    # pass, nothing is invoked, and no banner is printed -- so the completion row
+    # would fail too, not only the row this mutant is aimed at.
+    vmutant=$vroot/verify-toolchain-early-exit.sh
+    awk '/^set -euo pipefail$/ { print; print "if [ \"${ROC_VERSION:-}\" != 1 ]; then exit 0; fi"; next } { print }' \
+        "$vbundle/verify-toolchain.sh" >"$vmutant"
+    selftest_expect "$(grep -cF 'then exit 0; fi' "$vmutant" || true)" 1 \
+        'roc verifier early-exit: the mutant carries the guard clause'
+    selftest_expect "$(diff "$vmutant" "$vbundle/verify-toolchain.sh" | grep -c '^>' || true)" 0 \
+        'roc verifier early-exit: the mutant drops no line'
+    selftest_expect "$(diff "$vmutant" "$vbundle/verify-toolchain.sh" | grep -c '^<' || true)" 1 \
+        'roc verifier early-exit: the mutant adds exactly the one line'
+    roc_verify early-exit "$vmutant" test-count
+    selftest_expect "$ROC_VERIFY_STATUS" 0 \
+        'roc verifier early-exit: the issue regression passes what the committed script refused'
+    selftest_expect "$(grep -c 'did not report' "$vroot/early-exit.log" || true)" 0 \
+        'roc verifier early-exit: it never reached the expect-count check'
+    selftest_expect "$(grep -c 'sanity OK' "$vroot/early-exit.log" || true)" 0 \
+        'roc verifier early-exit: it printed no completion banner'
+
     # The bounds here and in the egress runner are one arithmetic system: every
     # outer value has to outlast the inner one it can interrupt, at both nesting
     # levels. The runner publishes its own totals, so neither script restates the

@@ -781,9 +781,10 @@ Build users need Docker and Go: `images/build.sh` compiles the `recipe-contract`
 helper on the host (GOTOOLCHAIN=auto may download the version go.mod selects) and
 passes it to the build as a named context. Contributors running contracts need
 Bash, git >= 2.30, jq,
-Node/npm, Python 3, GNU coreutils (`timeout`, and `sha256sum` for the committed
-base-input manifest), `xz` on Linux (GNU `tar -cJf` in the
-shellcheck suite's fixture), **ShellCheck 0.11.0**, **actionlint v1.7.7**, and
+Node/npm, Python 3, GNU coreutils (`timeout`, `stat -c` for the roc-dev verifier
+controls, and `sha256sum` for the committed base-input manifest), `xz` on Linux
+(GNU `tar -cJf` in the shellcheck suite's fixture), **ShellCheck 0.11.0**,
+**actionlint v1.7.7**, and
 Rust/rustfmt/clippy **1.98.1** for the independent test-only Cargo package.
 The fixture tests trace `commit`'s maintenance child, which git 2.30 introduced.
 `#!/bin/sh` scripts are syntax-checked with `dash -n` (macOS ships `/bin/dash`);
