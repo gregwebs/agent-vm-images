@@ -615,15 +615,20 @@ installer_runs=$(printf '%s\n' "$instructions" | grep -cF 'install-rust.sh' || t
     fi
     kache_version_arg=$(sed -nE 's/^ARG KACHE_VERSION=(.*)$/\1/p' "$rustdir/Dockerfile")
     [ "$(printf '%s\n' "$kache_version_arg" | grep -c .)" -eq 1 ] || fail 'rust-dev pins: ARG KACHE_VERSION'
-    for pair in amd64:x86_64 arm64:aarch64; do
-        kache_arch=${pair%%:*}
+    # The ARG names are written out rather than derived from the guest triple by a
+    # case transform: this gate must run on the macOS Bash 3.2 the contributor
+    # conventions promise (CONTRIBUTING.md:11), which has no ${var^^}, and a
+    # transform would also decide by itself what to check for a triple nobody
+    # reviewed. Naming both pins keeps the two reviewed ARG names in the diff.
+    for pair in KACHE_AMD64_SHA256:x86_64 KACHE_ARM64_SHA256:aarch64; do
+        kache_arg=${pair%%:*}
         kache_host=${pair##*:}
         kache_asset=kache-${kache_host}-unknown-linux-musl.tar.gz
-        kache_sha=$(sed -nE "s/^ARG KACHE_${kache_arch^^}_SHA256=(.*)\$/\1/p" "$rustdir/Dockerfile")
+        kache_sha=$(sed -nE "s/^ARG ${kache_arg}=(.*)\$/\1/p" "$rustdir/Dockerfile")
         [ -f "$kachedir/$kache_asset.sha256" ] ||
             fail "rust-dev: missing kache evidence: data/kache/$kache_asset.sha256"
         [ "$(cat "$kachedir/$kache_asset.sha256")" = "$kache_sha  $kache_asset" ] ||
-            fail "rust-dev: data/kache/$kache_asset.sha256 does not record the KACHE_${kache_arch^^}_SHA256 pin"
+            fail "rust-dev: data/kache/$kache_asset.sha256 does not record the $kache_arg pin"
     done
     [ -f "$kachedir/release-key.asc" ] || fail 'rust-dev: missing kache/release-key.asc'
     [ "$(sha256sum "$kachedir/release-key.asc" | cut -d' ' -f1)" = \
