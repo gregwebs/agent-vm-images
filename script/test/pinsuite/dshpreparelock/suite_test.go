@@ -42,14 +42,14 @@ const partialRunAcknowledgement = "AGENT_VM_DSHPREPARELOCK_ALLOW_PARTIAL_RUN"
 // quietly shrank, so a rotation must complete exactly the roster *and* reach this number.
 // The shell suite's 54 cases are ported one to one except one duplicate it carried
 // (refresh-noop, whose argv and assertions are equal); #226's option-looking prefix is the 54th.
-// The roster below is the authority on the count: 55 product rows and six harness controls -- the
+// The roster below is the authority on the count: 57 product rows and six harness controls -- the
 // package's no-skip scan, the control over that scan, the control over manager-record binding, the
 // store-recording control, the recovery-validation control and the containment control.
 //
 // The floor counts this package's cases. The fixture's own compile control is not one of them: it
 // builds the two expressions #284 reproduced, which is not a case a row runs, and it is graded by
 // `go test ./script/test/pinsuite/dshpreparelock/...` beside the rotation.
-const caseFloor = 61
+const caseFloor = 63
 
 // roster is every case this package runs, alphabetical. A rotation -- one iteration of
 // the whole package -- must complete exactly this set, which is what makes a case that
@@ -68,6 +68,7 @@ var roster = []string{
 	"TestInstallLayouts/install-no-package",
 	"TestInstallLayouts/install-private",
 	"TestInstallSignals/install-signal",
+	"TestInstallSlots/install-env-before-helper",
 	"TestInstallSlots/install-missing-contract",
 	"TestInstallSlots/install-no-source",
 	"TestInstallSlots/install-pnpm-mismatch",
@@ -90,6 +91,7 @@ var roster = []string{
 	"TestPrepareCommittedBytes/equal-missing-pin",
 	"TestPrepareCommittedBytes/tampered-workspace",
 	"TestPrepareHostCheckout/host-checkout",
+	"TestPrepareHostileEnvironment/env-before-argv",
 	"TestPrepareHostileEnvironment/hostile-env",
 	"TestPrepareManagerFailures/manager-failure",
 	"TestPrepareManagerFailures/manager-version-mismatch",

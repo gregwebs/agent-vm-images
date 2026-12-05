@@ -56,13 +56,14 @@ import (
 // quietly shrank, so a rotation must complete exactly the roster *and* reach this number.
 // The shell suite's 77 cases are ported one to one, the entry-point source assertions it ran
 // as bare greps outside any case are the 78th, the harness's own failure-path control is the
-// 79th, and the package's no-skip scan is the 80th.
-const caseFloor = 80
+// 79th, the package's no-skip scan is the 80th, and #282's runtime-override precedence row is
+// the 81st.
+const caseFloor = 81
 
 // roster is every case this package runs, alphabetical. A rotation -- one iteration of the
 // whole package -- must complete exactly this set, which is what makes a case that stops
 // running red even when -count=2 leaves a cumulative count that looks full. The pull
-// request's disposition table names the same 80 cases.
+// request's disposition table names the same 81 cases.
 var roster = []string{
 	"TestAdapterRefusesUnusableSeam/adapter-occurrence---fixture-child-env=",
 	"TestAdapterRefusesUnusableSeam/adapter-occurrence--fixture-child-env",
@@ -92,6 +93,7 @@ var roster = []string{
 	"TestGateRefusesMissingCommands/missing-dsh",
 	"TestGateRefusesMissingCommands/missing-dsh-soft",
 	"TestGateRefusesMissingCommands/missing-pnpm",
+	"TestGateRuntimeOverridePrecedence/runtime-override-precedence",
 	"TestGateSoftMode/soft-0",
 	"TestGateSoftMode/soft-1",
 	"TestGateSoftMode/soft-unset",
