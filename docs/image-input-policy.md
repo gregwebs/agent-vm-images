@@ -2,7 +2,7 @@
 
 This is the canonical policy for the *external* inputs of every maintained image
 recipe. It covers the base, the standard image, the copied base extension and the
-five layer examples. Payload, lock and toolchain ownership is separate and stays
+layer examples. Payload, lock and toolchain ownership is separate and stays
 with [dsh graph freeze](adr/0003-dsh-graph-freeze.md), [Go build helpers](adr/0004-go-build-helpers.md)
 and the [ownership manifest](image-source-ownership.md).
 
