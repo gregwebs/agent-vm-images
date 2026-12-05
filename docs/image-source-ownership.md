@@ -284,9 +284,17 @@ publication gate.
 
 ## Example images (`examples/layers/`)
 
-This repository owns the four example image definitions under
-[`examples/layers/`](../examples/layers/README.md) — `chrome-devtools`, `go-dev`,
-`rust-dev`, `wirenboard-cpp` — as of [#23](https://github.com/gregwebs/agent-vm-images/issues/23).
+This repository owns the example image definitions under
+[`examples/layers/`](../examples/layers/README.md): `chrome-devtools`, `go-dev`,
+`roc-dev`, `rust-dev` and `wirenboard-cpp`. Their committed inventory is
+`EXAMPLES` in [`script/test/example-layers.sh`](../script/test/example-layers.sh),
+which fails on a layer directory it does not name and on a name whose recipe is
+gone, and `images/parent-pins.json` records every maintained recipe's parents; a
+new example joins through those files, so no count is asserted here.
+[#23](https://github.com/gregwebs/agent-vm-images/issues/23) imported all of them
+but `roc-dev`, which this repository wrote in
+[#291](https://github.com/gregwebs/agent-vm-images/issues/291); the import is
+history, the set above is current.
 They are user-owned boot images built `FROM` the released, digest-pinned standard
 index, not launcher layers; the retired layer-composition contract (agent-vm
 ADR-0003) is not revived. agent-vm keeps launcher responsibilities: capability

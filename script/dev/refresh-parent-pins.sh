@@ -8,7 +8,7 @@
 # complete candidate copies, and publishes them as one transaction.
 #
 # Publication is restricted to the destination list the stager reports, so a
-# resolution bug cannot write outside images/ and the four example layers, and
+# resolution bug cannot write outside images/ and the example layers, and
 # rollback only ever restores or removes paths this run backed up or created.
 #
 # Status: 0 published or unchanged; 1 failed (sources unchanged or fully
