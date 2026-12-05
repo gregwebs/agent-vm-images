@@ -47,7 +47,7 @@ GUARDED_DATA='chrome-devtools/data/chrome-devtools-mcp.sigstore.json chrome-devt
 # complete 1..N sequence before any case runs, so a duplicated, skipped or
 # appended label fails instead of silently not running (81 labels were defined
 # while the loop stopped at 79).
-SELF_TEST_CASES=204
+SELF_TEST_CASES=207
 fail() { echo "$*" >&2; exit 1; }
 usage() { echo "usage: example-layers.sh [--self-test | --root DIR]" >&2; exit 2; }
 checksum_token() {
@@ -57,8 +57,7 @@ checksum_token() {
 # expansion or general Dockerfile validation. Heredoc words must be simple;
 # quoted/escaped shell context before an operator is unsupported, not guessed.
 # Fast drift guard limits: no full quoted heredoc delimiter grammar, distinction
-# of heredoc-looking LABEL/ENV values, escaped-backslash boundaries, or a repeated
-# escape directive.
+# of heredoc-looking LABEL/ENV values, or escaped-backslash boundaries.
 #
 # Parser directives are the exception to "no general Dockerfile validation", and
 # the only part of this reading that is a build verdict rather than a shape
@@ -69,8 +68,14 @@ checksum_token() {
 # file honours, every other directive is refused by name, and a directive outside
 # that leading window is refused instead of skipped as a comment - BuildKit treats
 # it as a comment there, and a gate that honoured one anyway would be reporting on
-# a parse the build never makes. A directive-shaped comment whose key BuildKit
-# does not know (`# GOTOOLCHAIN=local ...`) stays a comment, as it is to BuildKit.
+# a parse the build never makes. That window also holds each key at most once:
+# BuildKit keeps the leading directives in a map and refuses a second assignment
+# of the same key with `only one <key> parser directive can be used`, whether or
+# not the two values match and however the key is cased (#304, measured against
+# BuildKit 29.5.2 on this host). Repeated `escape` is the reachable form here,
+# because every other key is already refused by name before a repeat could count.
+# A directive-shaped comment whose key BuildKit does not know
+# (`# GOTOOLCHAIN=local ...`) stays a comment, as it is to BuildKit.
 logical_instructions() {
     awk -v example="$2" -v quote="'" '
         function reject(message) {
@@ -124,6 +129,14 @@ logical_instructions() {
                     if (key != "escape" && key != "syntax" && key != "check") next
                     reject("parser directive outside the leading window: " key " (BuildKit stops reading directives at the first comment, empty line or instruction)")
                 }
+                # One key, one assignment, and the check is on the key rather than
+                # on the bytes: BuildKit refuses a second `escape` when the values
+                # differ and when only the casing differs, so matching the line
+                # text would pass files the build refuses (#304). The duplicate is
+                # decided before the value is read, as BuildKit decides it.
+                if (key in directive_seen)
+                    reject("only one " key " parser directive can be used")
+                directive_seen[key]=1
                 if (key != "escape")
                     reject("unsupported parser directive: " key " (only escape is reviewed: syntax= replaces the frontend that reads this recipe)")
                 directive=$0
@@ -1904,6 +1917,25 @@ INSTRUCTION
                 expected='roc-dev: install-roc.sh must list and extract under an emptied environment' ;;
             204) printf '[[ ! "$ROC_VERSION" =~ ^[0-9]+$ ]]\n' >> "$rocinstall"
                 expected='roc-dev: install-roc.sh must compare its inputs by bytes, not as patterns' ;;
+            # 205-207: one leading directive per key (#304). BuildKit refuses a
+            # second assignment of a key it already read, so all three of these
+            # are build verdicts, not shapes: the identical pair is the case the
+            # issue reported, the whitespace pair differs in bytes but not in key,
+            # and the cased pair differs only in case. The last two are why the
+            # rule cannot be a comparison of the two lines, and each of the three
+            # passed this gate before the rule existed.
+            205)
+                { printf '# escape=\\\n# escape=\\\n'; cat "$godocker"; } > "$SCRATCH/rewrite"
+                cat "$SCRATCH/rewrite" > "$godocker"
+                expected='parent pin: only one escape parser directive can be used' ;;
+            206)
+                { printf '# escape=\\\n# escape = \\\n'; cat "$godocker"; } > "$SCRATCH/rewrite"
+                cat "$SCRATCH/rewrite" > "$godocker"
+                expected='parent pin: only one escape parser directive can be used' ;;
+            207)
+                { printf '# ESCAPE=\\\n# escape=\\\n'; cat "$godocker"; } > "$SCRATCH/rewrite"
+                cat "$SCRATCH/rewrite" > "$godocker"
+                expected='parent pin: only one escape parser directive can be used' ;;
             # SELF_TEST_TABLE_END
             *) fail "case $n: not in the case table" ;;
         esac
