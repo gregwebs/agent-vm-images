@@ -221,6 +221,37 @@ func TestGateSuppliedSlots(t *testing.T) {
 	})
 }
 
+// TestGateRuntimeOverridePrecedence covers the gate's first statement: a Node preload or an
+// injected module path is refused before the build-helper checks, the project module's guard and
+// the payload checks, because a preloaded module could patch what every later check reports. The
+// premise is the same source directory's answer without the injection -- the missing helper the
+// gate would otherwise name -- so the row cannot pass on a gate that refused the environment after
+// doing something else. That matters here because the project module's guard behind this boundary
+// refuses the same three names with the same message, and no status record may be published either
+// way.
+func TestGateRuntimeOverridePrecedence(t *testing.T) {
+	run(t, "runtime-override-precedence", func(t *testing.T) {
+		c := newCase(t, "runtime-override-precedence")
+		c.stage(t, "healthy")
+		remove(t, filepath.Join(c.sourceDir, "check-runtime.mjs"))
+		result := c.gate(t)
+		requireNonZero(t, result, "the premise: this source directory has no layout checker")
+		requireContains(t, result, "dsh: build helper is missing at "+filepath.Join(c.sourceDir, "check-runtime.mjs"))
+		c.requireNoStatusRecord(t, "a failed premise")
+
+		c.run.env = map[string]string{"NODE_OPTIONS": "--require=/tmp/inject.js"}
+		result = c.gate(t)
+		result.RequireStatus(t, 1)
+		requireContains(t, result, "dsh: unsupported manager runtime override: NODE_OPTIONS")
+		if strings.Contains(result.Stdout+result.Stderr, "build helper is missing") {
+			t.Fatalf("the helper check must not answer a hostile environment\n%s", result.Report())
+		}
+		c.requireNoStatusRecord(t, "a refused environment")
+	})
+}
+
+// TestGatePackagingInvariants covers the reviewed payload's own shape: the bin mapping, the
+// absence of a second package manager, and the sandbox link layout.
 // TestGatePackagingInvariants covers the packaging facts the native layout check owns.
 func TestGatePackagingInvariants(t *testing.T) {
 	run(t, "wrong-bin-mapping", func(t *testing.T) {
