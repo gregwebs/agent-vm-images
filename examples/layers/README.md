@@ -857,6 +857,23 @@ shape, so the layout check refuses every entry there instead of passing it).
       awk '{ if (NF == 6) print substr($1, 1, 1), $6; else print "?", $0 }' | LC_ALL=C sort) ||
       fail "$asset: listing it failed (tar, gzip or the filter exited non-zero)"
     [ "$got" = "$want" ] || fail "$asset is not the reviewed layout:"$'\n'"$got"
+    # The asset's own name promises a machine, and install-roc.sh refuses the same
+    # header later: an attestation binds bytes, not their architecture, so a
+    # release whose two assets were swapped passes every check above. -O extracts
+    # roc alone (the layout is already proved) into a file rather than a pipe:
+    # od -N20 would close the pipe under pipefail and tar would refuse a SIGPIPE.
+    env -i PATH="$PATH" LC_ALL=C tar -xzOf "$dir/$asset" "$top/roc" >"$dir/$asset.roc" ||
+      fail "$asset: cannot extract $top/roc to read its ELF header"
+    header=$(od -An -tx1 -N20 "$dir/$asset.roc" | tr -d ' \n') ||
+      fail "$asset: cannot read the first bytes of $top/roc"
+    case $asset in
+      "$amd64") machine=3e00 machine_name=x86-64 ;;
+      "$arm64") machine=b700 machine_name=AArch64 ;;
+    esac
+    [ "${header:0:12}" = 7f454c460201 ] ||
+      fail "$asset: $top/roc is not a 64-bit little-endian ELF (header $header)"
+    [ "${header:36:4}" = "$machine" ] ||
+      fail "$asset: $top/roc carries ELF e_machine ${header:36:4}, not $machine ($machine_name): the release's architectures are swapped or mislabelled"
     sum=$(sha256sum "$dir/$asset") || fail "$asset: sha256sum failed"
     sum=${sum%% *}
     hex64 "$sum" || fail "$asset: sha256sum printed no lowercase SHA-256"
@@ -873,16 +890,28 @@ shape, so the layout check refuses every entry there instead of passing it).
 It prints the three `ARG` lines only when the tag is a three-number release tag
 (checked before anything is downloaded), both files were downloaded, both passed
 `gh release verify-asset`, both listed cleanly as exactly the reviewed layout —
-every command of the listing pipeline, `tar` and gzip included, exited 0 — and
-both have a 64-character lowercase SHA-256. Anything else prints
-`roc bump: <reason>`, prints no `ARG` line and gives status 1. Use the `ARG`
-lines only when the block returns 0 having printed all three. `tar` runs with
-an emptied environment (`PATH` and `LC_ALL` only), so a `TAR_OPTIONS` of yours
-cannot hide a member from the layout check, and the digest check compares bytes
-rather than matching a pattern, so `shopt -s nocasematch` cannot widen it; its
-`tr` filter runs as its own command, so a `tr` failure refuses too. The
-block removes its download directory when it exits; if that removal fails, `rm`
-says so, and under `set -e` its status can replace the block's.
+every command of the listing pipeline, `tar` and gzip included, exited 0 — each
+asset's `roc` member is a 64-bit little-endian ELF carrying the `e_machine` its
+own name promises (`3e00`, x86-64, in `roc-linux_x86_64-…`; `b700`, AArch64, in
+`roc-linux_arm64-…`), and both have a 64-character lowercase SHA-256. Anything
+else prints `roc bump: <reason>`, prints no `ARG` line and gives status 1. Use the
+`ARG` lines only when the block returns 0 having printed all three.
+
+The header check reads the same 20 bytes `install-roc.sh` reads, with the same
+magic and the same per-architecture `e_machine`, so a proposal cannot pass an
+asset that installer would refuse later: an attestation binds bytes, not their
+architecture, and a release whose two assets were swapped satisfies every other
+check here. It says nothing about the rest of the ELF — `e_type`, program
+headers, whether the file runs — and it does not execute `roc`; only the
+build's verifier does that.
+
+`tar` runs with an emptied environment (`PATH` and `LC_ALL` only), so a
+`TAR_OPTIONS` of yours cannot hide a member from the layout check or reshape the
+extraction the header is read from, and the digest check compares bytes rather
+than matching a pattern, so `shopt -s nocasematch` cannot widen it; its `tr`
+filter runs as its own command, so a `tr` failure refuses too. The block removes
+its download directory when it exits; if that removal fails, `rm` says so, and
+under `set -e` its status can replace the block's.
 
 The block is a subshell with its own `pipefail` and an explicit failure branch on
 every step; it does not depend on your shell's options. A refusal ends the block,
