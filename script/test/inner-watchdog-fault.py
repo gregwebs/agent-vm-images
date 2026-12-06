@@ -13,9 +13,17 @@ exactly that sibling, so moving either file fails the test instead of quietly
 exercising something else. This is a committed file rather than a heredoc because
 the contracts gate refuses Python embedded in shell sources.
 
+`INNER_WATCHDOG_FAULT_RELEASE` names a file this fixture creates when the SECOND
+escalation window closes, i.e. when the nested chain has spent both windows and
+the run is once again free to reach its cleanup. The self-test's one-window
+control gates cleanup's transcript on that file, so "cleanup completed" there
+means the nested chain really did fit inside a one-window grace, rather than that
+cleanup happened to start before the first window was over.
+
 usage: python3 inner-watchdog-fault.py [HOST-WATCHDOG ARGUMENTS...]
 """
 import importlib.util
+import os
 import sys
 import time
 from pathlib import Path
@@ -33,15 +41,24 @@ def load_watchdog(path: Path):
     return module
 
 
-def never_empty(process, grace):
-    """The group check the real watchdog asks: always present, after the wait."""
-    time.sleep(grace)
-    process.poll()
-    return False
-
-
 def main(argv):
     watchdog = load_watchdog(REAL_WATCHDOG)
+    windows = 0
+
+    def never_empty(process, grace):
+        """The group check the real watchdog asks: always present, after the wait."""
+        nonlocal windows
+        windows += 1
+        time.sleep(grace)
+        process.poll()
+        if windows > 1:
+            release = os.environ.get('INNER_WATCHDOG_FAULT_RELEASE')
+            if release:
+                # Both escalation windows are spent, so the nested chain is no
+                # longer what keeps the run from its cleanup.
+                Path(release).write_text('released\n')
+        return False
+
     watchdog._group_empty = never_empty
     return watchdog.main([str(REAL_WATCHDOG)] + argv[1:])
 

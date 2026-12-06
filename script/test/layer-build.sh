@@ -270,6 +270,7 @@ FAKE
 self_test() {
     local scratch shims trace root case script url log status host_platform order pull_line build_line inspect_line first_tag second_tag
     local lost_tee real_tee git_shim real_git fake_parent control_repo control_layer
+    local cleanup_gate control_release gate_release gate_log gate_pid gate_status waited
     local false_binary
     host_platform=$(native_platform)
     if [ "$host_platform" = unknown ]; then fail 'unsupported self-test host architecture'; fi
@@ -574,9 +575,71 @@ STUB
     # g = 4 s egress grace, c = 3 s cleanup, slack 0.5 s: the production formula is
     # supervisor_grace > 2g + c = 11 s, so 11.5 s covers the 2 x 4 s of escalation
     # windows plus the removal, and the one-window control (g + c + slack = 7.5 s)
-    # is killed before its cleanup can start.
-    nested() { # NAME SUPERVISOR_GRACE
-        local name=$1 grace=$2 pid waited=0
+    # is killed while the nested chain is still inside its second window.
+    #
+    # Whether that kill is *observable* as "cleanup never completed" must not be
+    # left to the schedule. On a differently loaded runner the shell can reach its
+    # cleanup milliseconds after the TERM -- a signal that arrives before the
+    # nested watchdog has installed its handlers is not forwarded to the smoke, so
+    # the pipeline below the shell returns at once -- and then the removal fits
+    # inside a one-window grace. The transcript of that removal is streamed through
+    # `tee`, which no cleanup deadline can cut short, so a `tee` that waits for a
+    # release file holds cleanup open however early it starts. The release is the
+    # fixture's own record that both escalation windows have closed: cleanup can
+    # only complete when the nested chain really did fit inside the grace this row
+    # denies it, which is the mechanism rather than a fixed window.
+    cleanup_gate=$scratch/cleanup-gate
+    mkdir -p "$cleanup_gate/bin"
+    real_tee=$(command -v tee)
+    cat >"$cleanup_gate/bin/tee" <<SHIM
+#!/usr/bin/env bash
+# Self-test only: hold a cleanup transcript until the nested escalation releases
+# it. Every other stream in the run is passed straight through.
+set -uo pipefail
+for argument in "\$@"; do log=\$argument; done
+case "\$log" in
+    */cleanup-*.log)
+        # Announced before the wait, so the wiring control below observes the
+        # block without timing anything.
+        : >"\$log.gate-entered"
+        while [ ! -e "\${SELFTEST_CLEANUP_GATE_RELEASE:?}" ]; do sleep 0.05; done ;;
+esac
+exec "$real_tee" "\$@"
+SHIM
+    chmod 0755 "$cleanup_gate/bin/tee"
+
+    echo 'self-test: a cleanup transcript is held by the gate until it is released'
+    # The control's own control: "cleanup.txt absent" is also what a gate that
+    # never blocks would produce, so the shim's block and its release are asserted
+    # here instead of assumed.
+    gate_release=$scratch/state/cleanup-gate/release
+    gate_log=$scratch/state/cleanup-gate/cleanup-wiring.log
+    mkdir -p "$scratch/state/cleanup-gate"
+    gate_status=0
+    (
+        export PATH="$cleanup_gate/bin:$PATH"
+        export SELFTEST_CLEANUP_GATE_RELEASE="$gate_release"
+        printf 'released\n' | tee -a "$gate_log" >/dev/null
+    ) &
+    gate_pid=$!
+    waited=0
+    while [ "$waited" -lt 100 ]; do
+        [ -e "$gate_log.gate-entered" ] && break
+        sleep 0.05
+        waited=$((waited + 1))
+    done
+    selftest_expect "$([ -e "$gate_log.gate-entered" ] && echo gated || echo unguarded)" \
+        gated 'a cleanup transcript reaches the gate'
+    selftest_expect "$([ -e "$gate_log" ] && echo written || echo held)" held \
+        'nothing is recorded while the gate is closed'
+    : >"$gate_release"
+    wait "$gate_pid" || gate_status=$?
+    selftest_expect "$gate_status" 0 'the shim exits once the gate is released'
+    selftest_expect "$(cat "$gate_log")" released \
+        'the released transcript is the one the child wrote'
+
+    nested() { # NAME SUPERVISOR_GRACE [RELEASE_FILE]
+        local name=$1 grace=$2 release=${3:-} pid waited=0
         mkdir -p "$scratch/state/$name"
         cp "$scratch/labels/expected.json" "$scratch/labels/$name.json"
         RUN_EVID=$scratch/evidence/$name
@@ -593,6 +656,13 @@ STUB
             export LAYER_BUILD_SELF_TEST_EGRESS_SECONDS="12:4:$grace:3"
             export LAYER_BUILD_SELF_TEST_EGRESS_WATCHDOG="$inner_watchdog"
             export LAYER_BUILD_EGRESS_RUNNER="$scratch/bin/egress-runner"
+            # A release file means this run's cleanup transcript is gated on the
+            # nested escalation finishing both windows.
+            if [ -n "$release" ]; then
+                export PATH="$cleanup_gate/bin:$PATH"
+                export INNER_WATCHDOG_FAULT_RELEASE="$release"
+                export SELFTEST_CLEANUP_GATE_RELEASE="$release"
+            fi
             exec bash "${BASH_SOURCE[0]}" --layer rust-dev --platform "$host_platform" \
                 --evidence-dir "$scratch/evidence/$name"
         ) >"$scratch/$name.log" 2>&1 &
@@ -606,16 +676,26 @@ STUB
         RUN_STATUS=0
         wait "$pid" || RUN_STATUS=$?
     }
-    nested nested-supervisor 11.5
+    nested nested-supervisor 11.5 "$scratch/state/nested-supervisor/release"
     selftest_expect "$RUN_STATUS" 143 'the supervisor exits on the inherited TERM'
     selftest_grep 'EGRESS FAIL' "$RUN_EVID/verdicts.txt" 'the interrupted phase is a failure'
     selftest_expect "$(cat "$RUN_EVID/cleanup.txt" 2>/dev/null || echo none)" \
         'completed status=0' 'both escalation windows are covered and cleanup completed'
+    selftest_expect "$([ -e "$scratch/state/nested-supervisor/release" ] && echo closed || echo open)" \
+        closed 'the fixture spent both escalation windows inside the two-window grace'
     selftest_grep 'image rm' "$scratch/state/nested-supervisor/argv.log" \
         'the owned tag was removed after the nested escalation'
-    nested nested-supervisor-control 7.5
+    # The one-window control depends on the same chain, and the same gate: if the
+    # two windows really did fit inside one window of grace the fixture releases
+    # the transcript, cleanup completes and this row fails. A run that reaches
+    # cleanup early is held by the gate instead of being counted as one that
+    # finished inside a one-window grace.
+    control_release=$scratch/state/nested-supervisor-control/release
+    nested nested-supervisor-control 7.5 "$control_release"
     selftest_expect "$([ -f "$RUN_EVID/cleanup.txt" ] && echo entered || echo skipped)" skipped \
-        'a one-window grace is not enough: cleanup is killed before it starts'
+        'a one-window grace is not enough: cleanup is killed before it can complete'
+    selftest_expect "$([ -e "$control_release" ] && echo released || echo held)" held \
+        'the nested escalation was still inside its second window when the run was killed'
 
     echo 'self-test: a genuine cleanup failure is still a failure'
     run_case cleanup-fails cleanup-fails
