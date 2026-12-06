@@ -329,6 +329,23 @@ func TestPrepareAuthorization(t *testing.T) {
 // injected runtime, certificate or manager setting is a refusal, and an unreviewed
 // package-manager input in the prefix is too.
 func TestPrepareHostileEnvironment(t *testing.T) {
+	// The environment guard is the driver's first statement, so it outranks the grammar. The
+	// premise is the same invocation's answer without it -- a usage refusal at 2 -- because a row
+	// that accepted either would be green over a guard moved below ParsePrepareArguments, and
+	// the shared module and the checker refuse the same three names behind this boundary with
+	// the same message.
+	run(t, "env-before-argv", func(t *testing.T) {
+		c := fixture.New(t, "env-before-argv")
+		requireStatus(t, c.Prepare(t), 2, "the premise: one slot alone is a usage refusal")
+		c.SetEnv(map[string]string{"NODE_OPTIONS": "--require=" + fixture.CaseToken + "/preload.js"})
+		result := c.Prepare(t)
+		requireStatus(t, result, 1, "the environment guard must outrank the argv grammar")
+		requireContains(t, result, "prepare-lock.sh: unsupported manager runtime override: NODE_OPTIONS")
+		requireNoOutputContains(t, result, "usage: prepare-lock.sh",
+			"the grammar must not answer a hostile environment")
+		c.RequireCalls(t, "")
+	})
+
 	run(t, "hostile-env", func(t *testing.T) {
 		c := fixture.New(t, "hostile-env")
 		c.Write(t, "preload.js", []byte("#!/bin/sh\ntouch "+fixture.CaseToken+"/preload-sentinel\n"))
@@ -735,6 +752,32 @@ func TestInstallSlots(t *testing.T) {
 		result := c.Install(t)
 		requireFailure(t, result, "a missing source directory must fail")
 		requireContains(t, result, "dsh project helper is missing")
+		c.RequireCalls(t, "")
+	})
+
+	// The hook's environment guard is its first statement, ahead of the helper checks that
+	// follow it, and those two boundaries of the same rule behind it answer with the same
+	// message. The premise is this source directory's answer without the injection: the stub
+	// carries only the shared module's adapter, so the hook's own next check names the missing
+	// prepare-lock.sh.
+	run(t, "install-env-before-helper", func(t *testing.T) {
+		c := fixture.New(t, "install-env-before-helper")
+		c.Write(t, "stub-source/project.py",
+			[]byte("import os\nprint(os.environ['AGENT_VM_CONTRACT_DIR'])\n"))
+		stubSource := map[string]string{"AGENT_VM_DSH_SOURCE_DIR": fixture.CaseToken + "/stub-source"}
+		c.SetEnv(stubSource)
+		result := c.Install(t)
+		requireFailure(t, result, "the premise: this source carries no prepare-lock.sh")
+		requireContains(t, result, "prepare-lock.sh is missing at")
+		c.SetEnv(map[string]string{
+			"AGENT_VM_DSH_SOURCE_DIR": fixture.CaseToken + "/stub-source",
+			"NODE_OPTIONS":            "--require=" + fixture.CaseToken + "/preload.js",
+		})
+		result = c.Install(t)
+		requireStatus(t, result, 1, "the environment guard must outrank the helper checks")
+		requireContains(t, result, "unsupported manager runtime override: NODE_OPTIONS")
+		requireNoOutputContains(t, result, "is missing at",
+			"a helper check must not answer a hostile environment")
 		c.RequireCalls(t, "")
 	})
 }

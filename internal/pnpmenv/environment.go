@@ -26,9 +26,32 @@ var defaults = map[string]string{
 // install; a reviewed project carries none of them.
 var unreviewedFiles = []string{".npmrc", ".pnpmfile.cjs", ".pnpmfile.js", ".pnpmfile.mjs", "pnpmfile.cjs"}
 
-// runtimeOverrides are environment variables that would change how Node or Bun
-// loads code.
+// runtimeOverrides are the variables a manager must not inherit: each would change how
+// Node or Bun loads code, which is what a preload needs to patch the checker's own
+// comparison. This is the one list the two boundaries below share (#282): internal/dsh's
+// pre-spawn refusal consults RuntimeOverrideRefusal instead of naming the three again,
+// and both answer with one message. A boundary whose callers parse a different wording
+// states the rule itself rather than borrowing this one: the Python pre-Node boundary in
+// `images/tools/pnpm-project.py` refuses before any Go process exists and reads
+// `os.environ` rather than an environ slice, and gives its reason where the rule is.
 var runtimeOverrides = []string{"NODE_OPTIONS", "NODE_PATH", "BUN_OPTIONS"}
+
+// Lookup reports one environment variable's value, and "" when it is unset or empty.
+// The two input shapes the rule serves differ only here: this package's Check has an
+// explicit environ slice, and a boundary that reads the process environment has
+// `os.Getenv`.
+type Lookup func(name string) string
+
+// RuntimeOverrideRefusal is the rule and its one message: the first runtime override
+// that lookup reports carrying a value refuses the manager environment.
+func RuntimeOverrideRefusal(lookup Lookup) error {
+	for _, key := range runtimeOverrides {
+		if lookup(key) != "" {
+			return fmt.Errorf("unsupported manager runtime override: %s", key)
+		}
+	}
+	return nil
+}
 
 // Check validates the whole environment, then every prefix argument.
 func Check(environ []string, prefixes []pnpmlock.Prefix) error {
@@ -54,12 +77,15 @@ func Check(environ []string, prefixes []pnpmlock.Prefix) error {
 			return fmt.Errorf("unsupported package-manager environment: %s", key)
 		}
 	}
-	for _, key := range runtimeOverrides {
+	if err := RuntimeOverrideRefusal(func(name string) string {
 		for _, entry := range variables {
-			if entry.name == key && entry.value != "" {
-				return fmt.Errorf("unsupported manager runtime override: %s", key)
+			if entry.name == name && entry.value != "" {
+				return entry.value
 			}
 		}
+		return ""
+	}); err != nil {
+		return err
 	}
 	for _, entry := range variables {
 		if entry.name == "NODE_TLS_REJECT_UNAUTHORIZED" && entry.value == "0" {

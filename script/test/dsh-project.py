@@ -393,6 +393,29 @@ class ProjectTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             project.guard_environment([self.prefix])
 
+    def test_runtime_override_is_refused_before_the_checker_runs(self):
+        # Python is the pre-Node boundary: a Node script cannot reject its own preload,
+        # so these three refusals have to stand before the shared checker and the manager
+        # exist. The fake checker records its own spawn, which is what makes this row red
+        # on this refusal alone: the checker refuses the same three names with the same
+        # message, so an assertion on the message is satisfied by the boundary behind
+        # this one (see test_pre_node_guard_and_project_hooks, which states the message).
+        sentinel = self.root / 'checker-ran'
+        contract = write_fake_contract(self.root / 'pre-node-contract', sentinel=sentinel)
+        empty = {key:'' for key in ('NODE_OPTIONS', 'NODE_PATH', 'BUN_OPTIONS')}
+        with patch.dict(os.environ, {'AGENT_VM_CONTRACT_DIR':str(contract), **empty}):
+            for key in ('NODE_OPTIONS', 'NODE_PATH', 'BUN_OPTIONS'):
+                with patch.dict(os.environ, {key:'--require=/does/not/exist'}):
+                    with self.assertRaises(ValueError) as raised:
+                        project.guard_environment([self.prefix])
+                self.assertIn('unsupported manager runtime override: ' + key, str(raised.exception))
+                self.assertFalse(sentinel.exists(), key + ': the environment checker ran')
+            # The premise of the three negatives above: on a clean environment the
+            # authorized checker does run, so its absence there is a measurement and not
+            # a guard that never spawns it.
+            project.guard_environment([self.prefix])
+            self.assertEqual(sentinel.read_text(), 'ran')
+
     def test_shared_checker_keeps_caller_ca_and_dsh_rejects(self):
         checker = recipe_contract_helper()
         # The OpenCode strict-egress profile supplies its own CA bundle to the

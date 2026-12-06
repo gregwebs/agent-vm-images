@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"github.com/gregwebs/agent-vm-images/internal/pnpmenv"
 )
 
 // pathExists is `[ -e ]`: it follows a symlink, so a dangling link is absent.
@@ -71,13 +73,13 @@ func firstLine(text string) string {
 }
 
 // refuseRuntimeInjection rejects a Node preload or an injected module path, which
-// would make every later check untrustworthy, before any Node process starts. The
-// prefix is the caller's own header: the gate indents its lines under `dsh: `.
+// would make every later check untrustworthy, before any Node process starts. The rule
+// and its message are `pnpmenv`'s, so the two Go boundaries state it once, and this one
+// is first: it refuses before the shared project module can be spawned to ask the same
+// thing. The prefix is the caller's own header: the gate indents its lines under `dsh: `.
 func refuseRuntimeInjection(prefix string) error {
-	for _, key := range []string{"NODE_OPTIONS", "NODE_PATH", "BUN_OPTIONS"} {
-		if os.Getenv(key) != "" {
-			return refusal(prefix + key + " is not supported")
-		}
+	if err := pnpmenv.RuntimeOverrideRefusal(os.Getenv); err != nil {
+		return refusal(prefix + err.Error())
 	}
 	return nil
 }

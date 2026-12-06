@@ -47,11 +47,25 @@ GUARDED_DATA='chrome-devtools/data/chrome-devtools-mcp.sigstore.json chrome-devt
 # complete 1..N sequence before any case runs, so a duplicated, skipped or
 # appended label fails instead of silently not running (81 labels were defined
 # while the loop stopped at 79).
-SELF_TEST_CASES=207
+SELF_TEST_CASES=210
 fail() { echo "$*" >&2; exit 1; }
 usage() { echo "usage: example-layers.sh [--self-test | --root DIR]" >&2; exit 2; }
 checksum_token() {
     awk '!/^[[:space:]]*#/ && /sha256sum/ { found=1 } END { exit !found }' "$1"
+}
+# One whole name per comparison. Padding the list with spaces and matching
+# " $name " is a substring test: `go-dev roc-dev` matches the two adjacent
+# entries, so a directory with that name was a listed layer here while the CI
+# selector's name grammar (script/ci/layer-changes.py) refused the same tree
+# (#303). Membership is what decides the parent and ARG checks, so it is exact.
+listed_example() { # NAME
+    local name=$1 known
+    for known in $EXAMPLES; do
+        if [ "$name" = "$known" ]; then
+            return 0
+        fi
+    done
+    return 1
 }
 # Only instruction boundaries for parent checks: no shell/JSON parsing, variable
 # expansion or general Dockerfile validation. Heredoc words must be simple;
@@ -366,7 +380,7 @@ HELPER_BUILDER
 check() {
     [ -d "$ROOT" ] && [ -r "$ROOT" ] && [ -x "$ROOT" ] || fail "root missing: $ROOT"
     cd "$ROOT" || fail "root missing: $ROOT"
-    local example dockerfile instructions first refs token wrapper arg file rel rest
+    local example dockerfile instructions first refs token wrapper arg file rel rest dir
     # Presence before content, because a guarded file that is gone is the sweep's
     # own message and not a shell or grep error from an assertion that reads it.
     # The data list is consulted at the end instead: the layer helpers read those
@@ -376,16 +390,23 @@ check() {
         [ -f "$LAYERS/$rel" ] || fail "guarded script missing: $rel"
     done
     # EXAMPLES is the list the parent and ARG checks below walk, so every layer
-    # directory holding a recipe must be on it: one nobody listed would otherwise
-    # skip them without a word.
-    for dockerfile in "$LAYERS"/*/Dockerfile; do
-        example=${dockerfile%/Dockerfile}
-        example=${example##*/}
-        case " $EXAMPLES " in
-            *" $example "*) ;;
-            *) fail "example layer not in EXAMPLES: $example" ;;
-        esac
-    done
+    # directory must be on it: one nobody listed would otherwise skip them without
+    # a word. A layer directory is a directory directly under $LAYERS, whatever it
+    # holds. Contents cannot decide that and this loop must not pretend they do: the
+    # file classifier at the end of this function ranges over the first path
+    # component of every file under $LAYERS and allows both `Dockerfile` and
+    # `README.md` at that depth, so a directory holding only a README.md is as much
+    # a layer directory as one holding a recipe. Enumerating `*/Dockerfile` instead
+    # saw only the directories that hold a recipe, so `zz-unlisted/README.md`
+    # passed this gate while the classifier below was already walking that file
+    # (#303).
+    # Contents matter in one direction only, at the other end of this gate: an
+    # EXAMPLES entry with no recipe fails as `Dockerfile missing` below.
+    [ -d "$LAYERS" ] || fail "layer directory missing: $LAYERS"
+    while IFS= read -r -d '' dir; do
+        example=${dir##*/}
+        listed_example "$example" || fail "example layer not in EXAMPLES: $example"
+    done < <(find "$LAYERS" -mindepth 1 -maxdepth 1 -type d -print0)
     for example in $EXAMPLES; do
         dockerfile="$LAYERS/$example/Dockerfile"
         [ -f "$dockerfile" ] || fail "parent pin: ARG shape: $example Dockerfile missing"
@@ -628,15 +649,20 @@ installer_runs=$(printf '%s\n' "$instructions" | grep -cF 'install-rust.sh' || t
     fi
     kache_version_arg=$(sed -nE 's/^ARG KACHE_VERSION=(.*)$/\1/p' "$rustdir/Dockerfile")
     [ "$(printf '%s\n' "$kache_version_arg" | grep -c .)" -eq 1 ] || fail 'rust-dev pins: ARG KACHE_VERSION'
-    for pair in amd64:x86_64 arm64:aarch64; do
-        kache_arch=${pair%%:*}
+    # The ARG names are written out rather than derived from the guest triple by a
+    # case transform: this gate must run on the macOS Bash 3.2 the contributor
+    # conventions promise (CONTRIBUTING.md:11), which has no ${var^^}, and a
+    # transform would also decide by itself what to check for a triple nobody
+    # reviewed. Naming both pins keeps the two reviewed ARG names in the diff.
+    for pair in KACHE_AMD64_SHA256:x86_64 KACHE_ARM64_SHA256:aarch64; do
+        kache_arg=${pair%%:*}
         kache_host=${pair##*:}
         kache_asset=kache-${kache_host}-unknown-linux-musl.tar.gz
-        kache_sha=$(sed -nE "s/^ARG KACHE_${kache_arch^^}_SHA256=(.*)\$/\1/p" "$rustdir/Dockerfile")
+        kache_sha=$(sed -nE "s/^ARG ${kache_arg}=(.*)\$/\1/p" "$rustdir/Dockerfile")
         [ -f "$kachedir/$kache_asset.sha256" ] ||
             fail "rust-dev: missing kache evidence: data/kache/$kache_asset.sha256"
         [ "$(cat "$kachedir/$kache_asset.sha256")" = "$kache_sha  $kache_asset" ] ||
-            fail "rust-dev: data/kache/$kache_asset.sha256 does not record the KACHE_${kache_arch^^}_SHA256 pin"
+            fail "rust-dev: data/kache/$kache_asset.sha256 does not record the $kache_arg pin"
     done
     [ -f "$kachedir/release-key.asc" ] || fail 'rust-dev: missing kache/release-key.asc'
     [ "$(sha256sum "$kachedir/release-key.asc" | cut -d' ' -f1)" = \
@@ -938,7 +964,9 @@ installer_runs=$(printf '%s\n' "$instructions" | grep -cF 'install-rust.sh' || t
     # Every regular file under a layer is classified here, and only these four
     # classes exist: a shebang script in GUARDED, any other input under the
     # layer's data/ in GUARDED_DATA, the layer's own Go module under helper/ in
-    # GUARDED_GO, and the layer's own Dockerfile and README.md.
+    # GUARDED_GO, and the layer's own Dockerfile and README.md. The last of those
+    # is why the discovery loop above defines a layer directory by position rather
+    # than by the recipe it holds (#303).
     # That makes coverage exhaustive without parsing mounts: a bind source is a
     # file in the layer, so a mounted file listed nowhere is caught as an
     # unclassified file, and a stray file at a layer root fails by name.
@@ -1917,22 +1945,39 @@ INSTRUCTION
                 expected='roc-dev: install-roc.sh must list and extract under an emptied environment' ;;
             204) printf '[[ ! "$ROC_VERSION" =~ ^[0-9]+$ ]]\n' >> "$rocinstall"
                 expected='roc-dev: install-roc.sh must compare its inputs by bytes, not as patterns' ;;
-            # 205-207: one leading directive per key (#304). BuildKit refuses a
+            # 205-207: what counts as a layer directory, and how EXAMPLES is
+            # compared (#303). 205 and 206 are the two gaps: a README-only
+            # directory the `*/Dockerfile` enumeration never saw, and a name that
+            # only a substring match over the padded list accepted. 207 pins the
+            # definition the fix chose: position, not contents, so even a directory
+            # holding nothing is a layer directory EXAMPLES has to name.
+            205)
+                mkdir "$tree/$LAYERS/zz-unlisted"
+                printf '# zz-unlisted\n' > "$tree/$LAYERS/zz-unlisted/README.md"
+                expected='example layer not in EXAMPLES: zz-unlisted' ;;
+            206)
+                mkdir "$tree/$LAYERS/go-dev roc-dev"
+                printf 'FROM scratch\n' > "$tree/$LAYERS/go-dev roc-dev/Dockerfile"
+                expected='example layer not in EXAMPLES: go-dev roc-dev' ;;
+            207)
+                mkdir "$tree/$LAYERS/zz-unlisted"
+                expected='example layer not in EXAMPLES: zz-unlisted' ;;
+            # 208-210: one leading directive per key (#304). BuildKit refuses a
             # second assignment of a key it already read, so all three of these
             # are build verdicts, not shapes: the identical pair is the case the
             # issue reported, the whitespace pair differs in bytes but not in key,
             # and the cased pair differs only in case. The last two are why the
             # rule cannot be a comparison of the two lines, and each of the three
             # passed this gate before the rule existed.
-            205)
+            208)
                 { printf '# escape=\\\n# escape=\\\n'; cat "$godocker"; } > "$SCRATCH/rewrite"
                 cat "$SCRATCH/rewrite" > "$godocker"
                 expected='parent pin: only one escape parser directive can be used' ;;
-            206)
+            209)
                 { printf '# escape=\\\n# escape = \\\n'; cat "$godocker"; } > "$SCRATCH/rewrite"
                 cat "$SCRATCH/rewrite" > "$godocker"
                 expected='parent pin: only one escape parser directive can be used' ;;
-            207)
+            210)
                 { printf '# ESCAPE=\\\n# escape=\\\n'; cat "$godocker"; } > "$SCRATCH/rewrite"
                 cat "$SCRATCH/rewrite" > "$godocker"
                 expected='parent pin: only one escape parser directive can be used' ;;
