@@ -26,6 +26,37 @@ for status in 1 75 124 130 143; do
         [ "$(cat "$work/receipt")" = stale ]
     done
 done
+# The caller keeps one line of this envelope, so the child's terminal code has to be
+# on it: #325 was diagnosed only by downloading the artifact and reading the NDJSON
+# tail. A record names its own code, and a child that dies before its reporter starts
+# still names the bare token it printed.
+for status in 1 124; do
+    STATUS="$status" OUTPUT='{"name":"pnpm","code":"ERR_PNPM_NO_MATURE_MATCHING_VERSION"}' \
+        sh "$ROOT/images/recipe-contract/run-pnpm.sh" "$work/result" -- "$work/manager" >"$work/log" 2>&1 && exit 1
+    grep -qx 'run-pnpm.sh: hard failure (status '"$status"'): ERR_PNPM_NO_MATURE_MATCHING_VERSION; no transport classification' "$work/log" || {
+        echo 'the runner dropped the child record code from its failure line' >&2
+        cat "$work/log" >&2
+        exit 1
+    }
+done
+if STATUS=1 sh "$ROOT/images/recipe-contract/run-pnpm.sh" "$work/result" -- sh -c \
+    'printf "%s\n" ERR_PNPM_NO_PKG_MANIFEST >&2; exit 1' >"$work/log" 2>&1; then
+    echo 'unexpected runner success on a bare terminal token' >&2
+    exit 1
+fi
+grep -qx 'run-pnpm.sh: hard failure (status 1): ERR_PNPM_NO_PKG_MANIFEST; no transport classification' "$work/log" || {
+    echo 'the runner dropped the bare terminal token from its failure line' >&2
+    cat "$work/log" >&2
+    exit 1
+}
+# No code is invented when the child printed none: the wording then stays the one the
+# older logs were read with.
+STATUS=1 OUTPUT='garbage' sh "$ROOT/images/recipe-contract/run-pnpm.sh" "$work/result" -- "$work/manager" >"$work/log" 2>&1 || true
+grep -qx 'run-pnpm.sh: hard failure (status 1); no transport classification' "$work/log" || {
+    echo 'the runner invented a terminal code for a child that printed none' >&2
+    cat "$work/log" >&2
+    exit 1
+}
 if sh "$ROOT/images/recipe-contract/run-pnpm.sh" "$work/missing/result" -- "$work/manager" >"$work/log" 2>&1; then
     echo 'capture failure passed' >&2
     exit 1

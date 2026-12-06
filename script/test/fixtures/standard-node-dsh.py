@@ -20,6 +20,23 @@ POLICY = ('--config.minimum-release-age=1440', '--config.minimum-release-age-str
           '--ignore-scripts', '--ignore-pnpmfile', '--pm-on-fail=error',
           '--config.update-notifier=false', '--registry=https://registry.npmjs.org/',
           '--package-import-method=copy')
+# The one resolution here that is not an acquisition. `cordis_negative` derives a
+# graph into a disposable lockfile, compares it with the reviewed map and throws the
+# work away: nothing is installed, `--ignore-scripts` holds, the derivation runs
+# against its own store and the leg asserts the result created no `node_modules`.
+# It keeps every reviewed setting except the age window, because for a whole-graph
+# derivation that window is a wall clock: pnpm computes `cutoff = now - age` and,
+# with strict on, aborts on any pick published inside the window. One upstream
+# publish anywhere in a 777-exact-peer closure therefore turned this control red for
+# 24 hours regardless of the tree under test (#325: a version published 51 seconds
+# after the cutoff). `0` is the documented way to turn the rule off -- a valid
+# numeric age in docs/node-package-defaults.md, and the pinned manager reads a
+# falsy age as "no age check" -- and it is scoped to this argv. Every path that
+# *acquires* a version still carries the reviewed window: the image's frozen
+# install (`frozenInstall`), the changed-selection derivation that prepares an
+# upgrade (`stagedResolution`), the launcher's five defaults and the `dsh-policy`
+# leg that certifies them.
+DERIVATION_POLICY = ('--config.minimum-release-age=0',) + POLICY[1:]
 
 
 CHECKER = '/fixtures/contract/recipe-contract'
@@ -110,6 +127,13 @@ def cordis_negative(directory):
     reproduce the reviewed map exactly -- otherwise the committed map is stale and
     the leg says so -- and the project it produced must then start cleanly, because
     one Cordis instance is the property the map exists for.
+
+    The map comparison is the whole control, and it does not depend on how recent a
+    version is: the derivation reads the versions the graph resolved and publishes
+    the map they demand. The one input that was a wall clock is the age window (see
+    `DERIVATION_POLICY`), and it is off for this argv alone so the verdict is a
+    statement about the tree rather than about what upstream published in the last
+    day.
     """
     uploaded = Path(directory)
     assert all((uploaded / name).is_file() and not (uploaded / name).is_symlink() for name in INPUTS), uploaded
@@ -121,11 +145,14 @@ def cordis_negative(directory):
         (prefix / name).write_bytes((uploaded / name).read_bytes())
     # A re-resolution, not a reuse: keeping the committed lock would keep the
     # override-pinned selections and prove nothing about the overrides' absence.
+    # `DERIVATION_POLICY` resolves the same graph with the same reviewed settings
+    # minus the age window, which would otherwise make this verdict a function of the
+    # wall clock instead of the tree under test.
     (prefix / 'pnpm-lock.yaml').unlink()
     status, output, errors = run_status(['sh', '/fixtures/contract/run-pnpm.sh',
                                          '/invocation/cordis-negative.ndjson', '--',
                                          '/usr/local/bin/pnpm', 'install', '--lockfile-only',
-                                         '--no-frozen-lockfile', *POLICY,
+                                         '--no-frozen-lockfile', *DERIVATION_POLICY,
                                          '--store-dir', '/tmp/cordis-negative-store'],
                                         seconds=200, cwd=str(prefix))
     assert status == 0, errors
