@@ -211,7 +211,8 @@ func serve(caseName string, port int) int {
 	server := &http.Server{
 		Handler: &handler{
 			caseName: caseName, token: token, port: address.Port,
-			ready: os.Getenv("DSH_WEB_FIXTURE_READY_RECORD"),
+			ready:    os.Getenv("DSH_WEB_FIXTURE_READY_RECORD"),
+			requests: os.Getenv("DSH_WEB_FIXTURE_REQUEST_RECORD"),
 		},
 		ReadHeaderTimeout: time.Minute,
 	}
@@ -301,6 +302,30 @@ type handler struct {
 	// ready is where a served frontend page is recorded: readiness is what the drivers'
 	// teardown cases have to establish before they interrupt anything.
 	ready string
+	// requests is where each request this server answered is recorded, one line per
+	// request. It is what makes "nothing but the readiness exchange reached this server"
+	// measurable instead of argued: this program serves no git route, so a git client
+	// that got here would appear as its own request URI -- `info/refs?service=git-upload-pack`
+	// -- and a case that read only the frontend's response would never see it.
+	requests string
+}
+
+// record appends one answered request to the request record. The line is written before
+// the reply because a survivor's teardown kills this process without a goodbye: a record
+// written afterwards would be missing exactly the requests a failing case asks about.
+func (h *handler) record(request *http.Request) {
+	if h.requests == "" {
+		return
+	}
+	file, err := os.OpenFile(h.requests, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	defer func() { _ = file.Close() }()
+	// The value is this run's fixture token, and the driver redacts it from a child's
+	// published output; the record keeps the shape of the request without the value.
+	uri := strings.ReplaceAll(request.URL.RequestURI(), h.token, "<token>")
+	_, _ = file.WriteString(request.Method + " " + uri + "\n")
 }
 
 // markReady records that the frontend page was served. The record cannot prove the client
@@ -315,6 +340,7 @@ func (h *handler) markReady() {
 
 func (h *handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	requestURI := request.URL.RequestURI()
+	h.record(request)
 	tokenURI := "/?token=" + h.token
 	switch h.caseName {
 	case "wrong-body":
