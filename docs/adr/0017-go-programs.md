@@ -403,9 +403,9 @@ prefix is a case that freezes today's defect instead of fixing it, and six harne
 the last: the package's own skip scan, which reads the syntax tree so a skip cannot hide in a
 method value and refuses a `reflect` import by its decoded path; the control over that scan; the
 control over the manager record's binding; the store-recording control; the recovery-validation
-control; and the containment control over the names a case may say. 61 in all, graded against that
-roster every rotation, and a run that grades no rotation at all is a failure rather than an empty
-pass.
+control; and the containment control over the names a case may say. 58 product rows and six
+controls, 64 in all, graded against that roster every rotation, and a run that grades no rotation
+at all is a failure rather than an empty pass.
 
 Three of those controls exist because the first attempts at the same assertions compared outputs
 of the code under test with other outputs of the code under test, and the last round of that

@@ -186,7 +186,7 @@ case $verb in
             printf '{"name":"@deepseek-ai/dsh","version":"%s","bin":%s}\n' "$selection" "$1" >"$dir/package.json"
         }
         case ${STUB_LAYOUT:-ok} in
-            ok | private)
+            ok | private | bin-private)
                 manifest '{"dsh":"lib/bin.js"}'
                 printf '#!/usr/bin/env node\nconsole.log("stub dsh")\n' >"$dir/lib/bin.js"
                 ;;
@@ -219,9 +219,16 @@ case $verb in
         if [ "${STUB_LAYOUT:-ok}" = no-package ]; then
             rm -rf "$dir"
         fi
+        # The two shapes the checker's forbidden-package-manager walk is about: a private
+        # *package*, and a .bin entry with no package behind it. A row that planted only one of
+        # them would leave the other reachable and unasserted.
         if [ "${STUB_LAYOUT:-ok}" = private ]; then
             mkdir -p node_modules/pnpm
             printf '{"name":"pnpm","version":"11.11.0"}\n' >node_modules/pnpm/package.json
+        fi
+        if [ "${STUB_LAYOUT:-ok}" = bin-private ]; then
+            mkdir -p node_modules/.bin
+            printf '#!/usr/bin/env node\n' >node_modules/.bin/pnpm
         fi
         # What this manager actually installed, so a layout row can state the payload the
         # checker was handed instead of assuming it. The facts name the call that produced
@@ -233,11 +240,11 @@ case $verb in
             printf 'payload-bin-entries=%s\n' "$payload_bins"
             printf 'payload-bin-symlink=%s\n' "$payload_symlink"
             printf 'payload-dir=%s\n' "$dir"
-            if [ "${STUB_LAYOUT:-ok}" = private ]; then
-                printf 'private-manager=%s\n' "$PWD/node_modules/pnpm"
-            else
-                printf 'private-manager=\n'
-            fi
+            case ${STUB_LAYOUT:-ok} in
+                private) printf 'private-manager=%s\n' "$PWD/node_modules/pnpm" ;;
+                bin-private) printf 'private-manager=%s\n' "$PWD/node_modules/.bin/pnpm" ;;
+                *) printf 'private-manager=\n' ;;
+            esac
             printf 'fact-end=%s\n' "$call"
         } >>"$record_env"
         if [ "${STUB_FAIL_INSTALL:-0}" = 1 ]; then
