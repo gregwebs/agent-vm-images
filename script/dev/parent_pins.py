@@ -80,7 +80,7 @@ GO_TAG = re.compile(r'golang:(?P<version>[0-9]+\.[0-9]+\.[0-9]+)-trixie')
 GO_FRAGMENT = re.compile(r'(?P<revision>[0-9a-f]{40}):(?P<major_minor>[0-9]+\.[0-9]+)/trixie')
 STANDARD_REPOSITORY = 'ghcr.io/gregwebs/agent-vm-standard'
 STANDARD_VERSION = '0.1.3'
-# The released index the four example layers address today. Bootstrap must
+# The released index every example layer addresses today. Bootstrap must
 # authenticate exactly this digest; falling back to a tag would silently
 # retarget every layer.
 STANDARD_BOOTSTRAP_DIGEST = 'sha256:04701db70ef6c2c75078ca39a85ce4b4c15b04cacfea47836c2e5d113c4d42de'
