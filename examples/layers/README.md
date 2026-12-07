@@ -785,7 +785,11 @@ string is what the binary prints, not authentication.
 
 CI builds this layer cold on both native architectures ([CI builds](#ci-builds)).
 There is no native evidence suite and no egress smoke: the label is empty, so a
-smoke would have nothing to prove.
+smoke would have nothing to prove. The verifier's failure path needs neither:
+`script/test/layer-build.sh --self-test` runs it against a shimmed toolchain and
+holds what it refuses — a run that found none of the module's expects, a
+truncated language-server reply, a different build, a wrong installed mode or
+owner — and the completion path a bare `exit 0` would fake.
 
 ### Why this layer keeps shell where ADR 0017 points at Go
 
