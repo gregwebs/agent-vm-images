@@ -89,6 +89,18 @@ home_real=''
 [ -n "${HOME-}" ] && [ -d "${HOME}" ] && home_real=$(cd "$HOME" && pwd -P)
 store_link=no
 [ -n "$store" ] && [ -L "$store" ] && store_link=yes
+# The store's shape, because a private store is a directory pnpm creates: a path that is
+# something else already holds bytes this invocation did not put there.
+store_kind=absent
+if [ -n "$store" ]; then
+    if [ -d "$store" ]; then
+        store_kind=directory
+    elif [ -f "$store" ]; then
+        store_kind=file
+    elif [ -e "$store" ]; then
+        store_kind=other
+    fi
+fi
 store_parent_real=''
 store_parent=$(dirname "$store")
 [ -n "$store" ] && [ -d "$store_parent" ] && store_parent_real=$(cd "$store_parent" && pwd -P)
@@ -119,6 +131,7 @@ call=${call:-0}
     printf 'home-link=%s\n' "$home_link"
     printf 'home-real=%s\n' "$home_real"
     printf 'store-link=%s\n' "$store_link"
+    printf 'store-kind=%s\n' "$store_kind"
     printf 'store-parent-real=%s\n' "$store_parent_real"
     printf 'state-links=%s\n' "${state_links# }"
     printf 'state-reals=%s\n' "${state_reals# }"

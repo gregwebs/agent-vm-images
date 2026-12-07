@@ -321,13 +321,21 @@ type storeFacts struct {
 	homeLink        string
 	store           string
 	storeLink       string
+	storeKind       string
 	storeParentReal string
 	root            string
 }
 
+// storeKindWords names a recorded store shape for a diagnostic. A shape this package does not
+// know is refused rather than accepted: a fact the checker cannot read is not a directory either.
+var storeKindWords = map[string]string{
+	"file":  "a regular file",
+	"other": "a special file",
+}
+
 // storeProblem is the whole of what "this invocation's own store" means, as a value: the one
 // scratch the invocation created, the HOME and store the manager was given both as spelled and
-// as resolved, and the root the scratch lives under.
+// as resolved, the shape of the store path, and the root the scratch lives under.
 //
 // The spelling comparisons are exact, not cleaned: a normalised spelling (`<scratch>/./home`) is
 // a different spelling, and comparing the resolution instead would accept it -- which is why the
@@ -378,7 +386,23 @@ func storeProblem(facts storeFacts) error {
 		return fmt.Errorf("the manager's store resolves to %q, which is not this invocation's own store %q",
 			facts.storeParentReal, filepath.Join(resolved, "store"))
 	}
-	return nil
+	// A private store is a directory the manager creates at that path. Absence is the ordinary
+	// reading -- the manager records its facts before it writes anything -- and a directory is the
+	// store it made; anything else was put there by someone else, hardlink included, and pnpm
+	// cannot use it. The shape is checked here rather than by the record's link flag because a
+	// hardlinked regular file is not a link.
+	switch facts.storeKind {
+	case "absent", "directory":
+		return nil
+	case "":
+		return fmt.Errorf("the manager recorded no shape for its store %s, so this invocation cannot say the store is a directory it created", facts.store)
+	}
+	words, known := storeKindWords[facts.storeKind]
+	if !known {
+		words = fmt.Sprintf("of an unknown shape %q", facts.storeKind)
+	}
+	return fmt.Errorf("the manager's store %s is %s, and a private store is a directory pnpm creates: the bytes at that path are not this invocation's store",
+		facts.store, words)
 }
 
 // recordSettle bounds the wait for a killed manager to finish writing the block it writes on its
@@ -553,6 +577,7 @@ func blockFacts(block callBlock, root string) storeFacts {
 		homeLink:        block.values["home-link"],
 		store:           block.values["effective-store"],
 		storeLink:       block.values["store-link"],
+		storeKind:       block.values["store-kind"],
 		storeParentReal: block.values["store-parent-real"],
 		root:            root,
 	}

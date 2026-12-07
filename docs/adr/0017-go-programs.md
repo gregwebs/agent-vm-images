@@ -417,7 +417,10 @@ every child the invocation created under the fixture root the suite owns, links 
 resolves it, so HOME, the four XDG roots, TMPDIR and the store are each required to be inside that
 one child as spelled, as resolved *and* free of a link -- a `store` or a `cache` that is a symlink
 to a shared directory keeps its spelling and changes where the bytes go, and a decoy scratch link
-is refused by name rather than certified.
+is refused by name rather than certified. The store's shape is recorded too: absence is the ordinary
+reading, because the manager records its facts before it writes anything, a directory is the store
+it made, and anything else -- a regular file, a hardlink to one, a special file -- is refused
+because a private store is a directory pnpm creates at that path.
 
 Each rule has the row that only it can refuse, and the pull request's table says so.
 `TestStoreRecording`'s `home-normalised` (`<scratch>/./home`) and `store-wrong-sibling`
