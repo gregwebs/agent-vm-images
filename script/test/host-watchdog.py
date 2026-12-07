@@ -10,7 +10,10 @@ orphaned, and the harness's own cleanup traps still run on the SIGTERM.
 The escalation does NOT depend on the group leader exiting: a grandchild that
 ignores SIGTERM (or is reparented) survives a leader-only wait, so the group is
 polled until it is actually empty and then SIGKILLed. An inherited SIGINT,
-SIGTERM or SIGHUP is forwarded to the child group before the watchdog exits.
+SIGTERM or SIGHUP is forwarded to the child group before the watchdog exits, and
+the handlers are installed before the command is started, so there is no moment
+at which the command exists and no signal can be forwarded to it: a signal that
+arrives while it is being started is replayed against its group once it exists.
 
 Usage: host-watchdog.py [--grace-seconds SECONDS] SECONDS COMMAND [ARG...]
 
@@ -57,16 +60,18 @@ def main(argv):
         return 2
 
     command = argv[2:]
-    try:
-        process = subprocess.Popen(command, start_new_session=True)
-    except OSError as error:
-        sys.stderr.write("host-watchdog: cannot run %r: %s\n" % (command[0], error))
-        return 127
-
+    process = None
+    pending = []
     handlers = {}
 
     def forward(signum, _frame):
-        sys.stderr.write(
+        if process is None:
+            # The command is still being started, so there is no group to forward
+            # to yet and exiting now would leave an unsupervised command behind.
+            # The signal is replayed against the group as soon as it exists.
+            pending.append(signum)
+            return
+        _diagnose(
             "host-watchdog: received %s; killing process group\n"
             % _signal_name(signum)
         )
@@ -74,17 +79,30 @@ def main(argv):
         signal.signal(signum, signal.SIG_DFL)
         os.kill(os.getpid(), signum)
 
-    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        try:
-            handlers[signum] = signal.signal(signum, forward)
-        except (ValueError, OSError, AttributeError):
-            pass
-
+    # Armed BEFORE the command is created. A caller's readiness signal is usually
+    # the command's own first output, so a caller that acts on it must never find
+    # a watchdog that cannot reach the command: a signal arriving while `Popen`
+    # was starting the command, before the handlers were installed, killed the
+    # watchdog with the default disposition and left the command unsignalled and
+    # running under no supervisor at all.
     try:
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            try:
+                handlers[signum] = signal.signal(signum, forward)
+            except (ValueError, OSError, AttributeError):
+                pass
+
+        try:
+            process = subprocess.Popen(command, start_new_session=True)
+        except OSError as error:
+            sys.stderr.write("host-watchdog: cannot run %r: %s\n" % (command[0], error))
+            return 127
+        while pending:
+            forward(pending.pop(0), None)
         try:
             status = process.wait(timeout=seconds)
         except subprocess.TimeoutExpired:
-            sys.stderr.write(
+            _diagnose(
                 "host-watchdog: command timed out after %gs; killing process group\n"
                 % (seconds,)
             )
@@ -99,6 +117,23 @@ def main(argv):
 
     # Mirror a shell: a signal-terminated child reports 128 + signal number.
     return status if status >= 0 else 128 - status
+
+
+def _diagnose(message):
+    """Say what the watchdog is doing without making the log the outcome.
+
+    A watchdog in a pipeline usually shares stderr with a reader that the same
+    signal killed -- `... 2>&1 | tee log` is how every harness here streams a
+    child -- so this write can fail with EPIPE exactly when it matters most. A
+    failure to describe the forwarding must never replace the forwarding: the
+    group is still SIGTERMed and SIGKILLed, and the caller still sees the status
+    and the evidence.
+    """
+    try:
+        sys.stderr.write(message)
+        sys.stderr.flush()
+    except (OSError, ValueError):
+        pass
 
 
 def _signal_name(signum):
