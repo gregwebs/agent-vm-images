@@ -147,6 +147,16 @@ case "$phase" in
         # breaks startup and the leg asserts the map it still does prove. The run
         # then installs the committed inputs and proves readiness. One extra
         # resolution, inside the measured audit budget.
+        #
+        # That resolution is a derivation, not an acquisition: its lockfile is
+        # discarded and its verdict is the map comparison, so it runs with the age
+        # window off (#325). With the window on, any upstream publish inside the
+        # 777-peer closure turned this leg red for the following 24 hours -- the
+        # artifact's cause was a version published 51 seconds after the cutoff --
+        # which is a statement about the registry's clock, not about the tree. The
+        # window is still enforced wherever a version is acquired: the frozen
+        # install this leg goes on to run, `dsh-changed`'s preparation, and the
+        # `dsh-policy` matrix below.
         timed dsh-cordis-negative bash script/test/standard-node-consumers.sh agent-vm-base:local \
             --consumer dsh --cordis-negative --platform "$platform"
         # The pinned Node/gh identity in the image itself (#96): versions, the
