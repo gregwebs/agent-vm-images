@@ -23,9 +23,10 @@ import (
 // driver chose, and the two link shapes are here because a spelling alone cannot tell a private
 // scratch from a symlink to someone else's.
 //
-// The store's shape is here for the same reason: a store path that is not a directory, which a
-// hardlinked regular file reaches without being a link. A control that only knew the canonical
-// spelling would have no expectation for it.
+// The shapes of the two destinations are here for the same reason: a store path that is not a
+// directory (a hardlinked regular file reaches the same path without being a link), and an
+// equivalent in-tree HOME spelling whose parent is a link that resolves to the private HOME. A
+// control that only knew the canonical spelling of each would have no expectation for either.
 //
 // It lives beside storeProblem because that is what it controls: from the row package it would
 // have to reach the record, the roots and the scratch names, which is the boundary #284 removed.
@@ -201,6 +202,28 @@ func StoreControl(t *testing.T, c *Case) {
 	}
 	removeFile(t, decoy)
 
+	// An equivalent in-tree HOME spelling: HOME is spelled through a link and its parent's own
+	// `..`, so the parent is a link that resolves to this invocation's scratch and HOME resolves to
+	// the private HOME. A resolution-only rule accepts it; the exact-spelling rule refuses it,
+	// because a path whose parent a later link can repoint is not the path the invocation chose.
+	equivalent := scratch("equivalent")
+	mkdir(t, filepath.Join(equivalent, "sub"))
+	if err := os.Symlink(filepath.Join(equivalent, "sub"), filepath.Join(equivalent, "link")); err != nil {
+		t.Fatalf("cannot plant the equivalent spelling's link: %v", err)
+	}
+	recorded, facts = run("home-parent-link", []string{"--store-dir", filepath.Join(equivalent, "store")},
+		equivalent+"/link/../home")
+	if recorded != filepath.Join(equivalent, "store") {
+		t.Fatalf("home-parent-link: the manager recorded %q", recorded)
+	}
+	if facts.homeReal != filepath.Join(equivalent, "home") {
+		t.Fatalf("home-parent-link: the planted spelling resolves to %q, and the row is about a spelling that resolves to the private HOME %q",
+			facts.homeReal, filepath.Join(equivalent, "home"))
+	}
+	if err := storeProblem(facts); err == nil || !strings.Contains(err.Error(), "HOME is spelled") {
+		t.Fatalf("home-parent-link: a HOME spelled through a link to the same directory must be refused by the spelling rule, and the check said: %v", err)
+	}
+	removeTree(t, equivalent)
 }
 
 // runFixture drives the fake manager itself, for the controls over the store rules. It is not a

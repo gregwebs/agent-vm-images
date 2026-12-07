@@ -339,7 +339,10 @@ var storeKindWords = map[string]string{
 //
 // The spelling comparisons are exact, not cleaned: a normalised spelling (`<scratch>/./home`) is
 // a different spelling, and comparing the resolution instead would accept it -- which is why the
-// two rules are separate statements with separate diagnostics.
+// two rules are separate statements with separate diagnostics. The same exactness is what refuses
+// an *equivalent* in-tree spelling whose parent is a link that resolves to the same directory:
+// the shape resolves to the private HOME and is still refused, and a resolution-only rule would
+// accept a path whose parent a later link can repoint.
 func storeProblem(facts storeFacts) error {
 	switch {
 	case len(facts.scratches) == 0:
