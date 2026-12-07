@@ -567,13 +567,13 @@ type Children struct{ events []eventlog.Event }
 // policy's own event is not a child: the avm-pin line is the entry point handing itself to
 // the writer.
 //
-// The limit, stated where the claim is read: the fixture records a child because the
-// PATH routed its name to the fixture, so a subject that execs an *absolute* path with
-// its own PATH is outside this boundary and no event, sentinel or closed PATH can see
-// it. Confinement at the OS level is #288; a userspace harness cannot make this claim
-// stronger. What it can do is keep the two directions it *can* see red -- the `npx`
-// sentinel (a PATH lookup routed to the fixture, which records a violation) and
-// `curl --version` on a closed PATH (status 127, the child cannot run at all).
+// The boundary, stated once here because the claim is read from this function: a "child"
+// is a call the fixture answered, because the PATH routed the name to the fixture. A
+// linked host tool (bash, dirname) is not a persona, so its invocation is not recorded and
+// is not a child here. What bounds the *exec* is not this log but the OS boundary in
+// confinement.go: the rows that claim "no child" run confined, and requireConfined refuses
+// an outcome that was not. Confinement still does not observe a swallowed denial, which
+// declaredLimits states.
 func (f *Case) Children(out Outcome) Children {
 	var started []eventlog.Event
 	removed := false
@@ -598,11 +598,21 @@ func (c Children) Append(other Children) Children {
 // Len is how many children the combined runs started.
 func (c Children) Len() int { return len(c.events) }
 
-// RequireNoChildren requires no fixture-mediated child at all.
+// RequireNoChildren requires no child at all, over a confined run: the event log carries
+// nothing but the entry point's own recorder.
+//
+// The premise is the boundary, not the log: an unconfined run can exec by absolute path
+// and is invisible here, so requireConfined refuses it first. The residue -- a subject
+// that discards a denied exec -- is declared and witnessed in declaredLimits.
 func (f *Case) RequireNoChildren(t *testing.T, out Outcome) {
 	t.Helper()
+	f.requireNoChildren(t, out)
+}
+
+func (f *Case) requireNoChildren(r reporter, out Outcome) {
+	r.Helper()
 	if started := f.Children(out); started.Len() != 0 {
-		t.Fatalf("the refused run started fixture-mediated children: %v\n%s", childKinds(started.events), out.output)
+		r.Fatalf("the refused run started fixture-mediated children: %v\n%s", childKinds(started.events), out.output)
 	}
 }
 
@@ -629,11 +639,16 @@ func (f *Case) RequireGoVersionCallsOnly(t *testing.T, children Children) {
 }
 
 // RequireEntryPointRecorded requires the policy's own event, which is the premise every
-// "no child" claim is read through.
+// reading of a refusal is made over.
 func (f *Case) RequireEntryPointRecorded(t *testing.T, out Outcome) {
 	t.Helper()
+	f.requireEntryPointRecorded(t, out)
+}
+
+func (f *Case) requireEntryPointRecorded(r reporter, out Outcome) {
+	r.Helper()
 	if !hasKind(out.events, eventlog.KindAVMPin) {
-		t.Fatalf("the run recorded no avm-pin event, so its refusals are not measured\n%s", out.output)
+		r.Fatalf("the run recorded no avm-pin event, so its refusals are not measured\n%s", out.output)
 	}
 }
 
@@ -646,11 +661,22 @@ func (f *Case) RequireKindRole(t *testing.T, out Outcome, kind eventlog.Kind, ro
 	}
 }
 
-// RequireNoDockerChild requires the run to have started no docker child.
+// RequireNoDockerChild requires the run to have started no fixture-mediated docker child.
+//
+// It is declared unconfined in declaredLimits, and that declaration is data this function
+// enforces rather than a sentence beside it: these rows legitimately start python3, node
+// and the positive path's host tools, so an exec allowlist for them would be the host. A
+// confined outcome reaching this helper means the declaration is stale, and the failure
+// says so.
 func (f *Case) RequireNoDockerChild(t *testing.T, out Outcome) {
 	t.Helper()
+	f.requireNoDockerChild(t, out)
+}
+
+func (f *Case) requireNoDockerChild(r reporter, out Outcome) {
+	r.Helper()
 	if hasKind(out.events, eventlog.KindDocker) {
-		t.Fatalf("the refused run started a docker child: %v", childKinds(f.Children(out).events))
+		r.Fatalf("the refused run started a fixture-mediated docker child: %v", childKinds(f.Children(out).events))
 	}
 }
 
@@ -661,21 +687,23 @@ func (f *Case) RequireNoDockerChild(t *testing.T, out Outcome) {
 // noticing -- a fixture-mediated `python3` child before a refusal is exactly that.
 func (f *Case) RequireOnlyEntryPointEvents(t *testing.T, out Outcome) {
 	t.Helper()
+	f.requireOnlyEntryPointEvents(t, out)
+}
+
+func (f *Case) requireOnlyEntryPointEvents(r reporter, out Outcome) {
+	r.Helper()
 	if len(out.events) == 0 {
-		t.Fatalf("the run recorded no events at all, so its refusals are not measured")
+		r.Fatalf("the run recorded no events at all, so its refusals are not measured\n%s", out.output)
 	}
 	if len(out.events) != 1 {
 		// Two invocations of the recorder are indistinguishable by kind; the second is a
 		// call the policy did not make, and its argv is what names it.
-		for index, event := range out.events {
-			t.Logf("event %d: %s %s", index+1, event.Kind, string(event.Value))
-		}
-		t.Fatalf("the refused run recorded %d events, want exactly the entry point's own invocation (%s)",
-			len(out.events), out.entryPoint)
+		r.Fatalf("the refused run recorded %d events (%s), want exactly the entry point's own invocation (%s)\n%s",
+			len(out.events), eventList(out.events), out.entryPoint, out.output)
 	}
 	if got := eventArgvOf(out.events[0]); got != out.entryPoint {
-		t.Fatalf("the run's only event is %s %s (%q), want the entry point's own invocation %q",
-			out.events[0].Kind, string(out.events[0].Value), got, out.entryPoint)
+		r.Fatalf("the run's only event is %s %s (%q), want the entry point's own invocation %q\n%s",
+			out.events[0].Kind, string(out.events[0].Value), got, out.entryPoint, out.output)
 	}
 }
 
@@ -732,6 +760,16 @@ func childKinds(events []eventlog.Event) []string {
 		kinds = append(kinds, string(event.Kind))
 	}
 	return kinds
+}
+
+// eventList is every event as kind and value, for a failure that must name what it found
+// rather than count it.
+func eventList(events []eventlog.Event) string {
+	parts := make([]string, 0, len(events))
+	for _, event := range events {
+		parts = append(parts, string(event.Kind)+" "+string(event.Value))
+	}
+	return strings.Join(parts, "; ")
 }
 
 // hasKind reports whether a run started a child of one kind.

@@ -116,6 +116,18 @@ func ClosedPathControl(t *testing.T) {
 		}
 		declared[name] = true
 	}
+	// The entry point's own host tools are a subset of the declared host tools: the
+	// confinement allowance resolves each of them, and a name here that hostTools does not
+	// hold would be a host program the closed PATH never exposes -- a boundary widened in
+	// the allowance and unreviewed in the list a reader checks.
+	if len(entryHostTools) == 0 {
+		t.Fatalf("entryHostTools is empty, so the confined allowance would resolve no interpreter the entry point starts")
+	}
+	for _, tool := range entryHostTools {
+		if !declared[tool] {
+			t.Fatalf("entryHostTools names %q, which hostTools does not declare: the confined allowance would resolve a program the closed PATH never exposes", tool)
+		}
+	}
 	for _, name := range []string{"curl", "wget", "openssl", "nc"} {
 		if declared[name] {
 			t.Fatalf("%s is declared, so it cannot be the not-found case", name)

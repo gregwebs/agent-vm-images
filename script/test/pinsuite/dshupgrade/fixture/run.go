@@ -29,6 +29,9 @@ type Call struct {
 	cwd      string
 	env      map[string]string
 	unset    []string
+	// confined is the row's request for the OS exec boundary: the run is started under
+	// the mechanism Setup proved, and the no-child claim it makes is read over it.
+	confined bool
 }
 
 // Call starts a call with the fixture's defaults. A word or value may carry CaseToken or
@@ -69,6 +72,14 @@ func (c *Call) Upstream(upstream string) *Call {
 // suite ran every invocation.
 func (c *Call) In(dir string) *Call {
 	c.cwd = dir
+	return c
+}
+
+// Confined asks for the OS exec boundary this host proved. A row whose claim is that the
+// run started no child must ask: the helpers refuse an unconfined outcome, because a run
+// that can exec by absolute path makes the claim unmeasurable whichever events it records.
+func (c *Call) Confined() *Call {
+	c.confined = true
 	return c
 }
 
@@ -125,6 +136,11 @@ type Outcome struct {
 	// <prefix>` and the row's own arguments. `children` removes exactly the event that
 	// matches it, and nothing else that merely looks like the entry point.
 	entryPoint string
+	// confinedBy is the mechanism that started this run, and the empty mechanism means the
+	// run was not confined. The two no-child helpers read it first: an unconfined outcome
+	// cannot support the claim, and RequireNoDockerChild refuses a confined one because its
+	// declaration names the unconfined boundary.
+	confinedBy harness.Mechanism
 }
 
 // Status is the child's exit status.
@@ -151,8 +167,9 @@ func (f *Case) Run(call *Call) Outcome {
 	f.prepareRun()
 	spec, argv := f.spec(call)
 	result := harness.Run(f.t, spec)
+	recordedConfinement(call)
 	f.validate(result.Output, call, f.createdCopies())
-	return f.outcome(result.Status, result.Output, argv)
+	return f.outcome(call, result.Status, result.Output, argv)
 }
 
 // RunUntilPaused starts the entry point and delivers SIGTERM at the window the
@@ -210,8 +227,9 @@ func (f *Case) runUntil(call *Call, ready func(*harness.Process) bool, missing s
 	}
 	process.Signal(syscall.SIGTERM)
 	result := process.Wait(f.t)
+	recordedConfinement(call)
 	f.validate(result.Output, call, f.createdCopies())
-	return f.outcome(result.Status, result.Output, argv)
+	return f.outcome(call, result.Status, result.Output, argv)
 }
 
 // cleanDockerState is the fake docker client's state before anything ran. The
@@ -279,7 +297,11 @@ func (f *Case) spec(call *Call) (harness.Spec, []string) {
 	for name := range call.env {
 		unset = append(unset, name)
 	}
-	return harness.Spec{Argv: argv, Dir: dir, Env: environment, Unset: unset, Clean: true, Combined: true}, argv
+	spec := harness.Spec{Argv: argv, Dir: dir, Env: environment, Unset: unset, Clean: true, Combined: true}
+	if call.confined {
+		spec = suite.confinement.Wrap(spec, f.refusedRunAllowance(argv, dir))
+	}
+	return spec, argv
 }
 
 // validate is the funnel's four rules, in order.
@@ -316,13 +338,23 @@ func (f *Case) gateSuccessLine() string {
 // outcome reads the log and returns the validated values. The argv is the child's own, with
 // every token resolved: the entry point a refusal row compares against is what the policy
 // handed the recorder, not what the row typed.
-func (f *Case) outcome(status int, output string, argv []string) Outcome {
+func (f *Case) outcome(call *Call, status int, output string, argv []string) Outcome {
 	f.t.Helper()
 	log, err := eventlog.Read(f.log)
 	if err != nil {
 		f.t.Fatalf("%v", err)
 	}
-	return Outcome{status: status, output: output, events: log.Events, entryPoint: f.entryPointOf(argv[2:])}
+	return Outcome{status: status, output: output, events: log.Events, entryPoint: f.entryPointOf(argv[2:]),
+		confinedBy: f.confinedBy(call)}
+}
+
+// confinedBy is the mechanism this call's outcome was produced under, or the empty
+// mechanism for a run that was not confined.
+func (f *Case) confinedBy(call *Call) harness.Mechanism {
+	if !call.confined {
+		return ""
+	}
+	return suite.confinement.Mechanism()
 }
 
 // copiesLog is the publication's own record of what it copied, at the path the
