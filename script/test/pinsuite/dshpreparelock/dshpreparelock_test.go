@@ -789,9 +789,11 @@ func TestInstallSlots(t *testing.T) {
 //
 // `install-missing` names the missing *bin target* and `install-no-package` names a missing
 // package directory: the two shapes produce different ENOENTs, and a row that accepted either
-// could pass on the wrong one (review, round 5). `install-private` witnesses the private *package*
-// shape (`node_modules/pnpm`); the `node_modules/.bin/pnpm` file shape is a different defect the
-// fake does not plant, and this suite does not claim it.
+// could pass on the wrong one (review, round 5). The private manager has two shapes, and both are
+// rows: `install-private` is the private *package* (`node_modules/pnpm`) and `install-bin-private`
+// is the `.bin` entry with no package behind it (#283). The checker's walk reports the second as
+// both `kind: bin` and `kind: package` for the same path, so the row names the path it planted and
+// leaves the kinds to the diagnostic.
 var layoutRows = []struct {
 	layout     string
 	manifest   string
@@ -811,11 +813,14 @@ var layoutRows = []struct {
 		"escapes the installed prefix", ""},
 	{"private", `"dsh":"lib/bin.js"`, "bin.js ", "", "node_modules/pnpm",
 		"second package manager installed", ""},
+	{"bin-private", `"dsh":"lib/bin.js"`, "bin.js ", "", "node_modules/.bin/pnpm",
+		"second package manager installed", ""},
 }
 
 // TestInstallLayouts covers every installed-layout defect: the partial tree is removed and the
 // hook reports hard, whether the payload maps its bin wrong, is missing its target, is missing
-// its package at all, escapes the prefix through a symlink, or carries a second package manager.
+// its package at all, escapes the prefix through a symlink, or carries a second package manager
+// -- as a package or as a `.bin` entry with no package behind it.
 func TestInstallLayouts(t *testing.T) {
 	for _, row := range layoutRows {
 		run(t, "install-"+row.layout, func(t *testing.T) {

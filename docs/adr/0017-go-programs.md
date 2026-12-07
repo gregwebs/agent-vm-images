@@ -403,9 +403,9 @@ prefix is a case that freezes today's defect instead of fixing it, and six harne
 the last: the package's own skip scan, which reads the syntax tree so a skip cannot hide in a
 method value and refuses a `reflect` import by its decoded path; the control over that scan; the
 control over the manager record's binding; the store-recording control; the recovery-validation
-control; and the containment control over the names a case may say. 61 in all, graded against that
-roster every rotation, and a run that grades no rotation at all is a failure rather than an empty
-pass.
+control; and the containment control over the names a case may say. 58 product rows and six
+controls, 64 in all, graded against that roster every rotation, and a run that grades no rotation
+at all is a failure rather than an empty pass.
 
 Three of those controls exist because the first attempts at the same assertions compared outputs
 of the code under test with other outputs of the code under test, and the last round of that
@@ -417,15 +417,26 @@ every child the invocation created under the fixture root the suite owns, links 
 resolves it, so HOME, the four XDG roots, TMPDIR and the store are each required to be inside that
 one child as spelled, as resolved *and* free of a link -- a `store` or a `cache` that is a symlink
 to a shared directory keeps its spelling and changes where the bytes go, and a decoy scratch link
-is refused by name rather than certified.
+is refused by name rather than certified. The store's shape is recorded too: absence is the ordinary
+reading, because the manager records its facts before it writes anything, a directory is the store
+it made, and anything else -- a regular file, a hardlink to one, a special file -- is refused
+because a private store is a directory pnpm creates at that path.
 
 Each rule has the row that only it can refuse, and the pull request's table says so.
 `TestStoreRecording`'s `home-normalised` (`<scratch>/./home`) and `store-wrong-sibling`
 (`<scratch>/cache`) are the two spelling witnesses: their resolution is this invocation's own, so
 deleting a spelling comparison accepts them. `home-wrong-sibling` and `home-elsewhere` are refused
-by the resolution and link rules instead. `TestRecoveryValidation` is the recovery rule,
-`TestFactBinding` the record-binding and shortfall rule, `TestFixtureContainment` the containment
-rule over case-relative names, and `TestSkipScan` the no-skip scan.
+by the resolution and link rules instead. Two shapes are named for what they are rather than for a
+spelling alone (#283): `hardlinked-store` is a hardlinked regular file at the store path -- not a
+link, inside the scratch, and refused because a private store is a directory the manager creates
+-- and `home-parent-link` is an in-tree HOME whose parent is a link resolving to the private HOME,
+which the exact-spelling rule refuses even though its resolution is the expected one; a
+resolution-only rule would accept it, which is why the row asserts the resolution first.
+`TestRecoveryValidation` is the recovery rule, `TestFactBinding` the record-binding and shortfall
+rule, `TestFixtureContainment` the containment rule over case-relative names, and `TestSkipScan`
+the no-skip scan. The install-layout rows carry both private-manager shapes: `install-private` the
+package (`node_modules/pnpm`) and `install-bin-private` the `.bin` entry with no package behind it,
+each naming the path it planted.
 
 The check is not a step a row remembers: `checkManagerState` is the only statement of the
 private-state rule, `runEntry` and `startEntry` run a shipped entry point and check it, `Entry.Wait`
