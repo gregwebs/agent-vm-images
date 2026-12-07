@@ -784,17 +784,50 @@ func TestProbeRows(t *testing.T) {
 	run(t, "probe-escaping-descendant", func(t *testing.T) {
 		c := newCase(t, "probe-escaping-descendant")
 		c.stagePrefix(t, "healthy")
-		result := c.probe(t, probeRow{webCase: "escaping-descendant", readiness: "10", escalation: "0.5"})
+		result := c.probe(t, probeRow{webCase: "escaping-descendant", readiness: "10", escalation: "0.5", requests: true})
 		result.RequireStatus(t, 1)
 		// Two refusals name a survivor holding the reserved port; which one depends on
 		// whether the kernel tables still show the socket (#194's intermittent EPERM).
 		output := result.Stdout + result.Stderr
-		// The refusal depends on whether the kernel tables still show the socket, and a
-		// run's log has to say which one fired.
+		// Which one fired is part of the measurement, so the log has to say it and the
+		// refusal has to name this run's own port -- the one the fixture bound, recorded
+		// when it served the frontend -- rather than a port from some earlier attempt.
+		port := c.readyPort(t)
 		t.Logf("probe diagnostic: %s", strings.TrimSpace(output))
-		if !strings.Contains(output, "still has a listener") &&
-			!strings.Contains(output, "is not owned by the probed process group") {
-			t.Fatalf("a survivor holding the reserved port must fail cleanup\n%s", result.Report())
+		switch {
+		case strings.Contains(output, "reserved port "+port+" still has a listener after cleanup"):
+		case strings.Contains(output, "is not owned by the probed process group"):
+		default:
+			t.Fatalf("a survivor holding the reserved port %s must fail cleanup with a refusal naming it\n%s", port, result.Report())
+		}
+		// This capture is the probe's own two streams, and nothing in that tree runs git:
+		// the driver starts the fixture command (startWeb), the command spawns this suite's
+		// web fixture, and the fixture has no git route. So no diagnostic here can be git's
+		// own stderr, and a `upload-pack`/`not our ref` line in it would be a git child that
+		// escaped containment -- the opposite of what this case asserts.
+		//
+		// The line reported from `contracts / fast` on PR #285 (issue #286) was measured
+		// to come from elsewhere in the same job log: `layer-changes`'s self-test row "an
+		// unavailable comparison commit fails closed" (script/ci/layer-changes.py, the
+		// `'f' * 40` commit) runs one bounded `git fetch` that must fail, and prints git's
+		// stderr unreflowed under its own `layer-changes:` line 27 minutes after this case
+		// passed in that run. It is that suite's fixture, not this fixture's output.
+		for _, git := range []string{"upload-pack", "not our ref"} {
+			if strings.Contains(output, git) {
+				t.Fatalf("the probe's output carries git's own stderr (%q), which means a git client ran inside the probed tree\n%s", git, result.Report())
+			}
+		}
+		// The other direction is measured, not argued: the fixture records every request it
+		// answered, so a git client that did reach this server would be in the record as
+		// `info/refs?service=git-upload-pack`.
+		requests := c.requestRecordContents(t)
+		if !strings.Contains(requests, "/?token=") {
+			t.Fatalf("the fixture recorded no readiness request, so this record cannot say what reached it:\n%s", requests)
+		}
+		for _, route := range []string{"git-upload-pack", "info/refs", "/objects/"} {
+			if strings.Contains(requests, route) {
+				t.Fatalf("a git client reached the fixture: its request record carries %q\n%s", route, requests)
+			}
 		}
 		// The case's own cleanup ends the survivor, so nothing outlives this run.
 		killLeaked(filepath.Join(c.root, "leak.pid"))

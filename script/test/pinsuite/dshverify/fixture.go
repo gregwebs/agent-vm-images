@@ -543,6 +543,9 @@ type probeRow struct {
 	delay      string
 	execTmp    string
 	interrupt  *interruptRow
+	// requests asks the web fixture to record every request it answers, for a row whose
+	// subject is what did and did not reach the server.
+	requests bool
 }
 
 // interruptRow is when this case signals the driver, and what has to be true first.
@@ -596,6 +599,9 @@ func (c *caseFixture) probeSpec(t *testing.T, row probeRow) harness.Spec {
 	}
 	if row.escalation != "" {
 		argv = append(argv, "--escalation-seconds", row.escalation)
+	}
+	if row.requests {
+		argv = append(argv, "--fixture-child-env", "DSH_WEB_FIXTURE_REQUEST_RECORD="+c.requestRecord())
 	}
 	return harness.Spec{Argv: argv, Dir: c.repo, Clean: true, Env: map[string]string{
 		"PATH":                  suite.prerequisites + ":/usr/bin:/bin",
@@ -711,9 +717,46 @@ func requireAlive(t *testing.T, record, why string) {
 
 // pidRecord, readyRecord and termRecord are where the web fixture and the driver leave
 // observable state for a case about interruption.
-func (c *caseFixture) pidRecord() string   { return filepath.Join(c.root, "fixture.pid") }
-func (c *caseFixture) readyRecord() string { return filepath.Join(c.root, "ready") }
-func (c *caseFixture) termRecord() string  { return filepath.Join(c.root, "term") }
+func (c *caseFixture) pidRecord() string     { return filepath.Join(c.root, "fixture.pid") }
+func (c *caseFixture) readyRecord() string   { return filepath.Join(c.root, "ready") }
+func (c *caseFixture) termRecord() string    { return filepath.Join(c.root, "term") }
+func (c *caseFixture) requestRecord() string { return filepath.Join(c.root, "requests") }
+
+// requestRecordContents is what the web fixture answered, one request per line.
+//
+// A missing or empty record is not "no request reached the server": it is a server that
+// did not record, and a case that asserted anything about the requests would then be
+// asserting it about nothing. So both fail here, by name.
+func (c *caseFixture) requestRecordContents(t *testing.T) string {
+	t.Helper()
+	path := c.requestRecord()
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the web fixture recorded no request at %s: %v", path, err)
+	}
+	record := string(body)
+	if strings.TrimSpace(record) == "" {
+		t.Fatalf("the web fixture's request record at %s is empty, so nothing proves which requests it answered", path)
+	}
+	return record
+}
+
+// readyPort is the port the web fixture actually bound, from the record it writes when it
+// serves the frontend. It is not the port the driver says it reserved: the point is that a
+// refusal naming a port names *this* fixture's port.
+func (c *caseFixture) readyPort(t *testing.T) string {
+	t.Helper()
+	path := c.readyRecord()
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the web fixture served no frontend page before teardown (%s): %v", path, err)
+	}
+	port := strings.TrimSpace(string(body))
+	if port == "" {
+		t.Fatalf("the web fixture's readiness record at %s is empty", path)
+	}
+	return port
+}
 
 // statusRecord is the gate's own record of what it measured.
 //
