@@ -290,15 +290,17 @@ self_test() {
     python3 "$ROOT/script/test/network_requests.py" source-labels \
         examples/layers/rust-dev/Dockerfile >"$scratch/labels/expected.json"
 
-    run_case() { # MODE NAME [DOCKER_HOST] [PATH_PREFIX] [LAYER]
+    run_case() { # MODE NAME [DOCKER_HOST] [PATH_PREFIX] [LAYER] [SCRATCH_ROOT]
         # An inherited DOCKER_HOST is kept, so a host with a real daemon and a
         # host without one run exactly the same commands.
+        # SCRATCH_ROOT exists so one row can run under a path the host allows
+        # but a clean CI temp directory never carries (#306).
         local mode=$1 name=$2 docker_host=${3:-${DOCKER_HOST:-$SELFTEST_DOCKER_HOST}}
-        local path_prefix=${4:-} layer=${5:-rust-dev}
-        local labels=$scratch/labels/$name.json parent=$fake_parent
-        RUN_EVID=$scratch/evidence/$name
+        local path_prefix=${4:-} layer=${5:-rust-dev} root=${6:-$scratch}
+        local labels=$root/labels/$name.json parent=$fake_parent
+        RUN_EVID=$root/evidence/$name
         RUN_STATUS=0
-        mkdir -p "$scratch/labels" "$scratch/state/$name"
+        mkdir -p "$root/labels" "$root/state/$name"
         if [ "$layer" != rust-dev ]; then
             parent=$(awk '/^ARG BASE_IMAGE=/ { sub(/^ARG BASE_IMAGE=/, ""); print; exit }' \
                 "examples/layers/$layer/Dockerfile")
@@ -311,7 +313,7 @@ self_test() {
                 labels-missing) printf '{}\n' >"$labels" ;;
                 parent-label-overwritten)
                     printf '{"org.agent-vm.network-requests.image.base":"a.example"}\n' \
-                        >"$scratch/state/$name/labels.$(printf '%s' "$fake_parent" | tr '/' '_')"
+                        >"$root/state/$name/labels.$(printf '%s' "$fake_parent" | tr '/' '_')"
                     printf '{"org.agent-vm.network-requests.image.base":"b.example","org.agent-vm.network-requests.image.rust-dev":"crates.io,index.crates.io,static.crates.io"}\n' \
                         >"$labels" ;;
                 *) cp "$scratch/labels/expected.json" "$labels" ;;
@@ -321,20 +323,23 @@ self_test() {
         # the fake has to be the only one reachable or the guard tests the host.
         # The EGRESS runner is the stub: a real one would need a daemon, and this
         # suite is about the phase, its bounds and its ordering.
+        # The fake docker and the egress stub are the suite's tools, so they stay
+        # in its scratch while this case's state, labels, evidence and log are
+        # under SCRATCH_ROOT.
         env PATH="$path_prefix$scratch/bin:$PATH" \
             DOCKER_HOST="$docker_host" \
-            FAKE_DOCKER_MODE=$mode FAKE_DOCKER_STATE=$scratch/state/$name \
-            FAKE_DAEMON_PLATFORM=$host_platform \
-            FAKE_IMAGE_LABELS=$labels \
+            FAKE_DOCKER_MODE="$mode" FAKE_DOCKER_STATE="$root/state/$name" \
+            FAKE_DAEMON_PLATFORM="$host_platform" \
+            FAKE_IMAGE_LABELS="$labels" \
             FAKE_PARENT="$parent" \
-            FAKE_EGRESS_MODE=${RUN_FAKE_EGRESS_MODE:-$mode} \
-            LAYER_BUILD_SELF_TEST=${RUN_SELFTEST:-} \
-            LAYER_BUILD_SELF_TEST_EGRESS_SECONDS=${RUN_EGRESS_BOUNDS:-} \
-            LAYER_BUILD_SELF_TEST_EGRESS_WATCHDOG=${RUN_EGRESS_WATCHDOG:-} \
-            LAYER_BUILD_EGRESS_RUNNER=$scratch/bin/egress-runner \
-            DOCKER=$scratch/bin/docker \
+            FAKE_EGRESS_MODE="${RUN_FAKE_EGRESS_MODE:-$mode}" \
+            LAYER_BUILD_SELF_TEST="${RUN_SELFTEST:-}" \
+            LAYER_BUILD_SELF_TEST_EGRESS_SECONDS="${RUN_EGRESS_BOUNDS:-}" \
+            LAYER_BUILD_SELF_TEST_EGRESS_WATCHDOG="${RUN_EGRESS_WATCHDOG:-}" \
+            LAYER_BUILD_EGRESS_RUNNER="$scratch/bin/egress-runner" \
+            DOCKER="$scratch/bin/docker" \
             bash "${BASH_SOURCE[0]}" --layer "$layer" --platform "$host_platform" \
-            --evidence-dir "$RUN_EVID" >"$scratch/$name.log" 2>&1 || RUN_STATUS=$?
+            --evidence-dir "$RUN_EVID" >"$root/$name.log" 2>&1 || RUN_STATUS=$?
     }
     # The EGRESS stub stands in for the real smoke: it records the argv it was
     # given and fails, hangs or finalizes on TERM exactly where a case needs it.
@@ -396,6 +401,26 @@ STUB
         'the pull, the build and the output inspection happen in that order'
     selftest_expect "$(grep -c 'image rm' "$scratch/state/healthy/argv.log" || true)" 1 \
         'only one image is removed'
+
+    echo 'self-test: a scratch path the host allows still runs'
+    # TMPDIR is not /tmp on a maintainer host and is not required to hold only
+    # easy bytes. An unquoted assignment handed to `env` is split at a space, so
+    # `env` reads the first fragment as the assignment and the second as the
+    # command and exits 127 before the fake docker, the supervisor or any
+    # evidence exists (#306). A quote is the same class (#291): nothing in this
+    # suite may splice a path into a literal or drop its quoting. This row is the
+    # byte class rather than the one line that was wrong, and it runs a whole
+    # healthy case so every env handoff, the state directory and the evidence
+    # directory all carry these bytes.
+    odd_root="$scratch/odd dir's name"
+    run_case healthy odd-root "$SELFTEST_DOCKER_HOST" '' rust-dev "$odd_root"
+    selftest_expect "$RUN_STATUS" 0 'a healthy run under a path with a space and a quote exits 0'
+    selftest_grep "PASS layer=rust-dev platform=$host_platform" "$odd_root/odd-root.log" \
+        'the run under the odd path passed every phase'
+    selftest_expect "$([ -s "$odd_root/state/odd-root/argv.log" ] && echo recorded || echo lost)" \
+        recorded 'the fake docker recorded argv in the state directory it was given'
+    selftest_expect "$(cat "$RUN_EVID/cleanup.txt")" 'completed status=0' \
+        'the odd path reaches cleanup with the owned tag removed'
 
     echo 'self-test: the runner needs no Docker daemon'
     # A socket that cannot exist: if any part of the run reached a real Docker
@@ -737,8 +762,8 @@ SHIM
     printf '[{"Id":"sha256:stale"}]\n' >"$RUN_EVID/image-inspect.log"
     RUN_STATUS=0
     env PATH="$scratch/bin:$PATH" DOCKER_HOST="$SELFTEST_DOCKER_HOST" \
-        FAKE_DOCKER_STATE=$scratch/state/refused FAKE_DAEMON_PLATFORM="$host_platform" \
-        DOCKER=$scratch/bin/docker \
+        FAKE_DOCKER_STATE="$scratch/state/refused" FAKE_DAEMON_PLATFORM="$host_platform" \
+        DOCKER="$scratch/bin/docker" \
         bash "${BASH_SOURCE[0]}" --layer not-a-layer --platform "$host_platform" \
         --evidence-dir "$RUN_EVID" >"$scratch/refused.log" 2>&1 || RUN_STATUS=$?
     selftest_refused "$RUN_STATUS" 'a context that does not exist is refused'
@@ -789,7 +814,7 @@ SHIM
     printf 'PREFLIGHT PASS\n' >"$RUN_EVID/verdicts.txt"
     RUN_STATUS=0
     env PATH="$scratch/bin:$PATH" DOCKER_HOST="$SELFTEST_DOCKER_HOST" \
-        FAKE_DOCKER_STATE=$scratch/state/usage DOCKER=$scratch/bin/docker \
+        FAKE_DOCKER_STATE="$scratch/state/usage" DOCKER="$scratch/bin/docker" \
         bash "${BASH_SOURCE[0]}" --layer rust-dev --platform "$host_platform" \
         --evidence-dir "$RUN_EVID" --no-such-option >"$scratch/usage.log" 2>&1 || RUN_STATUS=$?
     selftest_expect "$RUN_STATUS" 2 'an unknown option exits 2'
