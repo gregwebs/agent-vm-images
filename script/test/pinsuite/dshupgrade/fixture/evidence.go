@@ -709,12 +709,14 @@ func (f *Case) requireOnlyEntryPointEvents(r reporter, out Outcome) {
 	requireConfined(r, out, "RequireOnlyEntryPointEvents")
 	if len(out.events) == 0 {
 		r.Fatalf("the run recorded no events at all, so its refusals are not measured\n%s", out.output)
+		return
 	}
 	if len(out.events) != 1 {
 		// Two invocations of the recorder are indistinguishable by kind; the second is a
 		// call the policy did not make, and its argv is what names it.
 		r.Fatalf("the refused run recorded %d events (%s), want exactly the entry point's own invocation (%s)\n%s",
 			len(out.events), eventList(out.events), out.entryPoint, out.output)
+		return
 	}
 	if got := eventArgvOf(out.events[0]); got != out.entryPoint {
 		r.Fatalf("the run's only event is %s %s (%q), want the entry point's own invocation %q\n%s",

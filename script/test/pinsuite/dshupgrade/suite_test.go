@@ -52,8 +52,14 @@ func runMain(m *testing.M) int {
 			fmt.Fprintf(os.Stderr, "dshupgrade: %v\n", failure)
 			status = 1
 		}
+		// The confinement line comes from the same grading as the floor: it names the
+		// mechanism this host proved and the roster it was compared with, so a reader can
+		// tell what boundary the no-child claims were read over.
+		confined := caseCensus.confinedCases()
 		fmt.Printf("dshupgrade: executed %d %s (floor %d) in %d %s\n",
 			executed, caseWord(executed), caseFloor, rotations, rotationWord(rotations))
+		fmt.Printf("dshupgrade: confined %d %s by %s (roster %d)\n",
+			confined, caseWord(confined), fixture.ConfinementMechanism(), len(confinedRoster))
 	}
 	return status
 }

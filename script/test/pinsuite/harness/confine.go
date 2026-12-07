@@ -87,6 +87,11 @@ func ResolveExecutable(path string) (Executable, error) {
 	return Executable{invoked: path, resolved: resolved}, nil
 }
 
+// Identity is the pair a roster compares: the path as it is invoked and the file it
+// resolves to. It is what a caller outside this package can read about an Executable, so an
+// allowance stays a list of decisions rather than a list of paths a suite could reuse.
+func (e Executable) Identity() string { return e.invoked + " -> " + e.resolved }
+
 // Allowance is what a confined child may reach.
 //
 // macOS reads only Executables. Linux binds Executables (both paths) read-only, Writable

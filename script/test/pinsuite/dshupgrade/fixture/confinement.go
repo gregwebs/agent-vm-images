@@ -92,3 +92,52 @@ func stubInterpreter(t *testing.T) string {
 	}
 	return strings.TrimSpace(strings.TrimPrefix(first, "#!"))
 }
+
+// declaredLimit is one claim this suite deliberately reads over a narrower boundary than
+// the OS confinement, as data rather than as prose.
+//
+// TestConfinementControl witnesses every entry from both sides: the mutant writes its
+// witness where the claim is read and the claim stays green (the limit is real), and the
+// same mutant's witness is absent beyond that boundary while the claim still cannot be
+// read there. An entry that stops being true reddens that control rather than leaving a
+// sentence standing: a strengthened claim, or a mechanism that starts observing what this
+// says it cannot, is a declaration to delete.
+type declaredLimit struct {
+	// claim is the Require* helper whose reading is limited, by the name a row calls.
+	claim string
+	// confined is the boundary the limit is declared for: true when the limit exists on a
+	// confined run, false when the claim is only read over an unconfined one.
+	confined bool
+	// mutant is the line injected before the entry point's `exec`, naming its witness
+	// with Marker so the control resolves it through the case's record rule.
+	mutant string
+	// witness is the record-relative file the mutant's own child writes.
+	witness string
+	// claimHolds is the declared direction: over the live mutant at `confined`, the claim
+	// still passes.
+	claimHolds bool
+	// reason is why the claim cannot be stronger at that boundary.
+	reason string
+}
+
+var declaredLimits = []declaredLimit{
+	{
+		claim:      "RequireNoDockerChild",
+		confined:   false,
+		mutant:     "/usr/bin/touch " + Marker("escaped-unconfined"),
+		witness:    "escaped-unconfined",
+		claimHolds: true,
+		reason: "these runs legitimately start python3, node and the positive path's host " +
+			"tools; an allowlist would be the host, so a child the fixture does not answer " +
+			"is invisible here (#288)",
+	},
+	{
+		claim:      "RequireOnlyEntryPointEvents",
+		confined:   true,
+		mutant:     "/usr/bin/touch " + Marker("escaped-swallowed") + " || :",
+		witness:    "escaped-swallowed",
+		claimHolds: true,
+		reason: "confinement prevents the child but does not observe the attempt: a subject " +
+			"that discards the denial stays green (measured M4/M5)",
+	},
+}
