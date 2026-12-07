@@ -9,7 +9,8 @@ import (
 // refusal is one Python tuple: the case directory, its argv, the status it must
 // exit with, the fixture mode behind it, the product's own diagnostic line, any
 // further line it must print, any line it must not print, and whether the refusal
-// must have happened before any manager, npm or Docker child.
+// must have happened before any child. Those rows run confined (#288): a closed PATH
+// bounds name lookup, not execution, so the claim needs an OS boundary.
 //
 // Every message is the frozen baseline's own text, not a paraphrase: the plan's
 // P267 column was re-read from the baseline, and where the baseline differed from
@@ -28,10 +29,11 @@ type refusal struct {
 
 // refusals is the Python suite's table, one row per tuple, in its order.
 //
-// `noStart` is the first five rows: each refuses its arguments before a child, so
-// "no manager, npm or Docker child" is a claim about a run that had every
-// opportunity to start one -- which is why the premise below asserts that the
-// policy's own `avm-pin` event is there.
+// `noStart` is the first five rows: each refuses its arguments before a child, and each
+// is confined, so "no child" is a claim about a run whose exec the OS denied rather than
+// one the fixture happened not to answer. The premise below still asserts that the policy's
+// own `avm-pin` event is there, because a confined run that never reached the refusal would
+// otherwise satisfy "nothing ran" for the wrong reason.
 var refusals = []refusal{
 	// The base pin is an assertion about the reviewed manager, not another
 	// selection.
@@ -96,7 +98,11 @@ func TestRefusals(t *testing.T) {
 		row := row
 		run(t, row.name, func(t *testing.T) {
 			fixture := fx.New(t, row.name)
-			out := fixture.Run(fixture.Call().Args(row.args...).Mode(row.mode))
+			call := fixture.Call().Args(row.args...).Mode(row.mode)
+			if row.noStart {
+				call = call.Confined()
+			}
+			out := fixture.Run(call)
 
 			if out.Status() != row.status {
 				t.Fatalf("status %d, want %d\n%s", out.Status(), row.status, out.Output())

@@ -13,10 +13,11 @@ import (
 // happen before the first guard -- and the refusal stays ahead of that build, so an
 // unreviewed `--pnpm` never spends a compile or any other child.
 //
-// The witness arrangement is the point: the refusal leg records no child at all,
-// which covers go (the build's compiler), the recipe-contract adapter (reached only
-// through go or the composed reuse), the manager, npm, docker, git and python3.
-// The reference floor is the positive legs, which record at least one of each.
+// The witness arrangement is the point: leg 3 runs confined, so the exec that would start
+// a child is denied by the OS, and the leg records no child at all. That covers go (the
+// build's compiler), the recipe-contract adapter (reached only through go or the composed
+// reuse), the manager, npm, docker, git and python3. The reference floor is the positive
+// legs, which record at least one of each.
 //
 // Declared limit L1: the floor is the *adapter invocation*, not a compile -- this
 // fixture's `go` refuses to build, so the compile phase is not observable here, and
@@ -62,7 +63,7 @@ func TestHostCheckout(t *testing.T) {
 		fixture.CleanCheckout(t)
 		fixture.RecordAdapter(t)
 		fixture.ForgetCheckoutContext()
-		leg3 := fixture.Run(fixture.Call().Args("--pnpm", "12.0.0"))
+		leg3 := fixture.Run(fixture.Call().Args("--pnpm", "12.0.0").Confined())
 		if leg3.Status() != 1 {
 			t.Fatalf("leg 3: status %d, want 1\n%s", leg3.Status(), leg3.Output())
 		}

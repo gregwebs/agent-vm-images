@@ -611,6 +611,7 @@ func (f *Case) RequireNoChildren(t *testing.T, out Outcome) {
 
 func (f *Case) requireNoChildren(r reporter, out Outcome) {
 	r.Helper()
+	requireConfined(r, out, "RequireNoChildren")
 	if started := f.Children(out); started.Len() != 0 {
 		r.Fatalf("the refused run started fixture-mediated children: %v\n%s", childKinds(started.events), out.output)
 	}
@@ -635,6 +636,16 @@ func (f *Case) RequireGoVersionCallsOnly(t *testing.T, children Children) {
 		if len(call) == 0 || call[0] != "version" {
 			t.Fatalf("a go call was %v, and the fixture's go refuses to build", call)
 		}
+	}
+}
+
+// requireConfined is the premise both no-child helpers read first, and it lives in one
+// place because the sentence is the rule: whatever the event log says, a run that could
+// exec by absolute path cannot support a no-child claim.
+func requireConfined(r reporter, out Outcome, claim string) {
+	r.Helper()
+	if out.confinedBy == "" {
+		r.Fatalf("%s: the no-child claim is read only over a confined run (#288); this run was not confined, so a child started by absolute path is invisible to it", claim)
 	}
 }
 
@@ -675,6 +686,9 @@ func (f *Case) RequireNoDockerChild(t *testing.T, out Outcome) {
 
 func (f *Case) requireNoDockerChild(r reporter, out Outcome) {
 	r.Helper()
+	if out.confinedBy != "" {
+		r.Fatalf("RequireNoDockerChild is declared unconfined in declaredLimits, and this run was confined by %s: the declaration is over -- delete the entry and read the confined claim", out.confinedBy)
+	}
 	if hasKind(out.events, eventlog.KindDocker) {
 		r.Fatalf("the refused run started a fixture-mediated docker child: %v", childKinds(f.Children(out).events))
 	}
@@ -692,6 +706,7 @@ func (f *Case) RequireOnlyEntryPointEvents(t *testing.T, out Outcome) {
 
 func (f *Case) requireOnlyEntryPointEvents(r reporter, out Outcome) {
 	r.Helper()
+	requireConfined(r, out, "RequireOnlyEntryPointEvents")
 	if len(out.events) == 0 {
 		r.Fatalf("the run recorded no events at all, so its refusals are not measured\n%s", out.output)
 	}
