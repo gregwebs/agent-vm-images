@@ -23,6 +23,10 @@ import (
 // and dirname resolves the entry point's own directory. It is the minimal set this suite
 // measured; ClosedPathControl refuses a name here that hostTools does not also declare, so
 // the allowance cannot quietly expose a program the closed PATH never had.
+//
+// Both are permitted *and* unrecorded: the fixture answers neither name, so a child the
+// entry point starts through either one produces no event and the no-child claim cannot
+// see it. unrecordedAllowances declares that, and #333 is what records the two tools.
 var entryHostTools = []string{"bash", "dirname"}
 
 // confinedRuns counts the runs this process started confined and finished. A case counts
@@ -139,5 +143,58 @@ var declaredLimits = []declaredLimit{
 		claimHolds: true,
 		reason: "confinement prevents the child but does not observe the attempt: a subject " +
 			"that discards the denial stays green (measured M4/M5)",
+	},
+}
+
+// unrecordedAllowance is one entry in a confined run's allowance that no fixture event
+// records: host tools the boundary permits, and nothing the named claim can see when a
+// child is started through one.
+//
+// It is the opposite shape to declaredLimit, and it is a second kind rather than an entry
+// there because the witness runs the other way. A declaredLimit says "prevented here,
+// witness absent past that boundary, and the claim cannot be read there"; this one says
+// "permitted here, witness written, and the claim stays green while it happens". Folding it
+// into declaredLimit would invert that type's witness expectation and turn its claimHolds
+// into the wrong question: this is not a limit that pretends prevention.
+//
+// TestConfinementControl witnesses it from both sides: unconfined, the mutant is live and
+// the claim cannot be read there; confined, the mutant's witness is *written* and the claim
+// still reports nothing. The confined witness is the direction that can stop being true: a
+// shrunken allowance prevents the tool, so that leg reddens saying the allowance changed
+// rather than passing over a stale declaration. Recording the two tools is #333.
+type unrecordedAllowance struct {
+	// claim is the Require* helper that cannot see a child started through these tools, by
+	// the name a row calls.
+	claim string
+	// confined is the boundary the declaration is about: the allowance exists only over a
+	// confined run, which is what permits the tool. Declared over an unconfined run it
+	// would witness nothing, because an unconfined run permits every program.
+	confined bool
+	// tools are the host programs the allowance permits and the fixture does not answer.
+	// They are entryHostTools itself, not a second copy: a tool the allowance starts
+	// exposing is in this declaration the moment it is exposed.
+	tools []string
+	// mutant is the line injected before the entry point's `exec`, starting a child through
+	// one of `tools` and naming its witness with Marker so the control resolves it through
+	// the case's record rule.
+	mutant string
+	// witness is the record-relative file that child writes.
+	witness string
+	// reason is why the claim cannot see the child, and it stays here: the places that
+	// state this limit -- entryHostTools' comment and RequireOnlyEntryPointEvents' -- refer
+	// to this declaration rather than repeating it.
+	reason string
+}
+
+var unrecordedAllowances = []unrecordedAllowance{
+	{
+		claim:    "RequireOnlyEntryPointEvents",
+		confined: true,
+		tools:    entryHostTools,
+		mutant:   "bash -c 'printf x > " + Marker("escaped-builtin") + "'",
+		witness:  "escaped-builtin",
+		reason: "the entry point runs these host tools itself, and the fixture answers neither " +
+			"name, so a call through one records no event: the claim reads an event log that " +
+			"cannot hold it. #333 makes the two tools recorded",
 	},
 }

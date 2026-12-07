@@ -42,9 +42,10 @@
 // nothing run under an OS exec boundary that Setup proves once (harness.ProbeConfinement),
 // the claim helpers in the fixture refuse an outcome that was not confined, and the census
 // reports the mechanism and the cases that ran confined. A host without a working mechanism
-// fails the suite rather than weakening the claim, and the claims this suite deliberately
-// leaves narrower than that boundary are data in the fixture's declaredLimits, witnessed
-// from both sides by TestConfinementControl.
+// fails the suite rather than weakening the claim, and what this suite deliberately leaves
+// narrower than that boundary is data in the fixture -- declaredLimits for a claim read over
+// a narrower boundary, unrecordedAllowances for a tool the boundary permits and no event
+// records -- witnessed from both sides by TestConfinementControl.
 package dshupgrade
 
 import (

@@ -699,6 +699,9 @@ func (f *Case) requireNoDockerChild(r reporter, out Outcome) {
 // and any other event fails naming it. A kind list ("no npm, pnpm or docker") is a
 // second reading of the grammar that the next persona is added to without anyone
 // noticing -- a fixture-mediated `python3` child before a refusal is exactly that.
+//
+// It cannot see a child started through an allowed host tool: the allowance permits one and
+// no event records it. unrecordedAllowances names those tools and why (#333).
 func (f *Case) RequireOnlyEntryPointEvents(t *testing.T, out Outcome) {
 	t.Helper()
 	f.requireOnlyEntryPointEvents(t, out)
