@@ -536,6 +536,19 @@ SELF_TEST_LAYERS = ('chrome-devtools', 'go-dev', 'new-layer', 'rust-dev',
 SELF_TEST_EGRESS_LAYERS = ('go-dev', 'rust-dev')
 
 
+def _opens_a_socket(url: str) -> bool:
+    """Whether git would resolve ``url`` over the network instead of reading a path.
+
+    A scheme URL (``ssh://``, ``git://``, ``https://``) and the scp-like
+    ``[user@]host:path`` both name a server; a plain path names this filesystem.
+    """
+    scheme, separator, _ = url.partition('://')
+    if separator:
+        return scheme.lower() != 'file'
+    host, separator, remainder = url.partition(':')
+    return bool(remainder) and '/' not in host
+
+
 def _fixture_git(root: Path, *args: str) -> str:
     """Run a fixture-side git command with its stderr captured.
 
@@ -649,6 +662,7 @@ def run_self_test() -> int:
     with tempfile.TemporaryDirectory(prefix='layer-changes-selftest-') as temporary:
         fixture = Fixture(Path(temporary))
         test = SelfTest(fixture)
+        _self_test_fixture_remote(test, fixture)
         _self_test_validated_values(test)
         _self_test_own_paths(test, fixture)
         _self_test_shared_inputs(test, fixture)
@@ -971,6 +985,29 @@ def _guard_claim(failure: str) -> str:
     return 1 cannot produce the same sentence.
     """
     return failure.split(': git ', 1)[0]
+
+
+def _self_test_fixture_remote(test: SelfTest, fixture: Fixture) -> None:
+    """The fixture's only remote is the scratch bare repository on disk.
+
+    Why this case exists: the self-test's refusals are only its own if no remote
+    can reach a network service. A later ``url.<base>.insteadOf``, an inherited
+    ``origin``, or a second remote would silently turn "the origin refused this
+    object" into "a server answered", and the unavailable-commit case below would
+    still pass while measuring something else. This reddens instead, naming the
+    remote.
+    """
+    remotes = fixture.git('remote').split()
+    test.expect('the fixture has exactly one remote', remotes, ['origin'])
+    for remote in remotes:
+        url = fixture.git('remote', 'get-url', remote).strip()
+        test.expect(f'the fixture remote {remote} would open a socket, not read a path',
+                    _opens_a_socket(url), False)
+        test.expect(f'the fixture remote {remote} is the scratch bare repository',
+                    Path(url).resolve(), fixture.origin.resolve())
+    test.expect('the fixture rewrites no remote URL',
+                '\n'.join(line for line in fixture.git('config', '--list').splitlines()
+                          if line.startswith('url.')), '')
 
 
 def _self_test_failures(test: SelfTest, fixture: Fixture) -> None:
