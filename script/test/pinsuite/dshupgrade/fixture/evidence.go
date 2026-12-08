@@ -899,7 +899,7 @@ func requireExactlyOneQuery(t *testing.T, out Outcome, role eventlog.Role) []str
 func (f *Case) RequireQueries(t *testing.T, out Outcome, selection string) {
 	t.Helper()
 	resolver := requireExactlyOneQuery(t, out, eventlog.RoleDistTags)
-	want := []string{"view", "@deepseek-ai/dsh", "dist-tags", "versions", "--json"}
+	want := []string{"view", "@deepseek-ai/dsh", "dist-tags", "versions", "time", "--json"}
 	if strings.Join(resolver, " ") != strings.Join(want, " ") {
 		t.Fatalf("npm dist-tags queries %v, want %v", resolver, want)
 	}

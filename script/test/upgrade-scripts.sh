@@ -83,8 +83,8 @@ assert_label() { # $1 file, $2 exact literal
 }
 
 # The fake `npm`. `view` answers only the two forms the scripts under test
-# issue -- `view PKG dist-tags versions --json` (the resolver) and
-# `view PKG@VERSION dist.integrity` (upgrade-pi.sh's sibling refill) -- from
+# issue -- `view PKG dist-tags versions time --json` (the cooldown-aware
+# resolver) and `view PKG@VERSION dist.integrity` (upgrade-pi.sh's sibling refill) -- from
 # $STUB_REGISTRY (a JSON fixture); an unknown package or version is npm's E404
 # (exit 1), STUB_VIEW_FAIL models an unreachable registry, and any *other* view
 # form fails loudly so a test cannot pass against an unmodelled query. `install`
@@ -111,11 +111,11 @@ case "${1:-}" in
             echo "npm error network request to the registry failed" >&2
             exit 1
         fi
-        if [ "${2:-}" = dist-tags ] && [ "${3:-}" = versions ] && [ "${4:-}" = --json ]; then
+        if [ "${2:-}" = dist-tags ] && [ "${3:-}" = versions ] && [ "${4:-}" = time ] && [ "${5:-}" = --json ]; then
             pkg=$1
             jq -e --arg p "$pkg" '.packages[$p]' "$STUB_REGISTRY" >/dev/null || npm_404 "$pkg"
             jq -c --arg p "$pkg" \
-                '{ "dist-tags": .packages[$p]["dist-tags"], versions: .packages[$p].versions }' \
+                '{ "dist-tags": .packages[$p]["dist-tags"], versions: .packages[$p].versions, time: .packages[$p].time }' \
                 "$STUB_REGISTRY"
         elif [ "${2:-}" = dist.integrity ]; then
             spec=$1
@@ -223,28 +223,36 @@ new_case() {
 # The fixture registry, defaulting to the committed pins. Only tag discovery is
 # left: the Pi/bridge upgrades take every archive identity and SRI from the pnpm
 # graph, so there is no npm `view … dist.integrity` refill to model.
+# Every fixture version is published long before the cooldown cutoff, so the
+# default `latest` resolution selects the tag itself. A case that needs a fresh
+# release passes its own timestamp to registry_add_version.
+OLD_PUBLISH='2020-01-01T00:00:00.000Z'
+
 write_registry() {
     jq -n \
         --arg pi "$PI_PIN" --arg pnpm "$PNPM_PIN" \
-        --arg pnb "$PNPM_BUMP" --arg bridge "$BRIDGE_PIN" '
+        --arg pnb "$PNPM_BUMP" --arg bridge "$BRIDGE_PIN" --arg old "$OLD_PUBLISH" '
         {
           packages: {
-            "@earendil-works/pi-coding-agent": {"dist-tags": {latest: $pi, next: $pi}, "versions": [$pi]},
-            "pnpm": {"dist-tags": {latest: $pnpm, next: $pnpm}, "versions": [$pnpm, $pnb]},
-            "pi-claude-bridge": {"dist-tags": {latest: $bridge, next: $bridge}, "versions": [$bridge]}
+            "@earendil-works/pi-coding-agent": {"dist-tags": {latest: $pi, next: $pi}, "versions": [$pi], "time": {($pi): $old}},
+            "pnpm": {"dist-tags": {latest: $pnpm, next: $pnpm}, "versions": [$pnpm, $pnb], "time": {($pnpm): $old, ($pnb): $old}},
+            "pi-claude-bridge": {"dist-tags": {latest: $bridge, next: $bridge}, "versions": [$bridge], "time": {($bridge): $old}}
+
           }
         }' >"$CASE/registry.json"
 }
 
-# Add a publishable version for PACKAGE, optionally pointing dist-tag TAG at it.
+# Add a publishable version for PACKAGE, optionally pointing dist-tag TAG at it,
+# with an optional publish timestamp (OLD_PUBLISH by default).
 registry_add_version() {
-    local pkg="$1" ver="$2" tag="${3:-}"
+    local pkg="$1" ver="$2" tag="${3:-}" when="${4:-$OLD_PUBLISH}"
     if [ -n "$tag" ]; then
-        jq --arg p "$pkg" --arg v "$ver" --arg t "$tag" \
-            '.packages[$p].versions += [$v] | .packages[$p]["dist-tags"][$t] = $v' \
+        jq --arg p "$pkg" --arg v "$ver" --arg t "$tag" --arg when "$when" \
+            '.packages[$p].versions += [$v] | .packages[$p].time[$v] = $when | .packages[$p]["dist-tags"][$t] = $v' \
             "$CASE/registry.json" >"$CASE/registry.json.tmp"
     else
-        jq --arg p "$pkg" --arg v "$ver" '.packages[$p].versions += [$v]' \
+        jq --arg p "$pkg" --arg v "$ver" --arg when "$when" \
+            '.packages[$p].versions += [$v] | .packages[$p].time[$v] = $when' \
             "$CASE/registry.json" >"$CASE/registry.json.tmp"
     fi
     mv "$CASE/registry.json.tmp" "$CASE/registry.json"
@@ -773,14 +781,20 @@ assert_status_fail
 assert_contains "$RUN_OUTPUT" "runtime injection is unsupported"
 assert_files_unchanged pi
 
-# --- the resolver itself: exact-version membership, npm's one-version shape --
-# The end-to-end cases above resolve the committed pin through the `latest`
-# dist-tag and reject an unpublished version. These call resolve_npm_version
-# directly, with a registry whose `versions` is npm's single-version shape (a
-# bare string, not a one-element array), so the membership test and the shape
-# normalisation each fail loudly when broken.
+# Print an ISO-8601 UTC timestamp DAYS ago (plus optional HOURS), portable to
+# GNU and BSD date.
+iso_ago() { # $1 days, $2 hours
+    local seconds=$(( $1 * 86400 + ${2:-0} * 3600 )) epoch
+    epoch=$(( $(date -u +%s) - seconds ))
+    if date -u -d "@$epoch" +%Y-%m-%dT%H:%M:%SZ >/dev/null 2>&1; then
+        date -u -d "@$epoch" +%Y-%m-%dT%H:%M:%SZ
+    else
+        date -u -r "$epoch" +%Y-%m-%dT%H:%M:%SZ
+    fi
+}
+
 single_registry="$TEST_ROOT/single-registry.json"
-jq -n '{packages: {"single-pkg": {versions: "1.2.3", "dist-tags": {latest: "1.2.3"}}}}' \
+jq -n '{packages: {"single-pkg": {versions: "1.2.3", "dist-tags": {latest: "1.2.3"}, time: {"1.2.3": "2020-01-01T00:00:00.000Z"}}}}' \
     >"$single_registry"
 run_resolver() {
     set +e
@@ -789,10 +803,10 @@ run_resolver() {
     # shellcheck disable=SC2016
     RUN_OUTPUT="$(env -i \
         "PATH=$STUB_BIN:$JQ_DIR:/usr/bin:/bin" \
-        "STUB_REGISTRY=$single_registry" \
+        "STUB_REGISTRY=${RESOLVER_REGISTRY:-$single_registry}" \
         "STUB_VIEW_FAIL=" \
-        "$BASH_BIN" -c '. "$1"; resolve_npm_version single-pkg "$2"' _ \
-        "$REPO_ROOT/script/build/npm-pin.sh" "$1" 2>&1)"
+        "$BASH_BIN" -c '. "$1"; resolve_npm_version "$2" "$3"' _ \
+        "$REPO_ROOT/script/build/npm-pin.sh" "${RESOLVER_PACKAGE:-single-pkg}" "$1" 2>&1)"
     RUN_STATUS=$?
     set -e
 }
@@ -805,6 +819,31 @@ assert_status_ok
 run_resolver 9.9.9
 assert_status_fail
 assert_contains "$RUN_OUTPUT" "single-pkg@9.9.9 is not a published version"
+
+# --- the release cooldown: `latest` is cooled, an exact version is not -------
+# A tag that points at a same-day release resolves to the newest release that
+# is at least AGENT_VM_RELEASE_COOLDOWN_DAYS old; a tag with no such release
+# fails instead of adopting the fresh one; an explicit exact version bypasses
+# the cooldown because it is a reviewed selection.
+cooldown_registry="$TEST_ROOT/cooldown-registry.json"
+fresh=$(iso_ago 0 1)
+old=$(iso_ago 20)
+jq -n --arg old "$old" --arg fresh "$fresh" '
+    {packages: {
+      "cooled-pkg": {"dist-tags": {latest: "1.2.3"}, versions: ["1.2.2", "1.2.3"],
+                     time: {"1.2.2": $old, "1.2.3": $fresh}},
+      "fresh-pkg": {"dist-tags": {latest: "1.2.3"}, versions: ["1.2.3"],
+                    time: {"1.2.3": $fresh}}
+    }}' >"$cooldown_registry"
+RESOLVER_REGISTRY="$cooldown_registry" RESOLVER_PACKAGE=cooled-pkg run_resolver latest
+assert_status_ok
+[[ "$RUN_OUTPUT" == "1.2.2" ]] || fail "cooldown returned '$RUN_OUTPUT', expected 1.2.2"
+RESOLVER_REGISTRY="$cooldown_registry" RESOLVER_PACKAGE=cooled-pkg run_resolver 1.2.3
+assert_status_ok
+[[ "$RUN_OUTPUT" == "1.2.3" ]] || fail "an exact version was cooled to '$RUN_OUTPUT'"
+RESOLVER_REGISTRY="$cooldown_registry" RESOLVER_PACKAGE=fresh-pkg run_resolver latest
+assert_status_fail
+assert_contains "$RUN_OUTPUT" "is at least 7 days old"
 
 # --- the helpers cannot drift out of the scripts they are meant to back -----
 # The subject is each script that still stages in shell, and the shared helpers it

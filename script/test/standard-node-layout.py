@@ -164,6 +164,14 @@ NATIVE_PAYLOAD = {
 # generated `.bin` inventory; the link *targets* are still derived from each
 # authenticated/installed dependency's own `bin` declaration and locked edge.
 PI_FAMILY = {
+    '1.7.0': {
+        'members': ('pi-agent-core', 'pi-ai', 'pi-codemode', 'pi-mcp', 'pi-schema',
+                    'pi-telemetry', 'pi-tui'),
+        'direct': ('pi-agent-core', 'pi-ai', 'pi-codemode', 'pi-mcp', 'pi-tui'),
+        'bins': {'pi-agent-core': ('pi-ai',), 'pi-ai': ('anthropic-ai-sdk',),
+                 'pi-codemode': (), 'pi-mcp': (), 'pi-schema': (), 'pi-telemetry': (),
+                 'pi-tui': ('marked',)},
+    },
     '1.5.0': {
         'members': ('pi-agent-core', 'pi-ai', 'pi-codemode', 'pi-mcp', 'pi-schema',
                     'pi-telemetry', 'pi-tui'),
@@ -212,12 +220,14 @@ BRIDGE_FORBIDDEN_PREFIXES = ('@earendil-works/', '@sinclair/')
 
 # --- antigravity -----------------------------------------------------------
 # The provider project is the same shape as the bridge: one hoisted root, no
-# installed peer, and one reviewed runtime dependency. It owns no command (Pi
-# loads it as a third --extension) and omits nothing optional.
+# installed peer (including the provider's `typebox` declaration, which Pi
+# supplies through the loader so a second instance cannot exist), and its
+# reviewed runtime dependencies. It owns no command (Pi loads it as a third
+# --extension) and omits nothing optional.
 ANTIGRAVITY_ROOT_PACKAGE = 'pi-antigravity'
 ANTIGRAVITY_SOURCE = ('src', 'index.ts')
 ANTIGRAVITY_RUNTIME = 'undici'
-ANTIGRAVITY_UNMET_PEERS = ('@earendil-works/pi-ai', '@earendil-works/pi-coding-agent')
+ANTIGRAVITY_UNMET_PEERS = ('@earendil-works/pi-ai', '@earendil-works/pi-coding-agent', 'typebox')
 ANTIGRAVITY_FORBIDDEN_NAMES = ('typebox', '@sinclair/typebox', 'pi-agent-core', 'pi-ai',
                                'pi-tui', 'pi-coding-agent')
 ANTIGRAVITY_FORBIDDEN_PREFIXES = ('@earendil-works/', '@sinclair/')

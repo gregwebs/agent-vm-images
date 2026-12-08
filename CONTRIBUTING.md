@@ -265,6 +265,16 @@ manifest/lock bytes. Literal label fallbacks
 mirror manifests. Labels record selection, not health. Unrelated slots/locks
 must not change when one owner is bumped.
 
+Every floating selection is cooled by seven days
+(`AGENT_VM_RELEASE_COOLDOWN_DAYS` in `script/build/npm-pin.sh`, ADR 0018): the
+`latest` default of `agent-versions.sh`, the no-VERSION default of every
+`upgrade-*.sh`, and dsh's empty-version resolution adopt the newest release that
+has been published for at least that long. An explicit exact VERSION is a
+reviewed selection and is not cooled. agy is the one exemption: its updater
+manifest names only the current release and its writer refuses any other
+selection. Codex and claude keep their own release channel as the ceiling (the
+GitHub release and the native channel); npm supplies the publish dates.
+
 ```bash
 bash script/build/agent-versions.sh --write
 # upgrade-dsh.sh is a locator: it builds/execs `avm-pin dsh-upgrade`, which owns the policy.
@@ -313,7 +323,9 @@ independent version or dist-tag; see [dsh maintenance](#dsh-maintenance-and-grap
 The bumper resolves/validates all five upstream values (codex, opencode, claude,
 copilot, agy) before staging anything, then publishes in three ordered
 transactions: agy's closure and ARG first, then Claude's closure and ARG, then
-Codex's closure with the three remaining staged ARG edits. agy goes first because
+Codex's closure with the three remaining staged ARG edits. The four values other
+than agy are cooled by seven days (ADR 0018); agy follows its updater manifest.
+agy goes first because
 its likeliest failure then leaves every file untouched. Claude goes before Codex
 because Codex stages from the Dockerfile Claude has already published and refuses
 a staged Claude ARG difference. A failure after a closure has landed leaves it
@@ -1031,6 +1043,11 @@ open). Host lock maintenance requires actual pnpm **11.11.0**; pnpm 12 must not
 regenerate the lock. Empty/equal preparation validates committed YAML without a
 manager or registry call; frozen installation still verifies registry metadata.
 The hard-only runner never emits a transport receipt or retries with npm.
+The image holds OpenCode at v2.1.4 and the plugin at 1.4.1: every plugin release
+from 1.4.2 is upstream-deprecated and OpenCode 2.2.0+ no longer loads it
+(images/tools/opencode/README.md). `agent-versions.sh` and the plugin bumper still
+resolve a newer floating release, which the standard build then refuses; that is
+the migration stop, not something a cooldown can select safely.
 
 Ten required agent records and eight agent verifiers exclude the separate
 base-pnpm identity/verification calls. Eleven selection labels include base pnpm;

@@ -1,6 +1,7 @@
 package claudepin
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,6 +98,16 @@ func mutatePin(t *testing.T, directory string, edit func(string) string) {
 // TestLoadRefusesWhatTheReviewDidNotAccept: the loader is the only place a pin's
 // shape is decided, so each of these is a refusal rather than a default.
 func TestLoadRefusesWhatTheReviewDidNotAccept(t *testing.T) {
+	// The literals are taken from the committed closure: a bump must not make a
+	// mutation a no-op that then "passes" the refusal it no longer exercises.
+	committed, err := Load(writeClosure(t))
+	if err != nil {
+		t.Fatalf("load the committed pin: %s", err)
+	}
+	version := committed.Version
+	size := committed.Executables["linux-x64"].Size
+	origin := committed.Executables["linux-x64"].URL
+	verifiedOn := committed.VerifiedOn.Format("2006-01-02")
 	cases := []struct {
 		label  string
 		edit   func(string) string
@@ -104,16 +115,16 @@ func TestLoadRefusesWhatTheReviewDidNotAccept(t *testing.T) {
 	}{
 		{label: "duplicate key", needle: "duplicate JSON key",
 			edit: func(pin string) string {
-				needle := `"version": "2.1.319"`
+				needle := fmt.Sprintf(`"version": %q`, version)
 				return strings.Replace(pin, needle, needle+", "+needle, 1)
 			}},
 		{label: "fractional size", needle: "fractional part",
 			edit: func(pin string) string {
-				return strings.Replace(pin, `"size": 340226576`, `"size": 1.5`, 1)
+				return strings.Replace(pin, fmt.Sprintf(`"size": %d`, size), `"size": 1.5`, 1)
 			}},
 		{label: "NaN size", needle: "is not a JSON number",
 			edit: func(pin string) string {
-				return strings.Replace(pin, `"size": 340226576`, `"size": NaN`, 1)
+				return strings.Replace(pin, fmt.Sprintf(`"size": %d`, size), `"size": NaN`, 1)
 			}},
 		{label: "unexpected member", needle: "must have exactly",
 			edit: func(pin string) string {
@@ -121,9 +132,8 @@ func TestLoadRefusesWhatTheReviewDidNotAccept(t *testing.T) {
 			}},
 		{label: "misspelled origin", needle: "url must be",
 			edit: func(pin string) string {
-				return strings.Replace(pin,
-					"https://downloads.claude.ai/claude-code-releases/2.1.319/linux-x64/claude",
-					"https://downloads.claude.ai.example/claude-code-releases/2.1.319/linux-x64/claude", 1)
+				return strings.Replace(pin, origin,
+					strings.Replace(origin, "https://downloads.claude.ai/", "https://downloads.claude.ai.example/", 1), 1)
 			}},
 		{label: "another signer", needle: "must hold exactly the primary",
 			edit: func(pin string) string {
@@ -132,7 +142,7 @@ func TestLoadRefusesWhatTheReviewDidNotAccept(t *testing.T) {
 			}},
 		{label: "year zero", needle: "not a calendar date",
 			edit: func(pin string) string {
-				return strings.Replace(pin, `"verified_on": "2026-11-13"`,
+				return strings.Replace(pin, fmt.Sprintf(`"verified_on": %q`, verifiedOn),
 					`"verified_on": "0000-01-01"`, 1)
 			}},
 		{label: "leading-zero schema", needle: "is not a JSON number",
@@ -141,7 +151,7 @@ func TestLoadRefusesWhatTheReviewDidNotAccept(t *testing.T) {
 			}},
 		{label: "future verified_on", needle: "is in the future",
 			edit: func(pin string) string {
-				return strings.Replace(pin, `"verified_on": "2026-11-13"`,
+				return strings.Replace(pin, fmt.Sprintf(`"verified_on": %q`, verifiedOn),
 					`"verified_on": "2999-01-01"`, 1)
 			}},
 	}

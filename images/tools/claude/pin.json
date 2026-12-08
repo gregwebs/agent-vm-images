@@ -2,16 +2,16 @@
   "schema": 1,
   "name": "claude",
   "kind": "claude-native-release",
-  "version": "2.1.319",
+  "version": "2.1.333",
   "manifest": {
-    "url": "https://downloads.claude.ai/claude-code-releases/2.1.319/manifest.json",
+    "url": "https://downloads.claude.ai/claude-code-releases/2.1.333/manifest.json",
     "path": "evidence/manifest.json",
-    "sha256": "e5ddfc17fd4745e7b5a6ccff7ccc1e119f323726c4b585c544cd9b5a6b1752e5"
+    "sha256": "290cedf042449aaaaa4748cfc3dbac31b78b06ea9bbd5c759bba77fd25597939"
   },
   "signature": {
-    "url": "https://downloads.claude.ai/claude-code-releases/2.1.319/manifest.json.sig",
+    "url": "https://downloads.claude.ai/claude-code-releases/2.1.333/manifest.json.sig",
     "path": "evidence/manifest.json.sig",
-    "sha256": "c666062c08c970d98cc5e583b78dcd9f8b30e99c64df5353393032cb3c2fe90a"
+    "sha256": "6f00f074c53d43426fc265be9c9d9fd302fb0650c91ff52fa120578e7b34b0d5"
   },
   "key": {
     "url": "https://downloads.claude.ai/keys/claude-code.asc",
@@ -22,20 +22,20 @@
   "platforms": {
     "linux/amd64": {
       "manifest_platform": "linux-x64",
-      "url": "https://downloads.claude.ai/claude-code-releases/2.1.319/linux-x64/claude",
-      "sha256": "dabafec82ca1319fa43d8be36a10fc61b1d11821cb98ad5df04ad95e199b8eed",
-      "size": 340226576
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.333/linux-x64/claude",
+      "sha256": "d8b4eb85b7df544a72d690779048ec5eff60c1475f00cdd4f73d0c473634967b",
+      "size": 414204472
     },
     "linux/arm64": {
       "manifest_platform": "linux-arm64",
-      "url": "https://downloads.claude.ai/claude-code-releases/2.1.319/linux-arm64/claude",
-      "sha256": "a7e687fd1cb054d651c7588223de3786c99d4c682365e3c3ae1e59ce7f3a591f",
-      "size": 339797432
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.333/linux-arm64/claude",
+      "sha256": "98fbb6645712107686cffc5813b1cf9048611ebf5b7dcc2fe843cebf95ff75b2",
+      "size": 397076048
     }
   },
   "authentication": {
     "method": "openpgp-signed-manifest",
-    "verified_on": "2026-11-13",
+    "verified_on": "2026-12-08",
     "reason": "The manifest is the selection authority: the build verifies the detached OpenPGP signature over the committed manifest.json with the committed release key, requires the pinned primary fingerprint, and refuses unless the signed checksum and size for the platform equal the committed ones before the executable is fetched. The executable is placed in the native layout and `claude install` runs only with no network, so the native installer's own downloads never happen. See ADR 0013."
   }
 }

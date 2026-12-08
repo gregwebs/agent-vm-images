@@ -567,6 +567,7 @@ type packageMetadata struct {
 	Target        string `json:"target"`
 	Variant       string `json:"variant"`
 	Entrypoint    string `json:"entrypoint"`
+	ExecServer    string `json:"execServer"`
 	ResourcesDir  string `json:"resourcesDir"`
 	PathDir       string `json:"pathDir"`
 }
@@ -579,6 +580,7 @@ func packageMetadataDocument(version string, triple target) packageMetadata {
 		Target:        string(triple),
 		Variant:       "codex",
 		Entrypoint:    "bin/codex",
+		ExecServer:    "bin/codex-exec-server",
 		ResourcesDir:  "codex-resources",
 		PathDir:       "codex-path",
 	}
@@ -587,7 +589,7 @@ func packageMetadataDocument(version string, triple target) packageMetadata {
 // --- the archive's members ----------------------------------------------------
 
 // defaultMembers is the reviewed package layout: four explicit top-level names, real
-// package metadata and four executables. The entitlement bits matter: a member the
+// package metadata and five executables. The entitlement bits matter: a member the
 // preflight reviews for 0755 is not executable at 0644.
 func defaultMembers(r harness.Reporter, version string, name platform, machine int) []harness.Member {
 	payload := append(elfHeader(machine), make([]byte, 64)...)
@@ -595,6 +597,7 @@ func defaultMembers(r harness.Reporter, version string, name platform, machine i
 		{Name: "bin", Typeflag: tar.TypeDir, Mode: 0o755},
 		{Name: "bin/codex", Body: payload, Mode: 0o755},
 		{Name: "bin/codex-code-mode-host", Body: []byte("host\n"), Mode: 0o755},
+		{Name: "bin/codex-exec-server", Body: []byte("exec-server\n"), Mode: 0o755},
 		{Name: "codex-package.json", Body: encodeDocument(r, packageMetadataDocument(version, targetOf(name))), Mode: 0o644},
 		{Name: "codex-path", Typeflag: tar.TypeDir, Mode: 0o755},
 		{Name: "codex-path/rg", Body: []byte("rg\n"), Mode: 0o755},
@@ -1357,6 +1360,7 @@ func WriteInstallerFixture(r harness.Reporter, request InstallerFixture) string 
 				{Name: "bin", Typeflag: tar.TypeDir, Mode: 0o755},
 				{Name: "bin/codex", Body: payload, Mode: 0o755},
 				{Name: "bin/codex-code-mode-host", Body: []byte("#!/bin/sh\nexit 0\n"), Mode: 0o755},
+				{Name: "bin/codex-exec-server", Body: []byte("#!/bin/sh\nexit 0\n"), Mode: 0o755},
 				{Name: "codex-package.json", Body: encodeDocument(r, metadata), Mode: 0o644},
 				{Name: "codex-path", Typeflag: tar.TypeDir, Mode: 0o755},
 				{Name: "codex-path/rg", Body: []byte("#!/bin/sh\nexit 0\n"), Mode: 0o755},

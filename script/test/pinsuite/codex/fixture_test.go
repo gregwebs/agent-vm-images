@@ -163,8 +163,8 @@ func TestWriteInstallerFixtureWritesTheLayoutTheInstallerSuitesConsume(t *testin
 		"--target", string(targetAMD64), "--archive", filepath.Join(dir, "archive.tgz")))
 
 	archive := ReadArchive(t, filepath.Join(dir, "archive.tgz"))
-	wantNames := []string{"bin", "bin/codex", "bin/codex-code-mode-host", "codex-package.json",
-		"codex-path", "codex-path/rg", "codex-resources", "codex-resources/bwrap"}
+	wantNames := []string{"bin", "bin/codex", "bin/codex-code-mode-host", "bin/codex-exec-server",
+		"codex-package.json", "codex-path", "codex-path/rg", "codex-resources", "codex-resources/bwrap"}
 	if strings.Join(archive.Names, "\n") != strings.Join(wantNames, "\n") {
 		t.Fatalf("the archive members are %v, want %v", archive.Names, wantNames)
 	}
@@ -172,6 +172,7 @@ func TestWriteInstallerFixtureWritesTheLayoutTheInstallerSuitesConsume(t *testin
 		"bin":                      0o755,
 		"bin/codex":                0o755,
 		"bin/codex-code-mode-host": 0o755,
+		"bin/codex-exec-server":    0o755,
 		"codex-package.json":       0o644,
 		"codex-path":               0o755,
 		"codex-path/rg":            0o755,

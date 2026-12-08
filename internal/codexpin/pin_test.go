@@ -77,6 +77,9 @@ func TestParseRefusesWhatTheReviewDidNotAccept(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read: %s", err)
 	}
+	pin := committedPin(t)
+	verifiedOn := pin.Authentication.VerifiedOn.Format("2006-01-02")
+	amd64Digest := pin.Platforms["linux/amd64"].SHA256
 	cases := []struct {
 		label   string
 		needle  string
@@ -86,30 +89,31 @@ func TestParseRefusesWhatTheReviewDidNotAccept(t *testing.T) {
 		{"leading-zero schema", "is not a JSON number", [][2]string{{`"schema": 1`, `"schema": 01`}}},
 		{"name", "pin name must be codex", [][2]string{{`"name": "codex"`, `"name": "codexx"`}}},
 		{"kind", "pin kind must be", [][2]string{{`"codex-standalone-package"`, `"codex-package"`}}},
-		{"bare release", "must be rust-v<version>", [][2]string{{`"release": "rust-v0.163.0"`, `"release": "0.163.0"`}}},
+		{"bare release", "must be rust-v<version>", [][2]string{{
+			`"release": "` + pin.Release + `"`, `"release": "` + pin.Version + `"`}}},
 		{"release does not spell version", "does not spell pin version",
-			[][2]string{{`"release": "rust-v0.163.0"`, `"release": "rust-v0.163.1"`}}},
+			[][2]string{{`"release": "` + pin.Release + `"`, `"release": "rust-v9.9.9"`}}},
 		{"layout version", "layout_version must be 1", [][2]string{{`"layout_version": 1`, `"layout_version": 2`}}},
 		{"variant", "variant must be codex", [][2]string{{`"variant": "codex"`, `"variant": "daemon"`}}},
 		{"entrypoint", "entrypoint must be bin/codex", [][2]string{{`"entrypoint": "bin/codex"`, `"entrypoint": "bin/codex-cli"`}}},
 		{"metadata url", "metadata evidence url must be", [][2]string{{
-			`"url": "https://api.github.com/repos/openai/codex/releases/tags/rust-v0.163.0"`,
-			`"url": "https://api.github.com/repos/openai/codex/releases/tags/rust-v0.163.1"`}}},
+			`"url": "` + pin.Metadata.URL + `"`,
+			`"url": "https://api.github.com/repos/openai/codex/releases/tags/rust-v9.9.9"`}}},
 		{"checksums path", "checksums evidence path must be", [][2]string{{
 			`"path": "evidence/codex-package_SHA256SUMS"`, `"path": "evidence/SHA256SUMS"`}}},
 		{"digest case", "64 lower-case hex characters", [][2]string{{
-			`"sha256": "582646c6bf0561eb0de540f7fc85b9121b0091a826bc6e96830b7f1722122182"`,
-			`"sha256": "582646C6BF0561EB0DE540F7FC85B9121B0091A826BC6E96830B7F1722122182"`}}},
+			`"sha256": "` + amd64Digest + `"`,
+			`"sha256": "` + strings.ToUpper(amd64Digest) + `"`}}},
 		{"extra key", "unexpected", [][2]string{{`"schema": 1,`, `"schema": 1, "extra": 1,`}}},
 		{"verifier version", "verifier version must be v2.4.1", [][2]string{{`"version": "v2.4.1"`, `"version": "v2.5.0"`}}},
 		{"identity", "certificate identity must be", [][2]string{{
-			`"certificate_identity": "https://github.com/openai/codex/.github/workflows/rust-release.yml@refs/tags/rust-v0.163.0"`,
+			`"certificate_identity": "` + pin.Authentication.Identity + `"`,
 			`"certificate_identity": "https://github.com/openai/codex/.github/workflows/rust-release.yml@refs/heads/main"`}}},
 		{"issuer", "OIDC issuer must be", [][2]string{{`"https://token.actions.githubusercontent.com"`, `"https://example.test"`}}},
-		{"verified_on shape", "must be YYYY-MM-DD", [][2]string{{`"verified_on": "2026-11-13"`, `"verified_on": "2026-11-3"`}}},
-		{"verified_on calendar", "not a calendar date", [][2]string{{`"verified_on": "2026-11-13"`, `"verified_on": "2026-02-30"`}}},
-		{"verified_on year zero", "not a calendar date", [][2]string{{`"verified_on": "2026-11-13"`, `"verified_on": "0000-01-01"`}}},
-		{"verified_on future", "is in the future", [][2]string{{`"verified_on": "2026-11-13"`, `"verified_on": "2999-01-01"`}}},
+		{"verified_on shape", "must be YYYY-MM-DD", [][2]string{{`"verified_on": "` + verifiedOn + `"`, `"verified_on": "2026-11-3"`}}},
+		{"verified_on calendar", "not a calendar date", [][2]string{{`"verified_on": "` + verifiedOn + `"`, `"verified_on": "2026-02-30"`}}},
+		{"verified_on year zero", "not a calendar date", [][2]string{{`"verified_on": "` + verifiedOn + `"`, `"verified_on": "0000-01-01"`}}},
+		{"verified_on future", "is in the future", [][2]string{{`"verified_on": "` + verifiedOn + `"`, `"verified_on": "2999-01-01"`}}},
 	}
 	for _, test := range cases {
 		text := string(original)
@@ -291,6 +295,7 @@ func packageDocument(version, target string) []byte {
 		"target":        target,
 		"variant":       "codex",
 		"entrypoint":    "bin/codex",
+		"execServer":    "bin/codex-exec-server",
 		"resourcesDir":  "codex-resources",
 		"pathDir":       "codex-path",
 	})
@@ -305,6 +310,7 @@ func defaultMembers() []member {
 		{name: "bin/", typeflag: tar.TypeDir, mode: 0o755},
 		{name: "bin/codex", data: elfHeaderFor(62, 2, 1, 1), typeflag: tar.TypeReg, mode: 0o755},
 		{name: "bin/codex-code-mode-host", data: []byte("host\n"), typeflag: tar.TypeReg, mode: 0o755},
+		{name: "bin/codex-exec-server", data: []byte("exec-server\n"), typeflag: tar.TypeReg, mode: 0o755},
 		{name: "codex-path/", typeflag: tar.TypeDir, mode: 0o755},
 		{name: "codex-path/rg", data: []byte("rg\n"), typeflag: tar.TypeReg, mode: 0o755},
 		{name: "codex-resources/", typeflag: tar.TypeDir, mode: 0o755},
@@ -433,6 +439,18 @@ func TestPreflightRefusesTheArchivePolicy(t *testing.T) {
 			}
 			return kept
 		}), "missing required file"},
+		{"missing exec server", mutate(func(m []member) []member {
+			kept := m[:0]
+			for _, entry := range m {
+				if entry.name != "bin/codex-exec-server" {
+					kept = append(kept, entry)
+				}
+			}
+			return kept
+		}), "missing required file bin/codex-exec-server"},
+		{"wrong package execServer", mutate(replace("codex-package.json",
+			member{name: "codex-package.json", data: []byte(`{"layoutVersion":1,"version":"0.163.0","target":"` + string(TargetAMD64) + `","variant":"codex","entrypoint":"bin/codex","execServer":"bin/other","resourcesDir":"codex-resources","pathDir":"codex-path"}`),
+				typeflag: tar.TypeReg, mode: 0o644})), "execServer must be"},
 		{"not executable", mutate(replace("bin/codex",
 			member{name: "bin/codex", data: elfHeaderFor(62, 2, 1, 1), typeflag: tar.TypeReg, mode: 0o644})),
 			"is not executable"},

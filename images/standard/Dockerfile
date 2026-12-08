@@ -69,7 +69,7 @@ RUN --mount=type=bind,source=standard/shell/bash.bashrc,target=/tmp/shell/bash.b
 ARG AGENT_VERSION_DSH=
 # Compatibility assertion only; base owns the pnpm selection and launcher.
 ARG AGENT_VERSION_PNPM=
-LABEL org.agent-vm.version.dsh="${AGENT_VERSION_DSH:-0.2.1-rc.5}"
+LABEL org.agent-vm.version.dsh="${AGENT_VERSION_DSH:-0.2.2-rc.5}"
 # dsh resolves models from an embedded catalog: inventoried, no default host (ADR 0014).
 LABEL org.agent-vm.network-requests.agent.dsh=""
 
@@ -124,9 +124,9 @@ ARG AGENT_VERSION_PI=
 ARG AGENT_VERSION_PI_CLAUDE_BRIDGE=
 ARG AGENT_VERSION_PI_ANTIGRAVITY=
 
-LABEL org.agent-vm.version.pi="${AGENT_VERSION_PI:-1.5.0}" \
-      org.agent-vm.version.pi-claude-bridge="${AGENT_VERSION_PI_CLAUDE_BRIDGE:-0.10.0}" \
-      org.agent-vm.version.pi-antigravity="${AGENT_VERSION_PI_ANTIGRAVITY:-0.11.0}"
+LABEL org.agent-vm.version.pi="${AGENT_VERSION_PI:-1.7.0}" \
+      org.agent-vm.version.pi-claude-bridge="${AGENT_VERSION_PI_CLAUDE_BRIDGE:-0.13.1}" \
+      org.agent-vm.version.pi-antigravity="${AGENT_VERSION_PI_ANTIGRAVITY:-0.16.0}"
 
 # Pi's own request is its provider-catalog refresh. Hosts reached through the
 # Claude bridge, the codex extension or the Antigravity provider are the user's
@@ -219,7 +219,7 @@ RUN --mount=from=recipe-contract-bin,source=/out,target=/tmp/recipe-contract,ro 
     sh /tmp/standard-tools/pi/verify-pi.sh
 
 # codex
-ARG AGENT_VERSION_CODEX=rust-v0.163.0
+ARG AGENT_VERSION_CODEX=rust-v0.172.0
 
 LABEL org.agent-vm.version.codex="${AGENT_VERSION_CODEX}"
 LABEL org.agent-vm.network-requests.agent.codex="api.openai.com,auth.openai.com,chatgpt.com"
@@ -274,7 +274,7 @@ RUN --mount=from=recipe-contract-bin,source=/out,target=/tmp/recipe-contract,ro 
     sh /tmp/verify-opencode.sh
 
 # claude
-ARG AGENT_VERSION_CLAUDE=2.1.319
+ARG AGENT_VERSION_CLAUDE=2.1.333
 
 LABEL org.agent-vm.version.claude="${AGENT_VERSION_CLAUDE}"
 LABEL org.agent-vm.network-requests.agent.claude="api.anthropic.com,mcp-proxy.anthropic.com,platform.claude.com"
@@ -345,7 +345,7 @@ RUN mkdir -p /opt/agent-vm/claude-seed \
 COPY --chmod=0755 tools/claude/seed-claude-plugins.sh /opt/agent-vm/seed.d/10-claude-plugins
 
 # copilot
-ARG AGENT_VERSION_COPILOT=1.0.106
+ARG AGENT_VERSION_COPILOT=1.0.117
 
 LABEL org.agent-vm.version.copilot="${AGENT_VERSION_COPILOT}"
 # GitHub publishes one Copilot service host per plan family, and the sign-in
@@ -395,7 +395,7 @@ RUN --mount=from=recipe-contract-bin,source=/out,target=/tmp/recipe-contract,ro 
     sh /tmp/opencode-source/verify-opencode-plugins.sh
 
 # agy
-ARG AGENT_VERSION_AGY=1.4.11
+ARG AGENT_VERSION_AGY=1.5.25
 
 LABEL org.agent-vm.version.agy="${AGENT_VERSION_AGY}"
 # Google-account inference and its quota/onboarding calls, the daily channel's

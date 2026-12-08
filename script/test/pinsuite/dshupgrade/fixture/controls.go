@@ -395,7 +395,8 @@ var personaProbe = map[string]personaProbeRow{
 			return personaCall{
 				dir: dir,
 				argv: []probeValue{probeLiteral("view"), probeLiteral("@deepseek-ai/dsh"),
-					probeLiteral("dist-tags"), probeLiteral("versions"), probeLiteral("--json")},
+					probeLiteral("dist-tags"), probeLiteral("versions"), probeLiteral("time"),
+					probeLiteral("--json")},
 				env: []personaVariable{
 					{"npm_config_registry", probeLiteral("https://registry.npmjs.org/")},
 					{"npm_config_userconfig", userConfig},

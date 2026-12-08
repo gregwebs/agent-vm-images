@@ -44,6 +44,11 @@ const (
 	PackageLayoutVersion = 1
 	PackageVariant       = "codex"
 	PackageEntrypoint    = "bin/codex"
+	// PackageExecServer is the companion executable the package metadata names.
+	// It first appeared in rust-v0.168.0 and ships beside the entrypoint, so the
+	// reviewed layout requires it and the installer's whole-archive extraction
+	// keeps it in the same release directory codex resolves from.
+	PackageExecServer = "bin/codex-exec-server"
 
 	MetadataPath   = "evidence/release.json"
 	ChecksumsAsset = "codex-package_SHA256SUMS"
@@ -116,13 +121,13 @@ var (
 	bundleKeys          = []string{"base64Signature", "cert", "rekorBundle"}
 	rekorBundleKeys     = []string{"Payload", "SignedEntryTimestamp"}
 	rekorPayloadKeys    = []string{"body", "integratedTime", "logID", "logIndex"}
-	packageMetadataKeys = []string{"layoutVersion", "version", "target", "variant", "entrypoint", "resourcesDir", "pathDir"}
+	packageMetadataKeys = []string{"layoutVersion", "version", "target", "variant", "entrypoint", "execServer", "resourcesDir", "pathDir"}
 	// EvidenceFiles is the committed evidence set: the metadata and the checksums.
 	EvidenceFiles = []string{MetadataPath, ChecksumsPath}
 )
 
 // RequiredExecutables is the reviewed executable set of a package archive.
-var RequiredExecutables = []string{"bin/codex", "bin/codex-code-mode-host", "codex-path/rg", "codex-resources/bwrap"}
+var RequiredExecutables = []string{"bin/codex", "bin/codex-code-mode-host", PackageExecServer, "codex-path/rg", "codex-resources/bwrap"}
 
 // TopLevelRoots is the reviewed top-level member set. A new root is a review
 // event, not a silent pass.

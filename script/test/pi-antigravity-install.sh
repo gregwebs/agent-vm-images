@@ -63,7 +63,7 @@ case "$1" in
     pnpm-lock)
         shift
         case "$1" in
-            check) echo 0.11.0 ;;
+            check) echo 0.16.0 ;;
             graph) echo '{}' ;;
         esac
         exit 0 ;;
@@ -156,7 +156,7 @@ require_hard() { # require_hard DIAGNOSTIC
 new_case happy
 run_installer
 [[ $RUN_STATUS -eq 0 ]] || fail "the provider installer failed: $RUN_ERROR"
-assert_contains "$RUN_OUTPUT" 'installed pi-antigravity 0.11.0 from the reviewed inputs'
+assert_contains "$RUN_OUTPUT" 'installed pi-antigravity 0.16.0 from the reviewed inputs'
 [[ -d "$CASE/root/antigravity/node_modules" ]] || fail 'the provider payload is missing'
 # No record and no absence: publishing belongs to the verifier alone.
 assert_absent "$CASE/root/install-status/pi"
@@ -219,8 +219,8 @@ grep -Fq "trustPolicyExclude: ['pi-antigravity@0.11.0']" \
     fail 'the reviewed trust exception is missing from the provider workspace'
 [[ "$(grep -c 'trustPolicyExclude' "$REPO_ROOT/images/tools/pi/antigravity/pnpm-workspace.yaml")" -eq 1 ]] ||
     fail 'the provider workspace names more than one trust exception'
-grep -Fq '"pi-antigravity": "0.11.0"' "$REPO_ROOT/images/tools/pi/antigravity/package.json" ||
-    fail 'the committed provider manifest does not pin 0.11.0'
+grep -Fq '"pi-antigravity": "0.16.0"' "$REPO_ROOT/images/tools/pi/antigravity/package.json" ||
+    fail 'the committed provider manifest does not pin 0.16.0'
 
 new_case unauthorized-prefix
 # A prefix outside the fixture root must be refused before anything is mutated.
