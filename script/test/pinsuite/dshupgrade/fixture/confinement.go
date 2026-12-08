@@ -198,3 +198,54 @@ var unrecordedAllowances = []unrecordedAllowance{
 			"cannot hold it. #333 makes the two tools recorded",
 	},
 }
+
+// unconfinedInvisibility is one claim this suite reads over an *unconfined* run, and the
+// child it cannot see there: a host program started by absolute path records no event,
+// because the fixture's log holds the calls it answered, not the programs the OS started.
+//
+// It is a third kind because neither of the other two fits, and the difference is the
+// boundary the claim is read over rather than a matter of wording. A declaredLimit is
+// either a claim the opposite boundary refuses (its confined:false entries are read only
+// unconfined, and a confined outcome reddens them with "the declaration is over") or a
+// prevention the claim cannot observe; the prefix claim is read over *both* boundaries --
+// TestHostCheckout's confined leg asserts it -- and there is nothing to prevent on the
+// side this declaration is about. An unrecordedAllowance is a tool the *allowance* permits
+// inside confinement, and its control refuses an entry declared over the unconfined run;
+// this one exists because the run is unconfined.
+//
+// TestConfinementControl witnesses it from both sides: unconfined, the mutant's witness is
+// written while the claim reports nothing (the blind spot is real, and it is the absence of
+// a boundary); confined, the same mutant's witness is absent while the claim still reports
+// nothing (so the absence above is the boundary's and not a dead mutant). A claim that
+// starts reporting the mutant reddens saying the blind spot closed, which is a declaration
+// to delete rather than to weaken.
+type unconfinedInvisibility struct {
+	// claim is the Require* helper whose reading is blind on an unconfined run, by the name
+	// a row calls.
+	claim string
+	// mutant is the line injected before the entry point's `exec`, naming its witness with
+	// Marker so the control resolves it through the case's record rule.
+	mutant string
+	// witness is the record-relative file the mutant's own child writes.
+	witness string
+	// reason is why the claim cannot see the child, and it stays here: the places that state
+	// this limit -- RequireFirstEventIsEntryPoint's doc and this slice's comment -- refer to
+	// this declaration rather than repeating it.
+	reason string
+}
+
+var unconfinedInvisibilities = []unconfinedInvisibility{
+	{
+		claim: "RequireFirstEventIsEntryPoint",
+		// `|| :` because the measuring run has to reach the hand-over in both legs: without
+		// it, the confined leg's denial ends the entry point's script under `set -e`, and the
+		// run whose claim is then unreadable is not the run this declaration is about.
+		mutant:  "/usr/bin/touch " + Marker("before-entry-absolute") + " || :",
+		witness: "before-entry-absolute",
+		reason: "the prefix claim reads the fixture's event log, and the log holds the calls the " +
+			"fixture answered: a host program the entry point's own script starts by absolute " +
+			"path before its `exec` writes no event, so the claim is about fixture-answered " +
+			"children (#292). entryHostTools is the same blind spot from the other side: names " +
+			"the allowance permits and no event records (#333)",
+	},
+}
