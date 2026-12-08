@@ -1246,12 +1246,13 @@ func ScratchControl(t *testing.T) {
 // when confinement refuses it, and a launcher that starts nothing would otherwise read as a
 // boundary -- which is why ProbeConfinement also requires the confined script's nonce.
 //
-// The declared limits and the unrecorded allowance are witnessed here too, from both
-// sides, because each is data whose direction can stop being true: see declaredLimits and
-// unrecordedAllowances. The allowance's own blind spot is read before the mutants, because
-// it is a property of the composition the roster just fixed: what the allowance permits and
-// no event records is part of what the roster means, and a mutant legs a boundary whose
-// composition is already in question.
+// The declared limits, the unrecorded allowance and the unconfined invisibility are
+// witnessed here too, from both sides, because each is data whose direction can stop being
+// true: see declaredLimits, unrecordedAllowances and unconfinedInvisibilities. The
+// allowance's own blind spot is read before the mutants, because it is a property of the
+// composition the roster just fixed: what the allowance permits and no event records is
+// part of what the roster means, and a mutant legs a boundary whose composition is already
+// in question.
 func ConfinementControl(t *testing.T) {
 	t.Helper()
 	fixture := New(t, "confinement")
@@ -1259,6 +1260,7 @@ func ConfinementControl(t *testing.T) {
 	fixture.controlUnrecordedAllowances(t)
 	fixture.controlMutants(t)
 	fixture.controlDeclaredLimits(t)
+	fixture.controlUnconfinedInvisibilities(t)
 }
 
 // mutationAnchor is the line the control's mutants are inserted before: the entry point's
@@ -1461,11 +1463,77 @@ func (f *Case) limitLeg(t *testing.T, limit declaredLimit, confined bool) limitL
 	return limitLeg{messages: recorder.messages, witness: f.recordPresent(t, limit.witness)}
 }
 
-// unrecordedLeg is one boundary's reading of one unrecorded-allowance declaration: what the
-// declared claim reported, whether the allowed tool's child got to write its witness, and
-// the run's own output, because an absent witness is a failure a reader has to be able to
-// see the reason for ("Operation not permitted" versus "command not found").
-type unrecordedLeg struct {
+// controlUnconfinedInvisibilities witnesses every entry in unconfinedInvisibilities from
+// both sides, over the same measuring run the other declarations use: unconfined, the
+// mutant writes its witness while the declared claim reports nothing (the child ran and the
+// log cannot hold it), and confined, the mutant writes nothing -- the boundary prevented it
+// -- while the claim still reports nothing, so the first leg's silence is the absence of a
+// boundary and not a mutant that never ran. A mutant that is dead unconfined proves nothing,
+// and a claim that reports it there is a blind spot the suite has closed: the declaration
+// is then to delete, not to weaken.
+func (f *Case) controlUnconfinedInvisibilities(t *testing.T) {
+	t.Helper()
+	for _, invisibility := range unconfinedInvisibilities {
+		unconfined := f.invisibilityLeg(t, invisibility, false)
+		confined := f.invisibilityLeg(t, invisibility, true)
+		if !unconfined.witness {
+			t.Fatalf("%s: the mutant %q is not live unconfined, so its invisibility proves nothing: %s was not written\n%s",
+				invisibility.claim, invisibility.mutant, invisibility.witness, unconfined.output)
+		}
+		if refusal := strings.Join(unconfined.messages, "; "); len(unconfined.messages) != 0 {
+			t.Fatalf("%s: over the unconfined run the claim must report nothing while the mutant %q is live and unrecorded beside it, and it reported %q: the blind spot this declaration names has closed -- delete the entry and read the claim (%s)",
+				invisibility.claim, invisibility.mutant, refusal, invisibility.reason)
+		}
+		if confined.witness {
+			t.Fatalf("%s: the confined run wrote the witness %s, so the boundary did not prevent the mutant and the unconfined leg above measured nothing: %s\n%s",
+				invisibility.claim, invisibility.witness, invisibility.reason, confined.output)
+		}
+		if refusal := strings.Join(confined.messages, "; "); len(confined.messages) != 0 {
+			t.Fatalf("%s: over the confined run the claim must still report nothing, and it reported %q",
+				invisibility.claim, refusal)
+		}
+	}
+}
+
+// invisibilityLeg runs one declaration's mutant at one boundary and returns the declared
+// claim's answer, whether the mutant's own child wrote its witness, and the run's output,
+// because an absent witness is a failure a reader has to be able to see the reason for.
+// The premise is the claim's own: the mutant runs before the hand-over, so a run that never
+// reached the entry point would be reddened by the claim rather than read as "nothing ran
+// before it".
+func (f *Case) invisibilityLeg(t *testing.T, invisibility unconfinedInvisibility, confined bool) declarationLeg {
+	t.Helper()
+	f.clearWitness(t, invisibility.witness)
+	f.mutateSubject(invisibility.mutant)
+	call := f.Call().Args("--pnpm", "12.0.0")
+	if confined {
+		call = call.Confined()
+	}
+	out := f.Run(call)
+	// The premise in its own recorder: a measuring run that did not reach the refusal is a
+	// failure of the measurement, and reading it as "the claim reported something" would
+	// diagnose a closed blind spot over a run that never happened.
+	premise := &recordingReporter{}
+	f.pnpm12Refusal(premise, out)
+	if len(premise.messages) != 0 {
+		t.Fatalf("the measuring run for %s did not reach the pnpm12 refusal, so the declaration is unread: %v\n%s",
+			invisibility.claim, premise.messages, out.Output())
+	}
+	recorder := &recordingReporter{}
+	switch invisibility.claim {
+	case "RequireFirstEventIsEntryPoint":
+		f.requireFirstEventIsEntryPoint(recorder, "the limit's run", out)
+	default:
+		t.Fatalf("the unconfined invisibility names the claim %q, which this control cannot read, so the declaration is unchecked", invisibility.claim)
+	}
+	return declarationLeg{messages: recorder.messages, witness: f.recordPresent(t, invisibility.witness), output: out.Output()}
+}
+
+// declarationLeg is one boundary's reading of one declaration: what the declared claim
+// reported, whether the mutant's own child got to write its witness, and the run's own
+// output, because an absent witness is a failure a reader has to be able to see the reason
+// for ("Operation not permitted" versus "command not found").
+type declarationLeg struct {
 	messages []string
 	witness  bool
 	output   string
@@ -1548,7 +1616,7 @@ func (f *Case) requireMutantStartsDeclaredTool(t *testing.T, allowance unrecorde
 // The premise is the claim's own: RequireOnlyEntryPointEvents requires the entry point's
 // event, so a run that never reached the hand-over fails there rather than passing as "no
 // child".
-func (f *Case) unrecordedLeg(t *testing.T, allowance unrecordedAllowance, confined bool) unrecordedLeg {
+func (f *Case) unrecordedLeg(t *testing.T, allowance unrecordedAllowance, confined bool) declarationLeg {
 	t.Helper()
 	f.clearWitness(t, allowance.witness)
 	f.mutateSubject(allowance.mutant)
@@ -1559,7 +1627,7 @@ func (f *Case) unrecordedLeg(t *testing.T, allowance unrecordedAllowance, confin
 	out := f.Run(call)
 	recorder := &recordingReporter{}
 	f.requireOnlyEntryPointEvents(recorder, out)
-	return unrecordedLeg{messages: recorder.messages, witness: f.recordPresent(t, allowance.witness), output: out.Output()}
+	return declarationLeg{messages: recorder.messages, witness: f.recordPresent(t, allowance.witness), output: out.Output()}
 }
 
 // pnpm12Refusal is the pnpm12 row's assertions without its no-child claim: the refusal

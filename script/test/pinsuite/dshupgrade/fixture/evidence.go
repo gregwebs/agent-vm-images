@@ -727,21 +727,41 @@ func (f *Case) requireOnlyEntryPointEvents(r reporter, out Outcome) {
 	}
 }
 
-// RequireFirstEventIsEntryPoint is L2's second half: a leg's *first* event is the policy
-// handing itself to the writer, and it is identified by its full recorded argv, so a leg
-// that began with a build -- or with a nested recorder invocation -- is visible here rather
-// than only in a reader's head.
+// RequireFirstEventIsEntryPoint is the prefix claim (#292, decision b): a run's *first*
+// event is the policy handing itself to the writer, identified by its **full recorded
+// argv**, and everything after it is whatever the row asserts about it by role. It does
+// not assert the whole child sequence.
+//
+// The prefix and not the sequence, because a success or window row's subject is what the
+// upgrade did: naming every reviewer-visible child in order would redden those rows on a
+// legitimate reordering for no gain, while the class worth catching -- something ran
+// before the entry point, which the product never does -- costs one assertion per row. The
+// refusal rows assert the whole list instead (RequireOnlyEntryPointEvents), because there
+// the list is the claim.
+//
+// Argv, not kind: a nested `avm-pin dsh-upgrade --help` is the same kind as the entry point
+// and a different process, so a kind test -- or a prefix test -- would accept it. That is
+// why the entry point's own argv is compared in full, exactly as Children removes it.
+//
+// The limit of the claim is declared, not left unsaid: these runs are unconfined, so a host
+// program started by absolute path before the entry point records no event, and the prefix
+// is a claim about the children the fixture answers. unconfinedInvisibilities names that
+// entry -- claim, mutant, witness, reason -- and TestConfinementControl witnesses it from
+// both sides.
 func (f *Case) RequireFirstEventIsEntryPoint(t *testing.T, what string, out Outcome) {
 	t.Helper()
+	f.requireFirstEventIsEntryPoint(t, what, out)
+}
+
+func (f *Case) requireFirstEventIsEntryPoint(r reporter, what string, out Outcome) {
+	r.Helper()
 	if len(out.events) == 0 {
-		t.Fatalf("%s recorded no events at all", what)
+		r.Fatalf("%s recorded no events at all, so what ran before the entry point is not measured", what)
+		return
 	}
-	// Equality of the full recorded argv, not a prefix: a nested `avm-pin dsh-upgrade …`
-	// placed first is the same family and a different process, and a prefix test would
-	// accept it.
 	if got := eventArgvOf(out.events[0]); got != out.entryPoint {
-		t.Fatalf("%s begins with %s %s (%q), not the policy's own invocation %q",
-			what, out.events[0].Kind, string(out.events[0].Value), got, out.entryPoint)
+		r.Fatalf("%s begins with %s %s (%q), not the policy's own invocation %q: something ran before the entry point\n%s",
+			what, out.events[0].Kind, string(out.events[0].Value), got, out.entryPoint, out.output)
 	}
 }
 

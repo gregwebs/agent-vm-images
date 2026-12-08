@@ -11,13 +11,15 @@ import (
 //
 // A source checkout carries no `AGENT_VM_CONTRACT_DIR`, so the native build has to
 // happen before the first guard -- and the refusal stays ahead of that build, so an
-// unreviewed `--pnpm` never spends a compile or any other child.
+// unreviewed `--pnpm` never spends a compile or any child the fixture answers.
 //
 // The witness arrangement is the point: leg 3 runs confined, so the exec that would start
-// a child is denied by the OS, and the leg records no child at all. That covers go (the
+// a child is denied by the OS, and the leg records no child the fixture answers -- go (the
 // build's compiler), the recipe-contract adapter (reached only through go or the composed
 // reuse), the manager, npm, docker, git and python3. The reference floor is the positive
-// legs, which record at least one of each.
+// legs, which record at least one of each. What such a run still cannot see is declared with
+// the boundary, once, in fixture/confinement.go (entryHostTools, unrecordedAllowances,
+// declaredLimits, unconfinedInvisibilities); this comment does not restate it.
 //
 // Declared limit L1: the floor is the *adapter invocation*, not a compile -- this
 // fixture's `go` refuses to build, so the compile phase is not observable here, and
