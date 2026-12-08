@@ -1,13 +1,12 @@
 # Pi runtime payloads
 
-Pi (`@earendil-works/pi-coding-agent`, default `1.7.0`) and the two image-owned
-extension projects — the Claude bridge (`pi-claude-bridge`, default `0.13.1`) and
-the Antigravity provider (`pi-antigravity`, default `0.16.0`) — are **reviewed
-pnpm projects**, not npm projects. Each carries the same four inputs as dsh —
-`package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `pnpm-inputs.sha256`
-(digests of exactly the first three) — and all three are installed by the
-base-owned pnpm exactly `11.11.0` with scripts disabled. None carries an npm
-project lock any more.
+Pi (`@earendil-works/pi-coding-agent`, default `1.7.0`) and the image-owned
+Claude bridge extension project (`pi-claude-bridge`, default `0.13.1`) are
+**reviewed pnpm projects**, not npm projects. Each carries the same four inputs
+as dsh — `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`,
+`pnpm-inputs.sha256` (digests of exactly the first three) — and both are
+installed by the base-owned pnpm exactly `11.11.0` with scripts disabled. None
+carries an npm project lock any more.
 
 See `docs/adr/0011-pi-selected-shrinkwrap.md` for the route decisions, the
 family-shape and bin-mode reasoning, and the exact limits of the authenticity
@@ -26,20 +25,6 @@ policy defaults, the npmjs registry, a private HOME/XDG/store and
 * Bridge: `nodeLinker: hoisted`, `autoInstallPeers: false`, the same frozen
   settings, and exactly `ignoredOptionalDependencies:
   ['@anthropic-ai/claude-agent-sdk-*']`.
-* Antigravity: `nodeLinker: hoisted`, `autoInstallPeers: false`, the same frozen
-  settings, no omitted optional dependency (its `undici` runtime dependency is
-  real), and exactly one trust exception, `trustPolicyExclude:
-  ['pi-antigravity@0.11.0']`. That exception exists because `0.11.0` is published
-  without the provenance attestation every predecessor carries, so the reviewed
-  no-downgrade policy refuses it; `0.16.0` carries provenance, so the exception
-  stays scoped to `0.11.0` and no second entry was added. The operator accepted it on 2026-11-03 and
-  [ADR 0016](../../../docs/adr/0016-pi-antigravity-provider.md) records its
-  limits. A wildcard, a second entry or another version fails the Go workspace
-  policy, and the trap is closed for later bumps: a version that trips
-  `ERR_PNPM_TRUST_DOWNGRADE` again is a review stop. `0.16.0` also declares
-  `typebox` as a peer beside the two Pi packages; the workspace installs no peer,
-  so Pi's loader supplies the one instance and the layout oracle treats the
-  declaration as reviewed-unmet (a second typebox would be a review stop).
 
 Hoisted means *no private-store payload*: pnpm 11.11.0 still writes a
 metadata-only `node_modules/.pnpm/lock.yaml`, so the installer, the verifier and
@@ -82,15 +67,15 @@ Docker CMD. Registration probes are not authenticated session evidence.
   of the same name still fails) because the first real cold install reported them
   as unreachable packages.
 * Finished image: `script/test/standard-node-layout.py --consumer
-  pi|bridge|antigravity` reads an extracted virtual root with its own authored
+  pi|bridge` reads an extracted virtual root with its own authored
   expectations (family shape, generated bins, wrapper split, hoisted bridge
-  identity, SDK omission, the provider's one runtime dependency) and never
-  imports production JS. `standard-image.sh` runs it after extraction.
+  identity, SDK omission) and never imports production JS. `standard-image.sh`
+  runs it after extraction.
 
 | Module | Owns | Never owns |
 |---|---|---|
 | `import-shrinkwrap.mjs` | Authenticated archive data -> an npm-shaped project lock for `pnpm import`, plus the expectation-vs-import delta | Download, npm, YAML or duplicate-key parsing (`recipe-contract pnpm-json`), guessed hashes, an allowlist |
-| `archive.py` | Whole-archive preflight and bounded extraction, and the per-invocation rehash of a retained provider tarball | The head-of-line SRI check of a download, any network call |
+| `archive.py` | Whole-archive preflight and bounded extraction, and the per-invocation rehash of a retained tarball | The head-of-line SRI check of a download, any network call |
 | `installed-graph.mjs` | Lock-derived instances, dependency and bin-link expectations, non-following inventories, the reviewed family shapes | Reading identity out of `.pnpm` entry names, parsing YAML, trusting an installed link |
 | `check-installed-bytes.mjs` | `PREFIX SIBLING EXTRACTED_PACKAGE`: archive-versus-installed bytes, modes and derived links for every reachable sibling | Download, a caller allowlist, deriving expectations from the observed tree |
 | `check-runtime.mjs` | genai, protobufjs and (legacy) chord-context esbuild/native probes from the real installed resolution context | Installing, a script fallback, a version-threshold shape guess |
@@ -110,13 +95,12 @@ The bridge registers **17** models on the reviewed `0.13.1` payload beside Pi
 `1.7.0` and **12** beside the authenticated legacy `0.87.0` graph (measured
 2026-12-08; it enumerates the providers the selected Pi SDK ships), **14** on the
 `0.10.0` payload beside `1.5.0`, **14** on the `0.8.0` payload beside `1.4.0`,
-and **11** beside `0.87.0` with `0.10.0`; the planning investigation saw 12. The
-provider registers **8** beside 1.7.0 (`0.16.0`), **9** beside 0.87.0 (`0.16.0`),
-**8** beside each of 1.5.0 and 1.4.0 (`0.11.0`) and **9** beside 0.87.0
-(`0.11.0`).
+and **11** beside `0.87.0` with `0.10.0`; the planning investigation saw 12.
 The generic verifier keeps accepting one canonical positive
 `AGENT-VM-BRIDGE-REGISTERED models=N` with a non-empty count, and the focused
-harness records both measured counts per selection so a change is a review stop.
+harness records the measured count per selection so a change is a review stop.
+The image ships no Antigravity provider extension: a guest that wants Antigravity
+runs the `agy` CLI the image installs (ADR 0019).
 
 ## Preparation (changed or refreshed selections) — implemented and proven
 
@@ -146,11 +130,9 @@ does not name and a record entry this graph no longer produces. A version nobody
 reviewed therefore gets an empty record, and anything unexpected stops preparation
 before a pin.
 
-`bash images/tools/pi/prepare-lock.sh PREFIX VERSION [--refresh-lock]`,
-`bash images/tools/pi/bridge/prepare-lock.sh PREFIX VERSION [--refresh-lock]` and
-`bash images/tools/pi/antigravity/prepare-lock.sh PREFIX VERSION
-[--refresh-lock]` are the stable interfaces; the owning driver is
-`prepare-project.py`. An equal, unrefreshed request starts **zero** manager
+`bash images/tools/pi/prepare-lock.sh PREFIX VERSION [--refresh-lock]` and
+`bash images/tools/pi/bridge/prepare-lock.sh PREFIX VERSION [--refresh-lock]`
+are the stable interfaces; the owning driver is `prepare-project.py`. An equal, unrefreshed request starts **zero** manager
 processes (not even `--version`) and writes nothing. Anything else:
 
 * Pi, selected archive carries `npm-shrinkwrap.json`: synthesize the staged
@@ -158,17 +140,9 @@ processes (not even `--version`) and writes nothing. Anything else:
   compare the graph, then validate frozen and publish.
 * Pi, no shrinkwrap: resolve the exact selected version as an ordinary
   all-hashed graph and review the complete delta.
-* Bridge or Antigravity, ordinary build: fresh manifest/workspace, no old lock
-  seed. Explicit developer refresh (including of the equal selection) seeds the
+* Bridge, ordinary build: fresh manifest/workspace, no old lock seed.
+  Explicit developer refresh (including of the equal selection) seeds the
   existing pnpm lock and reports the full delta.
-
-The provider project's first creation has no npm baseline to adopt, so it used
-the driver's `bootstrap PROPOSAL VERSION` verb: the closed table supplies the
-manifest and workspace, the exact selection is resolved fresh under the same
-policy, the candidate is validated with the same no-predecessor
-`adoption-graph` verb `adopt` uses, and only then is it pinned, cold-frozen
-validated and published. It refuses a project that already has a lock; a
-published project is maintained by `prepare` like the other two.
 
 Publication is one `exec avm-pin publish` transaction over the four inputs and the
 central Dockerfile label, owned by the shared Go publisher (#262). Status 0 means
@@ -182,9 +156,8 @@ before candidate validation and never committed or copied.
 
 ## Upgrades and verification
 
-Upgrade with `bash images/tools/pi/upgrade-pi.sh VERSION`,
-`bash images/tools/pi/bridge/upgrade-bridge.sh VERSION` and
-`bash images/tools/pi/antigravity/upgrade-antigravity.sh VERSION`; each publishes
+Upgrade with `bash images/tools/pi/upgrade-pi.sh VERSION` and
+`bash images/tools/pi/bridge/upgrade-bridge.sh VERSION`; each publishes
 four inputs plus one central Dockerfile label in a single sequential transaction. Review
 every integrity entry, the selected archive's route (shrinkwrap or not), the
 family shape for the new selection, the bridge's unmet peers and SDK omission,
@@ -192,7 +165,7 @@ and the per-version dispatch list. See
 [CONTRIBUTING](../../../CONTRIBUTING.md#selection-ownership-and-maintenance).
 
 Suites: `bash script/test/pi-prepare-lock.sh`, `pi-install.sh`, `pi-verify.sh`,
-`pi-wrapper.sh`, `pi-bridge-install.sh`, `pi-antigravity-install.sh`,
+`pi-wrapper.sh`, `pi-bridge-install.sh`,
 `node script/test/pi-shrinkwrap.mjs`,
 `node script/test/pi-installed-bytes.mjs`,
 `python3 script/test/standard-node-layout.py --self-test`, and the focused

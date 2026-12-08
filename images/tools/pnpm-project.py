@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Shared pnpm project filesystem capabilities and handled-failure publication.
 
-Four consumers (dsh, Pi, Pi's Claude bridge and Pi's Antigravity provider) share
-one install/authorization boundary; a lock parser is deliberately not part of it.
+Three consumers (dsh, Pi and Pi's Claude bridge) share one
+install/authorization boundary; a lock parser is deliberately not part of it.
 Every consumer difference lives in the closed table below, so no caller can
 select a production path, a scratch parent or a manager route by argument or
 environment.
@@ -42,8 +42,8 @@ class Consumer:
     """One reviewed consumer's fixed production facts.
 
     Production paths are data here rather than a caller argument: a mutable
-    global or an argument-selected prefix would let any of the three callers
-    adopt another consumer's authority. `host_env` names the developer host
+    global or an argument-selected prefix would let any caller adopt another
+    consumer's authority. `host_env` names the developer host
     acquisition variables (`{host_env}_PNPM_PACKAGE|_PNPM_ARCHIVE|_NODE`); the
     production image owns the manager and refuses all three.
     """
@@ -67,8 +67,6 @@ CONSUMERS = {item.name: item for item in (
              'pi-', 'AGENT_VM_PI', Path('/tmp')),
     Consumer('bridge', Path('/opt/agent-vm/pi-packages'), None,
              'bridge-', 'AGENT_VM_BRIDGE', Path('/tmp')),
-    Consumer('antigravity', Path('/opt/agent-vm/pi-antigravity'), None,
-             'antigravity-', 'AGENT_VM_ANTIGRAVITY', Path('/tmp')),
 )}
 DSH = CONSUMERS['dsh']
 PRODUCTION = DSH.production_prefix
@@ -945,7 +943,6 @@ def remove_partial_install(capability):
 PI_GATE_DEFAULTS = {
     'pi': Path('/opt/agent-vm/pi'),
     'bridge': Path('/opt/agent-vm/pi-packages'),
-    'antigravity': Path('/opt/agent-vm/pi-antigravity'),
     'extensions': Path('/opt/agent-vm/pi-extensions'),
     'wrapper': Path('/usr/local/bin/pi'),
     'seed': Path('/opt/agent-vm/seed.d/20-pi-claude-bridge'),
@@ -964,7 +961,6 @@ class PiGateLayout:
     """Every slot the Pi feature owns, validated as one closed tuple."""
     pi: Path
     bridge: Path
-    antigravity: Path
     extensions: Path
     wrapper: Path
     seed: Path
@@ -975,7 +971,7 @@ class PiGateLayout:
 
     def json(self):
         return {name: str(getattr(self, name)) for name in
-                ('pi', 'bridge', 'antigravity', 'extensions', 'wrapper', 'seed',
+                ('pi', 'bridge', 'extensions', 'wrapper', 'seed',
                  'status_dir', 'contract')}
 
     @property
@@ -995,10 +991,9 @@ class PiAbsenceAuthorization:
     """Authority to retire the feature for one recognised curl absence.
 
     The inventory is finite and fixed by the layout: two regular leaves (the
-    warning wrapper and the seed hook), three owned directory roots (extensions,
-    the bridge payload and the Antigravity payload) and one atomic bridge status
-    record. The Pi status record is preserved, because it is the evidence that
-    authorises this work.
+    warning wrapper and the seed hook), two owned directory roots (extensions and
+    the bridge payload) and one atomic bridge status record. The Pi status record
+    is preserved, because it is the evidence that authorises this work.
     """
     layout: PiGateLayout
     code: str
@@ -1026,7 +1021,7 @@ def _slot(value):
     return path
 
 
-def authorize_pi_gate_layout(*, pi, bridge, antigravity, extensions, wrapper, seed,
+def authorize_pi_gate_layout(*, pi, bridge, extensions, wrapper, seed,
                              status_dir, contract=None, consumer='pi'):
     """Authorize the one closed tuple the absence decision may inspect.
 
@@ -1046,8 +1041,8 @@ def authorize_pi_gate_layout(*, pi, bridge, antigravity, extensions, wrapper, se
         # unauthorized value fails there rather than silently taking effect.
         os.environ['AGENT_VM_CONTRACT_DIR'] = str(contract)
     slots = {}
-    for name in ('pi', 'bridge', 'antigravity', 'extensions', 'wrapper', 'seed', 'status_dir'):
-        slots[name] = _slot({'pi': pi, 'bridge': bridge, 'antigravity': antigravity,
+    for name in ('pi', 'bridge', 'extensions', 'wrapper', 'seed', 'status_dir'):
+        slots[name] = _slot({'pi': pi, 'bridge': bridge,
                              'extensions': extensions, 'wrapper': wrapper, 'seed': seed,
                              'status_dir': status_dir}[name])
     productions = [slots[name] == PI_GATE_DEFAULTS[name] for name in slots]
@@ -1077,7 +1072,7 @@ def authorize_pi_gate_layout(*, pi, bridge, antigravity, extensions, wrapper, se
     for name in ('wrapper', 'seed'):
         if os.path.lexists(slots[name]):
             regular(slots[name])
-    return PiGateLayout(slots['pi'], slots['bridge'], slots['antigravity'], slots['extensions'],
+    return PiGateLayout(slots['pi'], slots['bridge'], slots['extensions'],
                         slots['wrapper'], slots['seed'], status, directory, root, production)
 
 
@@ -1204,7 +1199,7 @@ def retire_absent_pi(authorization):
         regular(path)
         info = path.lstat()
         inventory.append(('leaf', path, (info.st_dev, info.st_ino)))
-    for name in ('extensions', 'bridge', 'antigravity'):
+    for name in ('extensions', 'bridge'):
         path = getattr(layout, name)
         if not os.path.lexists(path):
             continue
@@ -1442,7 +1437,6 @@ def main(consumer=None):
     gate = sub.add_parser('pi-gate-entry')
     gate.add_argument('--pi-prefix', required=True)
     gate.add_argument('--bridge-prefix', required=True)
-    gate.add_argument('--antigravity-prefix', required=True)
     gate.add_argument('--extension-root', required=True)
     gate.add_argument('--wrapper', required=True)
     gate.add_argument('--seed', required=True)
@@ -1487,7 +1481,6 @@ def main(consumer=None):
     elif verb == 'pi-gate-entry':
         layout = authorize_pi_gate_layout(
             pi=options['pi_prefix'], bridge=options['bridge_prefix'],
-            antigravity=options['antigravity_prefix'],
             extensions=options['extension_root'], wrapper=options['wrapper'],
             seed=options['seed'], status_dir=options['status_dir'],
             contract=options['contract_dir'], consumer=profile)
