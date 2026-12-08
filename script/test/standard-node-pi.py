@@ -108,9 +108,11 @@ MODERN_ABSENT = ('@earendil-works/chord', 'esbuild')
 # 2026-10-28, linux/arm64) registered 14. The same bridge payload beside the
 # authenticated legacy Pi 0.87.0 graph registered 11: the bridge enumerates the
 # providers the selected Pi SDK ships, and 0.87.0 ships an older, smaller catalog.
-# The 1.7.0 + 0.13.1 pair registered 17 (measured 2026-12-08), the 1.5.0 + 0.10.0
-# pair 14 and the 0.87.0 + 0.10.0 pair 11, both measured on linux/arm64 on 2026-11-13 (the second pair is what the
-# changed-selection leg installs: a changed Pi beside the committed bridge).
+# The 1.7.0 + 0.13.1 pair registered 17 and the legacy 0.87.0 + 0.13.1 pair 12,
+# both measured 2026-12-08; the second pair is what the changed-selection leg
+# installs: a changed Pi beside the committed bridge. The 1.5.0 + 0.10.0 pair
+# registered 14 and the 0.87.0 + 0.10.0 pair 11, measured on linux/arm64 on
+# 2026-11-13.
 # Both numbers are measurements of a verified graph (the byte proof and the
 # independent shrinkwrap comparison pass in the same run), recorded here so a
 # *change* still fails: an unknown pair or a different count is a stop for review,
@@ -118,18 +120,21 @@ MODERN_ABSENT = ('@earendil-works/chord', 'esbuild')
 # is not the proof -- `resolution_leg` pins the resolved bridge and SDK directories
 # -- so keying this table by the Pi version only would let a bridge bump inherit a
 # number nobody measured.
-BRIDGE_MODELS = {('1.7.0', '0.13.1'): 17, ('1.5.0', '0.10.0'): 14, ('1.4.0', '0.8.0'): 14,
+BRIDGE_MODELS = {('1.7.0', '0.13.1'): 17, ('0.87.0', '0.13.1'): 12,
+                  ('1.5.0', '0.10.0'): 14, ('1.4.0', '0.8.0'): 14,
                   ('0.87.0', '0.10.0'): 11, ('0.87.0', '0.8.0'): 11}
 # The provider's registered catalog, measured on each reviewed payload beside its
-# Pi selection: 8 beside 1.7.0 (0.16.0, measured 2026-12-08), 8 beside 1.5.0
-# (0.11.0), 8 beside 1.4.0 and 9 beside 0.87.0. The count follows the selected Pi SDK's own model catalog, exactly as
+# Pi selection: 8 beside 1.7.0 and 9 beside 0.87.0 for 0.16.0 (measured
+# 2026-12-08), 8 beside 1.5.0 (0.11.0), 8 beside 1.4.0 and 9 beside 0.87.0 for
+# 0.11.0. The count follows the selected Pi SDK's own model catalog, exactly as
 # the bridge's does (14 versus 11), so it is a per-selection measurement and never
 # a constant.
 # It is an independent expectation authored from those measurements, never
 # derived from the installed tree; a different number is a review stop
 # (ADR 0016).
-PROVIDER_MODELS = {('1.7.0', '0.16.0'): 8, ('1.5.0', '0.11.0'): 8,
-                    ('1.4.0', '0.11.0'): 8, ('0.87.0', '0.11.0'): 9}
+PROVIDER_MODELS = {('1.7.0', '0.16.0'): 8, ('0.87.0', '0.16.0'): 9,
+                    ('1.5.0', '0.11.0'): 8, ('1.4.0', '0.11.0'): 8,
+                    ('0.87.0', '0.11.0'): 9}
 # The three reviewed representation normalisations of the authenticated 0.87.0
 # shrinkwrap -> pnpm import conversion (ADR 0011, pending operator acceptance).
 # They are named explicitly so any *new* delta fails instead of averaging in.

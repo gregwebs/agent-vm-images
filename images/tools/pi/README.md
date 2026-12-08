@@ -107,12 +107,13 @@ is a shared leaf its core/ai siblings import; 1.4.0's
 ## Registered catalog (measured, not inherited)
 
 The bridge registers **17** models on the reviewed `0.13.1` payload beside Pi
-`1.7.0` (measured 2026-12-08), **14** on the `0.10.0` payload beside `1.5.0`,
-**14** on the `0.8.0` payload beside `1.4.0`, and **11** beside the
-authenticated legacy `0.87.0` graph (it enumerates
- the providers the selected Pi SDK ships); the planning investigation saw 12. The
-provider registers **8** beside 1.7.0 (`0.16.0`), **8** beside each of 1.5.0 and
-1.4.0 (`0.11.0`) and **9** beside 0.87.0.
+`1.7.0` and **12** beside the authenticated legacy `0.87.0` graph (measured
+2026-12-08; it enumerates the providers the selected Pi SDK ships), **14** on the
+`0.10.0` payload beside `1.5.0`, **14** on the `0.8.0` payload beside `1.4.0`,
+and **11** beside `0.87.0` with `0.10.0`; the planning investigation saw 12. The
+provider registers **8** beside 1.7.0 (`0.16.0`), **9** beside 0.87.0 (`0.16.0`),
+**8** beside each of 1.5.0 and 1.4.0 (`0.11.0`) and **9** beside 0.87.0
+(`0.11.0`).
 The generic verifier keeps accepting one canonical positive
 `AGENT-VM-BRIDGE-REGISTERED models=N` with a non-empty count, and the focused
 harness records both measured counts per selection so a change is a review stop.

@@ -432,6 +432,8 @@ def fake_docker(args):
                 else:
                     models = ('17' if (version, state.get('bridge_version')) ==
                               ('1.7.0', '0.13.1') else
+                              '12' if (version, state.get('bridge_version')) ==
+                              ('0.87.0', '0.13.1') else
                               '14' if (version, state.get('bridge_version')) in
                               (('1.5.0', '0.10.0'), ('1.4.0', '0.8.0')) else '11')
                     if case == 'wrong-registration':
