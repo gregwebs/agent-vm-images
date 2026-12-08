@@ -71,6 +71,11 @@ func npm(arguments []string) (int, error) {
 		tags.Set("next", orderedjson.Value("0.1.5-rc.1"))
 		reply.Set("dist-tags", tags)
 		reply.Set("versions", []orderedjson.Value{orderedjson.Value("0.1.5-rc.1"), orderedjson.Value("0.1.5-rc.2")})
+		// Long past the cooldown cutoff, so the resolver selects the `latest` tag.
+		times := orderedjson.New()
+		times.Set("0.1.5-rc.1", orderedjson.Value("2020-01-01T00:00:00.000Z"))
+		times.Set("0.1.5-rc.2", orderedjson.Value("2020-01-02T00:00:00.000Z"))
+		reply.Set("time", times)
 		fmt.Println(string(orderedjson.Compact(reply)))
 	case eventlog.RoleMetadata:
 		selection := arguments[1]
@@ -97,8 +102,8 @@ func npm(arguments []string) (int, error) {
 // neither of the two shapes is recorded without a role and refused: the fixture
 // must not guess what an unrecognised call meant.
 func npmRole(arguments []string) (eventlog.Role, bool) {
-	if len(arguments) == 5 && arguments[0] == "view" && arguments[2] == "dist-tags" &&
-		arguments[3] == "versions" && arguments[4] == "--json" {
+	if len(arguments) == 6 && arguments[0] == "view" && arguments[2] == "dist-tags" &&
+		arguments[3] == "versions" && arguments[4] == "time" && arguments[5] == "--json" {
 		return eventlog.RoleDistTags, true
 	}
 	if len(arguments) == 6 && arguments[0] == "view" && arguments[2] == "version" &&

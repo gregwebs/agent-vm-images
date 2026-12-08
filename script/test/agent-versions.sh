@@ -85,6 +85,19 @@ fail() {
     exit 1
 }
 
+# Print an ISO-8601 UTC timestamp DAYS ago (plus optional HOURS), portable to
+# GNU and BSD date. The cooldown fixtures are far from the 7-day boundary (20
+# days old, 1 hour old), so a run cannot race the cutoff.
+iso_ago() { # $1 days, $2 hours
+    local seconds=$(( $1 * 86400 + ${2:-0} * 3600 )) epoch
+    epoch=$(( $(date -u +%s) - seconds ))
+    if date -u -d "@$epoch" +%Y-%m-%dT%H:%M:%SZ >/dev/null 2>&1; then
+        date -u -d "@$epoch" +%Y-%m-%dT%H:%M:%SZ
+    else
+        date -u -r "$epoch" +%Y-%m-%dT%H:%M:%SZ
+    fi
+}
+
 # The Claude writer is a compiled binary behind a `.sh` wrapper, so the fixture
 # environment needs the Go toolchain and one build cache shared by every case: a
 # per-case HOME would otherwise recompile the module from scratch each time.
@@ -142,9 +155,33 @@ cat >"$STUB_BIN/npm" <<'SH'
 set -euo pipefail
 printf '%s\n' "$*" >>"${STUB_LOG:-/dev/null}"
 [[ "${STUB_NPM_FAIL:-}" == 1 ]] && exit 1
+# cooldown_doc emits the registry document the cooldown step reads. The default
+# publishes only the ceiling, long ago, so the ceiling is selected unchanged; a
+# case that needs a fresh release sets a STUB_<TOOL>_TIME map instead.
+cooldown_doc() { # $1 tool, $2 ceiling
+    local override
+    case "$1" in
+        codex) override=${STUB_CODEX_TIME:-} ;;
+        opencode) override=${STUB_OPENCODE_TIME:-} ;;
+        claude) override=${STUB_CLAUDE_TIME:-} ;;
+        copilot) override=${STUB_COPILOT_TIME:-} ;;
+    esac
+    if [ -n "$override" ]; then
+        printf '%s' "$override" | jq -c '{versions: keys_unsorted, time: .}'
+    else
+        jq -cn --arg v "$2" '{versions: [$v], time: {($v): "2020-01-01T00:00:00.000Z"}}'
+    fi
+}
 case "$*" in
     'view @opencode/cli dist-tags.latest') printf '%s\n' "${STUB_OPENCODE-}" ;;
     'view @github/copilot dist-tags.latest') printf '%s\n' "${STUB_COPILOT-}" ;;
+    'view @openai/codex versions time --json')
+        ceiling=$(printf '%s' "${STUB_CODEX-}" | jq -r '.tag_name // empty' 2>/dev/null | sed -e 's/^rust-v//' -e 's/^v//' || true)
+        cooldown_doc codex "$ceiling"
+        ;;
+    'view @opencode/cli versions time --json') cooldown_doc opencode "${STUB_OPENCODE-}" ;;
+    'view @anthropic-ai/claude-code versions time --json') cooldown_doc claude "${STUB_CLAUDE-}" ;;
+    'view @github/copilot versions time --json') cooldown_doc copilot "${STUB_COPILOT-}" ;;
     *) exit 1 ;;
 esac
 SH
@@ -376,6 +413,7 @@ new_case() {
     STUB_CLAUDE="$FIXTURE_OLD_CLAUDE"
     STUB_COPILOT="$DEFAULT_COPILOT"
     unset STUB_ROLLBACK_FAIL STUB_CURL_FAIL STUB_NPM_FAIL GH_TOKEN GITHUB_ACTIONS GITHUB_OUTPUT STUB_CP_FAIL_DEST
+    unset STUB_CODEX_TIME STUB_OPENCODE_TIME STUB_CLAUDE_TIME STUB_COPILOT_TIME
     : >"$CASE/log"
     : >"$CASE/stderr"
     SERVED_CODEX_RELEASE="$DEFAULT_CODEX_RELEASE"
@@ -455,6 +493,10 @@ run_agent_versions() {
         "STUB_OPENCODE=${STUB_OPENCODE-}" \
         "STUB_CLAUDE=${STUB_CLAUDE-}" \
         "STUB_COPILOT=${STUB_COPILOT-}" \
+        "STUB_CODEX_TIME=${STUB_CODEX_TIME-}" \
+        "STUB_OPENCODE_TIME=${STUB_OPENCODE_TIME-}" \
+        "STUB_CLAUDE_TIME=${STUB_CLAUDE_TIME-}" \
+        "STUB_COPILOT_TIME=${STUB_COPILOT_TIME-}" \
         "STUB_AGY_AMD64=${STUB_AGY_AMD64-}" \
         "STUB_AGY_ARM64=${STUB_AGY_ARM64-}" \
         "STUB_CURL_FAIL=${STUB_CURL_FAIL-}" \
@@ -733,6 +775,42 @@ grep -q "^ARG AGENT_VERSION_CODEX=${FIXTURE_OLD_CODEX}$" "$FIXTURE_ROOT/images/s
 # The no-op is byte-identical, not merely quiet: the agy closure the writer
 # recomputed is the committed one, file for file.
 assert_agy_unchanged
+
+# --- release cooldown: a same-day release is not adopted -------------------
+# The channel still resolves its current release (GitHub for codex, npm's
+# `latest` for copilot); the selected version is the newest one at or below it
+# that npm has published for at least AGENT_VM_RELEASE_COOLDOWN_DAYS. A channel
+# whose whole history is too fresh fails instead of adopting it.
+
+new_case codex-cooldown
+STUB_CODEX_TIME="$(jq -cn --arg old "$(iso_ago 20)" --arg fresh "$(iso_ago 0 1)" \
+    '{ "0.29.9": $old, "0.30.0": $fresh }')"
+# The writer is asked for the cooled selection, so its served release is the
+# committed one; the fresh 0.30.0 exists upstream but must not be selected.
+SERVED_CODEX_RELEASE="$FIXTURE_OLD_CODEX"
+write_codex_assets "$SERVED_CODEX_RELEASE"
+run_agent_versions
+[[ $RUN_STATUS -eq 0 ]] || fail "a cooled run must succeed: $RUN_STDERR"
+assert_not_contains "$RUN_OUTPUT" "rust-v0.30.0"
+grep -q "^ARG AGENT_VERSION_CODEX=${FIXTURE_OLD_CODEX}$" "$FIXTURE_ROOT/images/standard/Dockerfile" \
+    || fail "a fresh codex release must not be pinned"
+
+new_case copilot-cooldown
+STUB_COPILOT='1.0.2'
+STUB_COPILOT_TIME="$(jq -cn --arg old "$(iso_ago 20)" --arg fresh "$(iso_ago 0 1)" \
+    '{ "1.0.1": $old, "1.0.2": $fresh }')"
+run_agent_versions
+[[ $RUN_STATUS -eq 0 ]] || fail "a cooled run must succeed: $RUN_STDERR"
+assert_contains "$RUN_OUTPUT" "copilot ${FIXTURE_OLD_COPILOT} -> 1.0.1"
+assert_not_contains "$RUN_OUTPUT" "copilot ${FIXTURE_OLD_COPILOT} -> 1.0.2"
+assert_arg_rewritten copilot 1.0.1
+
+new_case cooldown-no-eligible-release
+STUB_OPENCODE_TIME="$(jq -cn --arg fresh "$(iso_ago 0 1)" '{ "2.2.3": $fresh }')"
+run_agent_versions
+assert_status_fail
+assert_contains "$RUN_COMBINED" "no @opencode/cli release at or below 2.2.3 is at least 7 days old"
+assert_all_args_unchanged
 
 # --- HTTP-200-but-garbage / malformed values, per tool ----------------------
 

@@ -25,8 +25,9 @@ usage() {
     cat <<EOF
 Usage: bash images/tools/pi/bridge/upgrade-bridge.sh [VERSION]
 
-Pin ${PACKAGE} to VERSION, an exact version or a dist-tag (default: the
-registry's \`latest\` dist-tag), and publish package.json, pnpm-lock.yaml,
+Pin ${PACKAGE} to VERSION, an exact version or a dist-tag. The default is the
+registry's \`latest\` dist-tag cooled by AGENT_VM_RELEASE_COOLDOWN_DAYS (7), so a
+same-day release is never adopted implicitly. Publishes package.json, pnpm-lock.yaml,
 pnpm-workspace.yaml, pnpm-inputs.sha256 and the central Dockerfile LABEL.
 EOF
 }

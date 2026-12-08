@@ -19,6 +19,13 @@
 #   - claude:   downloads.claude.ai native channel `/latest` -> bare `<semver>`
 #   - copilot:  npm `@github/copilot` latest -> bare `<semver>`
 #   - agy:      Google's per-architecture updater manifest -> bare `<semver>`
+# Each resolved version but agy's is then cooled by
+# AGENT_VM_RELEASE_COOLDOWN_DAYS (7, in npm-pin.sh): the newest version at or
+# below the channel's current release that npm published at least that long ago,
+# so a same-day release is not adopted. Codex and claude keep their own release
+# channel as the ceiling (the GitHub release and the native channel); npm supplies
+# only the publish dates. agy is exempt because its updater manifest names only
+# the current release and its writer refuses any other selection (ADR 0018).
 # dsh and pi are lock-backed layers with EMPTY version ARGs; their pins (and
 # generated LABEL fallbacks) are bumped by images/tools/{dsh,pi}/upgrade-*.sh.
 #
@@ -58,7 +65,10 @@ Usage: script/build/agent-versions.sh --write [--cosign /abs/cosign] [--repo-roo
 
 --write   resolve the current upstream release of each single-slot installer
           block and stage the reviewed exact default in the owning Dockerfile.
-          For codex this additionally resolves, verifies and preflights both
+          Codex, opencode, claude and copilot adopt the newest release that has
+          been published for at least AGENT_VM_RELEASE_COOLDOWN_DAYS (7); agy is
+          exempt and follows its updater manifest, which names only the current
+          release. For codex this additionally resolves, verifies and preflights both
           maintained Linux payloads and publishes the pin, its evidence and the
           Codex ARG as one transaction; for agy it requires Google's updater
           manifest to name that release and both channels to corroborate the
@@ -297,12 +307,30 @@ raw_agy_arm64="$(curl -fsSL "$agy_manifest/linux_arm64.json" | jq -r .version)" 
 [ "$raw_agy_amd64" = "$raw_agy_arm64" ] \
     || fail "agy manifests disagree: amd64 names '${raw_agy_amd64}', arm64 names '${raw_agy_arm64}'"
 
-# Resolve EVERY value before touching a file.
-codex="$(canonicalize codex "$raw_codex")"
-opencode="$(canonicalize opencode "$raw_opencode")"
-claude="$(canonicalize claude "$raw_claude")"
-copilot="$(canonicalize copilot "$raw_copilot")"
+# Resolve EVERY value before touching a file. The first canonicalize turns each
+# channel's current release into the tool's grammar; the cooldown step then
+# selects the newest version at or below it that npm has published for at least
+# AGENT_VM_RELEASE_COOLDOWN_DAYS. A channel value the owning grammar refuses is
+# still a hard failure before any registry date query.
+codex_ceiling="$(canonicalize codex "$raw_codex")"
+opencode_ceiling="$(canonicalize opencode "$raw_opencode")"
+claude_ceiling="$(canonicalize claude "$raw_claude")"
+copilot_ceiling="$(canonicalize copilot "$raw_copilot")"
 agy="$(canonicalize agy "$raw_agy_amd64")"
+
+codex_cooled="$(npm_cooldown_version @openai/codex "${codex_ceiling#rust-v}")" \
+    || fail "codex cooldown selection failed"
+opencode_cooled="$(npm_cooldown_version @opencode/cli "${opencode_ceiling#v}")" \
+    || fail "opencode cooldown selection failed"
+claude_cooled="$(npm_cooldown_version @anthropic-ai/claude-code "$claude_ceiling")" \
+    || fail "claude cooldown selection failed"
+copilot_cooled="$(npm_cooldown_version @github/copilot "$copilot_ceiling")" \
+    || fail "copilot cooldown selection failed"
+
+codex="$(canonicalize codex "rust-v${codex_cooled}")"
+opencode="$(canonicalize opencode "$opencode_cooled")"
+claude="$(canonicalize claude "$claude_cooled")"
+copilot="$(canonicalize copilot "$copilot_cooled")"
 
 tool_arg() { # $1 = tool -> ARG name
     case "$1" in

@@ -35,7 +35,9 @@ instead of apt or setup-script inputs (see
 [ADR 0006](docs/adr/0006-third-party-artifact-pins.md)), and the optional Claude
 plugins remain owned by [#101](https://github.com/gregwebs/agent-vm-images/issues/101).
 Committed agent selections, locks and reviewed installer snapshots are not
-silently refreshed.
+silently refreshed. A maintenance bump cools every floating selection by seven
+days ([ADR 0018](docs/adr/0018-release-cooldown.md)); agy is exempt because its
+updater manifest names only the current release.
 
 ## Clone and build
 
@@ -203,6 +205,7 @@ neither file, and a user's own `~/.bashrc` or `~/.zshrc` is read after them.
 - [The agy hash-only artifact pin](docs/adr/0012-agy-hash-only-artifact-pin.md)
 - [Runtime network requests declared as labels](docs/adr/0014-image-network-requests.md)
 - [The image-owned Pi Antigravity provider](docs/adr/0016-pi-antigravity-provider.md)
+- [Seven-day release cooldown](docs/adr/0018-release-cooldown.md)
 - [Installer security, locks and runtime payloads](images/tools/README.md)
 - [Layout, migration manifest and staged ownership](docs/image-source-ownership.md)
 

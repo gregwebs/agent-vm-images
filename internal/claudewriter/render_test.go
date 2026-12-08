@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -129,7 +130,7 @@ func TestPayloadDeltaNamesEveryTransition(t *testing.T) {
 		"manifest     sha256 " + pin.Manifest.SHA256,
 		"abc -> def",
 		"2026-11-05 -> 2026-11-20",
-		before.SHA256 + " 340226576 B -> " + after.SHA256 + " 99 B",
+		before.SHA256 + " " + strconv.FormatInt(before.Size, 10) + " B -> " + after.SHA256 + " 99 B",
 	} {
 		if !strings.Contains(delta, needle) {
 			t.Errorf("the delta does not mention %q:\n%s", needle, delta)

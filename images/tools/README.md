@@ -21,17 +21,17 @@ Node 22, base-owned pnpm, fetch/diagnostic facilities, explicit optional trust a
 
 | Label suffix | Docker ARG | Committed selection / spelling |
 |---|---|---|
-| codex | AGENT_VERSION_CODEX | rust-v0.163.0 / rust-vPINSELECTED (see [Codex payload closure](codex/vendor/README.md)) |
+| codex | AGENT_VERSION_CODEX | rust-v0.172.0 / rust-vPINSELECTED (see [Codex payload closure](codex/vendor/README.md)) |
 | opencode | AGENT_VERSION_OPENCODE | v2.1.4 / v2.SEMVER |
-| claude | AGENT_VERSION_CLAUDE | 2.1.319 / SEMVER (pin-selected, see [ADR 0013](../../docs/adr/0013-claude-native-payload-pin.md)) |
-| copilot | AGENT_VERSION_COPILOT | 1.0.106 / SEMVER |
-| agy | AGENT_VERSION_AGY | 1.4.11 / X.Y.Z (pin-selected, see [ADR 0012](../../docs/adr/0012-agy-hash-only-artifact-pin.md)) |
-| dsh | AGENT_VERSION_DSH | manifest 0.2.1-rc.5 / SEMVER |
+| claude | AGENT_VERSION_CLAUDE | 2.1.333 / SEMVER (pin-selected, see [ADR 0013](../../docs/adr/0013-claude-native-payload-pin.md)) |
+| copilot | AGENT_VERSION_COPILOT | 1.0.117 / SEMVER |
+| agy | AGENT_VERSION_AGY | 1.5.25 / X.Y.Z (pin-selected, see [ADR 0012](../../docs/adr/0012-agy-hash-only-artifact-pin.md)) |
+| dsh | AGENT_VERSION_DSH | manifest 0.2.2-rc.5 / SEMVER |
 | pnpm (inherited base) | AGENT_VERSION_PNPM (compatibility only) | base pin.json 11.11.0 / SEMVER |
-| pi | AGENT_VERSION_PI | manifest 1.5.0 / SEMVER |
-| opencode-claude | AGENT_VERSION_OPENCODE_CLAUDE | plugin manifest 1.7.0 / SEMVER |
-| pi-claude-bridge | AGENT_VERSION_PI_CLAUDE_BRIDGE | bridge manifest 0.10.0 / SEMVER |
-| pi-antigravity | AGENT_VERSION_PI_ANTIGRAVITY | provider manifest 0.11.0 / SEMVER |
+| pi | AGENT_VERSION_PI | manifest 1.7.0 / SEMVER |
+| opencode-claude | AGENT_VERSION_OPENCODE_CLAUDE | plugin manifest 1.4.1 / SEMVER |
+| pi-claude-bridge | AGENT_VERSION_PI_CLAUDE_BRIDGE | bridge manifest 0.13.1 / SEMVER |
+| pi-antigravity | AGENT_VERSION_PI_ANTIGRAVITY | provider manifest 0.16.0 / SEMVER |
 
 Single-slot defaults are exact nonempty ARGs; empty values, dist-tags, ranges,
 URLs and malformed versions fail before network access. Locked slots have empty
@@ -186,8 +186,8 @@ Installation disables lifecycle scripts (`--ignore-scripts` on every
 preparation and install argv), so no package script ever runs. The ledger's
 inspection of the *migration* graph showed the then-selected identities would
 only fetch prebuilds, restore mode bits or write metadata; that inspection is as
-of `c33ab9b` and was not repeated for the `0.2.1-rc.5` identities (`koffi@3.1.1`,
-`@google/genai@2.21.0`, `dsh-subprocess-local@0.2.1-rc.5`), whose safety rests on
+of `c33ab9b` and was not repeated for the `0.2.2-rc.5` identities (`koffi@3.1.1`,
+`@google/genai@3.6.1`, `dsh-subprocess-local@0.2.2-rc.5`), whose safety rests on
 `--ignore-scripts` plus the arm64 runtime probes rather than on an inspected
 payload. The dsh gate checks nonempty
 exact output: `import.meta.main` is undefined on Node older than 22.19, where dsh

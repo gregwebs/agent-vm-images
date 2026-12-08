@@ -188,3 +188,34 @@ The decisions above are unchanged; what moved is where they are written down.
   Go's `archive/tar`: the raw 512-byte walk that bounds GNU/PAX metadata runs before
   the parser, exactly as it did, because a bound that walks the blocks differently
   from the parser is not a bound.
+
+## Amended by 0018 (2026-12-08): the `execServer` member
+
+The releases after `rust-v0.163.0` declare one more package-metadata key,
+`execServer`, which names `bin/codex-exec-server`. The policy section of
+[image input policy](../image-input-policy.md#codex-standalone-payloads) had
+recorded that key as the reason the selection stopped at `rust-v0.163.0`; the
+review has now accepted it, which is what lets the cooled selection
+(`rust-v0.172.0`, ADR 0018) be installed.
+
+- The closed metadata key set gains `execServer`, and its value must equal
+  `bin/codex-exec-server` (`internal/codexpin.PackageExecServer`). An unlisted key
+  and a different value are both refusals.
+- `RequiredExecutables` gains that path. The preflight now requires a regular,
+  executable member there, beside the entrypoint and the code-mode host.
+- The vendored installer needs no change: it already extracts the whole package
+  archive and links only `bin/codex`, so the companion binary stays in the same
+  release directory codex resolves from.
+- The pin's `package` block does not repeat the field. The archive digest
+  authenticates the metadata bytes and the preflight re-validates them, so a
+  second copy in `pin.json` would be a second truth.
+- The fixture builders (`internal/codexpin`, `script/test/pinsuite/codex`) carry
+  the member and the metadata key, so a package that omits either fails before
+  extraction.
+- The vendored installer snapshot is refreshed to the selected release's
+  `install.sh` and `install.patch` is regenerated against it. That addresses the
+  second half of #165: after `rust-v0.163.0` upstream added release-metadata
+  parsing and a standalone-release cleanup/prune block, which the regenerated
+  patch removes along with the lookups the reviewed runnable script never had.
+  The runnable behavior is unchanged; the snapshot is provenance and is never
+  executed.

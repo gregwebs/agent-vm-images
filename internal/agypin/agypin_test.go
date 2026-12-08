@@ -2,6 +2,8 @@ package agypin
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -146,35 +148,45 @@ func TestSelectionIsTheCommittedPin(t *testing.T) {
 		}
 	}
 
-	version, err := CheckSelection(directory, "1.4.11", "amd64")
+	// The selection is the committed one, whatever the last reviewed bump made
+	// it: the case must not go stale behind a version literal.
+	var document struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(committed, &document); err != nil {
+		t.Fatalf("cannot parse the committed pin: %s", err)
+	}
+	pinned := document.Version
+
+	version, err := CheckSelection(directory, pinned, "amd64")
 	if err != nil {
 		t.Fatalf("the committed selection was refused: %s", err)
 	}
-	if version.String() != "1.4.11" {
+	if version.String() != pinned {
 		t.Errorf("the committed pin selects %s", version)
 	}
 
 	for _, arch := range []string{"amd64", "arm64"} {
-		if _, err := CheckSelection(directory, "1.4.11", arch); err != nil {
+		if _, err := CheckSelection(directory, pinned, arch); err != nil {
 			t.Errorf("%s was refused: %s", arch, err)
 		}
 	}
 	for _, arch := range []string{"x86_64", "aarch64", ""} {
-		if _, err := CheckSelection(directory, "1.4.11", arch); err == nil ||
+		if _, err := CheckSelection(directory, pinned, arch); err == nil ||
 			!strings.Contains(err.Error(), "unsupported architecture") {
 			t.Errorf("architecture %q reported %v", arch, err)
 		}
 	}
-	if _, err := CheckSelection(directory, "1.4.10", "amd64"); err == nil ||
-		!strings.Contains(err.Error(), "selects 1.4.11, not 1.4.10") {
+	if _, err := CheckSelection(directory, "0.0.0", "amd64"); err == nil ||
+		!strings.Contains(err.Error(), fmt.Sprintf("selects %s, not 0.0.0", pinned)) {
 		t.Errorf("an unpinned version reported %v", err)
 	}
-	if _, err := CheckSelection(directory, "v1.4.11", "amd64"); err == nil ||
+	if _, err := CheckSelection(directory, "v"+pinned, "amd64"); err == nil ||
 		!strings.Contains(err.Error(), "not an exact agy version") {
 		t.Errorf("a malformed version reported %v", err)
 	}
 	missing := filepath.Join(t.TempDir(), "absent")
-	if _, err := CheckSelection(missing, "1.4.11", "amd64"); err == nil ||
+	if _, err := CheckSelection(missing, pinned, "amd64"); err == nil ||
 		!strings.Contains(err.Error(), "not readable") {
 		t.Errorf("a missing pin reported %v", err)
 	}

@@ -10,7 +10,7 @@
 # content pin, so an arbitrary exact version is not installable and a second
 # unshipped pin closure would be a second truth. `-` means "one committed
 # selection, no alternate".
-codex	rust-v0.163.0	-
-agy	1.4.11	-
+codex	rust-v0.172.0	-
+agy	1.5.25	-
 opencode	v2.1.4	v2.0.29
-claude	2.1.319	-
+claude	2.1.333	-

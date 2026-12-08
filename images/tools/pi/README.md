@@ -1,8 +1,8 @@
 # Pi runtime payloads
 
-Pi (`@earendil-works/pi-coding-agent`, default `1.5.0`) and the two image-owned
-extension projects — the Claude bridge (`pi-claude-bridge`, default `0.10.0`) and
-the Antigravity provider (`pi-antigravity`, default `0.11.0`) — are **reviewed
+Pi (`@earendil-works/pi-coding-agent`, default `1.7.0`) and the two image-owned
+extension projects — the Claude bridge (`pi-claude-bridge`, default `0.13.1`) and
+the Antigravity provider (`pi-antigravity`, default `0.16.0`) — are **reviewed
 pnpm projects**, not npm projects. Each carries the same four inputs as dsh —
 `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `pnpm-inputs.sha256`
 (digests of exactly the first three) — and all three are installed by the
@@ -31,11 +31,15 @@ policy defaults, the npmjs registry, a private HOME/XDG/store and
   real), and exactly one trust exception, `trustPolicyExclude:
   ['pi-antigravity@0.11.0']`. That exception exists because `0.11.0` is published
   without the provenance attestation every predecessor carries, so the reviewed
-  no-downgrade policy refuses it; the operator accepted it on 2026-11-03 and
+  no-downgrade policy refuses it; `0.16.0` carries provenance, so the exception
+  stays scoped to `0.11.0` and no second entry was added. The operator accepted it on 2026-11-03 and
   [ADR 0016](../../../docs/adr/0016-pi-antigravity-provider.md) records its
   limits. A wildcard, a second entry or another version fails the Go workspace
   policy, and the trap is closed for later bumps: a version that trips
-  `ERR_PNPM_TRUST_DOWNGRADE` again is a review stop.
+  `ERR_PNPM_TRUST_DOWNGRADE` again is a review stop. `0.16.0` also declares
+  `typebox` as a peer beside the two Pi packages; the workspace installs no peer,
+  so Pi's loader supplies the one instance and the layout oracle treats the
+  declaration as reviewed-unmet (a second typebox would be a review stop).
 
 Hoisted means *no private-store payload*: pnpm 11.11.0 still writes a
 metadata-only `node_modules/.pnpm/lock.yaml`, so the installer, the verifier and
@@ -93,20 +97,23 @@ Docker CMD. Registration probes are not authenticated session evidence.
 | `prepare-project.py` | The one owning process for a changed/refreshed selection: candidate stage, import or resolve, comparison, pin, frozen validation, four-input publication | Parsing YAML independently, a fallback route, a caller-supplied policy switch |
 
 Reviewed family expectations (independently authored, not derived from an
-installed tree): 1.5.0 reaches seven members with root-level bins
-`core`→`pi-ai`, `ai`→`anthropic-ai-sdk`, `tui`→`marked`; 1.4.0 reached six (no
-`pi-schema`); 0.87.0 reached the
-historical five including `chord`→`esbuild` and `core`→`pi-ai`,`yaml`. 1.5.0's
-`pi-schema` is a shared leaf its core/ai siblings import; 1.4.0's
+installed tree): 1.7.0 and 1.5.0 reach the same seven members with root-level
+bins `core`→`pi-ai`, `ai`→`anthropic-ai-sdk`, `tui`→`marked`; 1.4.0 reached six
+(no `pi-schema`); 0.87.0 reached the
+historical five including `chord`→`esbuild` and `core`→`pi-ai`,`yaml`. `pi-schema`
+is a shared leaf its core/ai siblings import; 1.4.0's
 `chord` is published but unreachable and has no `esbuild` dependency.
 
 ## Registered catalog (measured, not inherited)
 
-The bridge registers **14** models on the reviewed `0.10.0` payload beside Pi
-`1.5.0`, **14** on the `0.8.0` payload beside `1.4.0`, and **11** beside the
-authenticated legacy `0.87.0` graph (it enumerates
- the providers the selected Pi SDK ships); the planning investigation saw 12. The
-provider registers **8** beside each of 1.5.0 and 1.4.0 and **9** beside 0.87.0.
+The bridge registers **17** models on the reviewed `0.13.1` payload beside Pi
+`1.7.0` and **12** beside the authenticated legacy `0.87.0` graph (measured
+2026-12-08; it enumerates the providers the selected Pi SDK ships), **14** on the
+`0.10.0` payload beside `1.5.0`, **14** on the `0.8.0` payload beside `1.4.0`,
+and **11** beside `0.87.0` with `0.10.0`; the planning investigation saw 12. The
+provider registers **8** beside 1.7.0 (`0.16.0`), **9** beside 0.87.0 (`0.16.0`),
+**8** beside each of 1.5.0 and 1.4.0 (`0.11.0`) and **9** beside 0.87.0
+(`0.11.0`).
 The generic verifier keeps accepting one canonical positive
 `AGENT-VM-BRIDGE-REGISTERED models=N` with a non-empty count, and the focused
 harness records both measured counts per selection so a change is a review stop.

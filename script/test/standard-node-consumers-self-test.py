@@ -48,7 +48,13 @@ PROVIDER_SELECTION = json.loads((ROOT / 'images/tools/pi/antigravity/package.jso
     'dependencies']['pi-antigravity']
 # The self-test's own family/dispatch tables: plumbing only. The real
 # vectors are authored in standard-node-pi.py from the authenticated archives.
-PI_SHAPES = {'1.5.0': {'members': ['pi-agent-core', 'pi-ai', 'pi-codemode', 'pi-mcp',
+PI_SHAPES = {'1.7.0': {'members': ['pi-agent-core', 'pi-ai', 'pi-codemode', 'pi-mcp',
+                                   'pi-schema', 'pi-telemetry', 'pi-tui'],
+                       'direct': ['pi-agent-core', 'pi-ai', 'pi-codemode', 'pi-mcp', 'pi-tui'],
+                       'providers': ['marked@18.0.11', '@anthropic-ai/sdk@0.129.0'],
+                       'dispatch': ['auth', 'config', 'install', 'list', 'mcp', 'remove',
+                                    'uninstall', 'update']},
+             '1.5.0': {'members': ['pi-agent-core', 'pi-ai', 'pi-codemode', 'pi-mcp',
                                    'pi-schema', 'pi-telemetry', 'pi-tui'],
                        'direct': ['pi-agent-core', 'pi-ai', 'pi-codemode', 'pi-mcp', 'pi-tui'],
                        'providers': ['marked@18.0.11', '@anthropic-ai/sdk@0.129.0'],
@@ -424,7 +430,11 @@ def fake_docker(args):
                     if case == 'ambiguous-provider-registration':
                         record['registered'] = [models, models]
                 else:
-                    models = ('14' if (version, state.get('bridge_version')) in
+                    models = ('17' if (version, state.get('bridge_version')) ==
+                              ('1.7.0', '0.13.1') else
+                              '12' if (version, state.get('bridge_version')) ==
+                              ('0.87.0', '0.13.1') else
+                              '14' if (version, state.get('bridge_version')) in
                               (('1.5.0', '0.10.0'), ('1.4.0', '0.8.0')) else '11')
                     if case == 'wrong-registration':
                         models = '13'

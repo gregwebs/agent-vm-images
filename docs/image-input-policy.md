@@ -43,7 +43,11 @@ first-use download. Only the explicit maintenance paths below - a
 [Roc release bump](#the-roc-examples-release-archive) may resolve and re-place a
 pin. The writers among them write a reviewed proposal for a human to commit; they
 never auto-adopt or auto-merge, and they refuse to run in CI. The Roc bump has no
-writer: a maintainer runs its fail-closed procedure and edits the three `ARG`s. Installs that a user or their project triggers are outside this guarantee.
+writer: a maintainer runs its fail-closed procedure and edits the three `ARG`s. A
+floating agent selection among them is cooled by seven days
+([release cooldown](#release-cooldown)). Installs that a user or their project
+triggers are outside this guarantee.
+
 
 A wrong parent identity, wrong source, or digest mismatch fails. There is no
 fallback to a tag: the resolver hashes the bytes it received and compares them
@@ -52,6 +56,25 @@ failure rather than a silent retarget. The same holds for a released example
 parent: `examples/layers/*` address `ghcr.io/gregwebs/agent-vm-standard` by
 digest, and a stale digest in a recipe, a README or the inventory is a gate
 failure.
+
+## Release cooldown
+
+A floating agent release selection is cooled by seven days; the decision is
+[ADR 0018](adr/0018-release-cooldown.md). `script/build/npm-pin.sh` owns
+`AGENT_VM_RELEASE_COOLDOWN_DAYS=7` and the selectors every maintenance path uses
+(`resolve_npm_version` for a dist-tag, `npm_cooldown_version` for a ceiling the
+caller already resolved). The newest release at or below the channel's current
+value whose registry publish time is at least seven days old is selected; a
+stable ceiling excludes prereleases, a prerelease ceiling keeps its channel. If
+no candidate qualifies, the run fails and the committed pin stays.
+
+An explicit exact version is a reviewed selection and bypasses the cooldown.
+agy is exempt: its updater manifest names only the current release and
+`internal/agywriter` refuses any other (ADR 0012). This is a selection policy:
+ordinary builds still read committed pins and never query a registry, and the
+owning writer still authenticates the selected payload's bytes. Codex and claude
+keep their own release channel as the ceiling (the GitHub release and the native
+channel); the registry supplies only the publish dates.
 
 ## What this guarantee is, and is not
 
@@ -222,14 +245,18 @@ and GitHub CLI sense. The decision and its rejected alternatives are in
 
 | Selected | Committed identity | Authentication |
 |---|---|---|
-| `rust-v0.163.0` (`org.agent-vm.version.codex`, `ARG AGENT_VERSION_CODEX`) | `images/tools/codex/pin.json`: exact `linux/amd64` and `linux/arm64` package URLs plus SHA-256, the original exact-tag API metadata, the original `codex-package_SHA256SUMS`, and both original `.sigstore` bundles | pin-time `cosign verify-blob` (v2.4.1) under the exact workflow identity and OIDC issuer, with default certificate-chain, SCT and Rekor verification |
+| `rust-v0.172.0` (`org.agent-vm.version.codex`, `ARG AGENT_VERSION_CODEX`) | `images/tools/codex/pin.json`: exact `linux/amd64` and `linux/arm64` package URLs plus SHA-256, the original exact-tag API metadata, the original `codex-package_SHA256SUMS`, and both original `.sigstore` bundles | pin-time `cosign verify-blob` (v2.4.1) under the exact workflow identity and OIDC issuer, with default certificate-chain, SCT and Rekor verification |
 
-**Why this selection and not a newer one.** `rust-v0.166.0` and later declare a
-package-metadata key the committed package policy does not accept (`execServer`,
-naming a second entrypoint and directory) and `rust-v0.164.0` is the first release
-whose `install.sh` the committed vendor patch no longer applies to. Either one is
-a reviewed policy change, not a version edit, so the selection stops at
-`rust-v0.163.0`; its installer snapshot is byte-identical to the earlier one.
+**Why this selection.** `rust-v0.172.0` is the newest stable release that had
+been published for at least seven days at bump time (ADR 0018). Earlier bumps
+stopped at `rust-v0.163.0` because `rust-v0.166.0` and later declare a
+package-metadata key (`execServer`) the committed package policy did not accept.
+That policy was reviewed and extended (ADR 0009, amendment below): the key must
+name `bin/codex-exec-server`, the payload ships that file as a regular executable,
+and the preflight requires it. The vendored installer snapshot is refreshed to the
+selected release's `install.sh`; `install.patch` is regenerated against it (the
+reviewed runnable behavior is unchanged), and the whole archive is extracted, so
+the companion binary lands beside the entrypoint.
 
 **Build ordering.** The hook derives the pin directory from the owning source
 directory, runs the real offline `check` for the exact slot, and only then runs
@@ -275,7 +302,7 @@ files and the Codex ARG, and only through the shared publication transaction
 
 ```bash
 script/dev/pin-codex.sh --check
-script/dev/pin-codex.sh --version rust-v0.163.0 --cosign /absolute/path/to/cosign
+script/dev/pin-codex.sh --version rust-v0.172.0 --cosign /absolute/path/to/cosign
 bash script/build/agent-versions.sh --check
 bash script/build/agent-versions.sh --write --cosign /absolute/path/to/cosign
 ```
@@ -295,8 +322,8 @@ restored the sources (the six signal windows and what each retains: the
 The suite that holds this tool to its answers is
 `go test ./script/test/pinsuite/codex`. Its fixture builders are also commands,
 `script/dev/avm-test.sh write-fixture --tool codex --dir /abs/DIR [--version
-rust-v0.163.0]` and `write-installer-fixture --tool codex --dir /abs/DIR
---release rust-v0.163.0 --target TRIPLE --native-script /abs/FILE
+rust-v0.172.0]` and `write-installer-fixture --tool codex --dir /abs/DIR
+--release rust-v0.172.0 --target TRIPLE --native-script /abs/FILE
 [--package-version V] [--package-target TRIPLE]`: a synthetic committed-shape
 closure, and the closure plus the six upstream documents, the selected archive and
 the served tree that `script/test/codex-installer.sh`,

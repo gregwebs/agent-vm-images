@@ -732,5 +732,10 @@ func checkPackageMetadata(raw []byte, pin Pin, target Target) error {
 	} else if entrypoint != PackageEntrypoint {
 		return Refuse("package entrypoint must be %s", PackageEntrypoint)
 	}
+	if execServer, err := strictjson.Text(members["execServer"], "package execServer"); err != nil {
+		return err
+	} else if execServer != PackageExecServer {
+		return Refuse("package execServer must be %s", PackageExecServer)
+	}
 	return nil
 }

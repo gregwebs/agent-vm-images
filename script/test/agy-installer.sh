@@ -14,6 +14,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 INSTALL="$REPO_ROOT/images/tools/agy/install-agy.sh"
 VERIFY="$REPO_ROOT/images/tools/agy/verify-agy.sh"
 COMMITTED="$REPO_ROOT/images/tools/agy"
+PINNED="$(jq -r .version "$COMMITTED/pin.json")"
 # The verifier executes `recipe-contract` from the contract directory, so build
 # the native composed directory once before any restricted env -i replaces the
 # tooling.
@@ -69,7 +70,7 @@ run_hook() {
     RUN_OUTPUT="$(
         env -i \
             "PATH=$PYTHON_DIR:/usr/bin:/bin" \
-            "AGENT_VM_VERSION_AGY=${WANT-1.4.11}" \
+            "AGENT_VM_VERSION_AGY=${WANT-$PINNED}" \
             "AGENT_VM_AGY_SOURCE_DIR=$CASE/agy" \
             "ARTIFACT_SOURCE_DIR=$CASE/artifacts" \
             "AGENT_VM_CONTRACT_DIR=$CONTRACT" \
@@ -112,9 +113,9 @@ WANT='' run_hook
 
 # An exact version the committed pin does not select: refused before any fetch.
 new_hook_case unpinned
-WANT=1.4.10 run_hook
+WANT=0.0.0 run_hook
 [[ $RUN_STATUS -ne 0 ]] || fail 'an exact-but-unpinned version must be refused'
-[[ "$RUN_OUTPUT" == *"the committed agy pin selects 1.4.11, not 1.4.10"* ]] ||
+[[ "$RUN_OUTPUT" == *"the committed agy pin selects $PINNED, not 0.0.0"* ]] ||
     fail "the refusal must name both versions: $RUN_OUTPUT"
 [[ ! -e "$OPLOG" ]] || fail 'an unpinned version must not reach the installer'
 
@@ -149,7 +150,7 @@ new_gate_case() {
     mkdir -p "$CASE/bin" "$CASE/status"
     chmod 0755 "$CASE" "$CASE/bin" "$CASE/status"
     GATE_BIN="$CASE/bin/agy"
-    WANT=1.4.11
+    WANT=$PINNED
     GATE_ENV_VAR="AGY_CLI_DISABLE_AUTO_UPDATE=1"
     # The gate requires a root-owned 0755 binary and a black-box fixture cannot
     # create a root-owned file, so the expectation is the fixture binary's own
@@ -186,7 +187,7 @@ run_gate() {
             "AGENT_VM_CONTRACT_DIR=$CONTRACT" \
             "AGENT_VM_AGY_BIN=$GATE_BIN" \
             "AGENT_VM_INSTALL_STATUS_DIR=$CASE/status" \
-            "AGENT_VM_VERSION_AGY=${WANT-1.4.11}" \
+            "AGENT_VM_VERSION_AGY=${WANT-$PINNED}" \
             "${environment[@]+"${environment[@]}"}" \
             sh "$VERIFY" 2>&1
     )"
@@ -201,7 +202,7 @@ new_gate_case ok
 make_agy <<SH
 #!/bin/sh
 $AUTOUPDATE
-printf '1.4.11\n'
+printf '%s\n' "$PINNED"
 SH
 run_gate
 [[ $RUN_STATUS -eq 0 ]] || fail "the exact report must pass: $RUN_OUTPUT"
@@ -211,7 +212,7 @@ new_gate_case mismatch
 make_agy <<SH
 #!/bin/sh
 $AUTOUPDATE
-printf '1.4.10\n'
+printf '0.0.0\n'
 SH
 run_gate
 [[ $RUN_STATUS -ne 0 ]] || fail 'a wrong installed version must fail'
@@ -221,7 +222,7 @@ new_gate_case v-prefix
 make_agy <<SH
 #!/bin/sh
 $AUTOUPDATE
-printf 'v1.4.11\n'
+printf 'v%s\n' "$PINNED"
 SH
 run_gate
 [[ $RUN_STATUS -ne 0 ]] || fail 'a v-prefixed report must fail an exact pin'
@@ -230,7 +231,7 @@ new_gate_case missing-newline
 make_agy <<SH
 #!/bin/sh
 $AUTOUPDATE
-printf '1.4.11'
+printf '%s' "$PINNED"
 SH
 run_gate
 [[ $RUN_STATUS -ne 0 ]] || fail 'a report with no final newline must fail the byte contract'
@@ -240,7 +241,7 @@ new_gate_case extra-line
 make_agy <<SH
 #!/bin/sh
 $AUTOUPDATE
-printf '1.4.11\n'
+printf '%s\n' "$PINNED"
 printf 'update available\n'
 SH
 run_gate
@@ -250,7 +251,7 @@ new_gate_case stderr
 make_agy <<SH
 #!/bin/sh
 $AUTOUPDATE
-printf '1.4.11\n'
+printf '%s\n' "$PINNED"
 printf 'warning: telemetry disabled\n' >&2
 SH
 run_gate
@@ -260,7 +261,7 @@ new_gate_case nonzero
 make_agy <<SH
 #!/bin/sh
 $AUTOUPDATE
-printf '1.4.11\n'
+printf '%s\n' "$PINNED"
 exit 3
 SH
 run_gate
@@ -279,9 +280,9 @@ elapsed=$((SECONDS - started))
 [[ $elapsed -lt 100 ]] || fail "the report must be bounded, took ${elapsed}s"
 
 new_gate_case no-variable
-make_agy <<'SH'
+make_agy <<SH
 #!/bin/sh
-printf '1.4.11\n'
+printf '%s\n' "$PINNED"
 SH
 run_gate
 [[ $RUN_STATUS -ne 0 ]] || fail 'a binary that does not name the switch must fail'
@@ -297,7 +298,7 @@ new_gate_case private
 make_agy <<SH
 #!/bin/sh
 $AUTOUPDATE
-printf '1.4.11\n'
+printf '%s\n' "$PINNED"
 SH
 chmod 0700 "$CASE/bin"
 run_gate
@@ -307,7 +308,7 @@ new_gate_case empty-want
 make_agy <<SH
 #!/bin/sh
 $AUTOUPDATE
-printf '1.4.11\n'
+printf '%s\n' "$PINNED"
 SH
 WANT='' run_gate
 [[ $RUN_STATUS -ne 0 ]] || fail 'an empty expected version must fail'
@@ -316,7 +317,7 @@ new_gate_case switch-off
 make_agy <<SH
 #!/bin/sh
 $AUTOUPDATE
-printf '1.4.11\n'
+printf '%s\n' "$PINNED"
 SH
 GATE_ENV_VAR="AGY_CLI_DISABLE_AUTO_UPDATE=0"
 run_gate
@@ -326,7 +327,7 @@ new_gate_case switch-unset
 make_agy <<SH
 #!/bin/sh
 $AUTOUPDATE
-printf '1.4.11\n'
+printf '%s\n' "$PINNED"
 SH
 GATE_ENV_VAR=""
 run_gate
@@ -336,7 +337,7 @@ new_gate_case mode-775
 make_agy <<SH
 #!/bin/sh
 $AUTOUPDATE
-printf '1.4.11\n'
+printf '%s\n' "$PINNED"
 SH
 chmod 0775 "$GATE_BIN"
 run_gate
@@ -351,7 +352,7 @@ new_gate_case mode-777
 make_agy <<SH
 #!/bin/sh
 $AUTOUPDATE
-printf '1.4.11\n'
+printf '%s\n' "$PINNED"
 SH
 chmod 0777 "$GATE_BIN"
 run_gate
@@ -365,7 +366,7 @@ new_gate_case owner-default
 make_agy <<SH
 #!/bin/sh
 $AUTOUPDATE
-printf '1.4.11\n'
+printf '%s\n' "$PINNED"
 SH
 GATE_OWNER_OMIT=1
 run_gate

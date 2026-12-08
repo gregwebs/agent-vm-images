@@ -241,6 +241,7 @@ var probeLiterals = map[probeLiteral]string{
 	"@deepseek-ai/dsh":            "the npm package name the selection query names; a scope separator is not a path separator",
 	"dist-tags":                   "the npm query's member",
 	"versions":                    "the npm query's member",
+	"time":                        "the registry's publish-time member the cooldown reads",
 	"--json":                      "npm's reply format",
 	"https://registry.npmjs.org/": "the reviewed registry URL; a URL is not a filesystem path",
 	"status":                      "git's tracked-state query",
@@ -395,7 +396,8 @@ var personaProbe = map[string]personaProbeRow{
 			return personaCall{
 				dir: dir,
 				argv: []probeValue{probeLiteral("view"), probeLiteral("@deepseek-ai/dsh"),
-					probeLiteral("dist-tags"), probeLiteral("versions"), probeLiteral("--json")},
+					probeLiteral("dist-tags"), probeLiteral("versions"), probeLiteral("time"),
+					probeLiteral("--json")},
 				env: []personaVariable{
 					{"npm_config_registry", probeLiteral("https://registry.npmjs.org/")},
 					{"npm_config_userconfig", userConfig},

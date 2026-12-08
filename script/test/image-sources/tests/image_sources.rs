@@ -91,7 +91,7 @@ struct PinSpec<'a> {
 }
 
 /// The reviewed Pi family, in the two shapes the project has had. The default
-/// `1.5.0` selection is the modern seven (1.4.0's six plus the shared
+/// `1.7.0` selection is the modern seven (1.4.0's six plus the shared
 /// `pi-schema`); the `0.87.0` changed-selection leg keeps the historical five.
 /// Both are named here rather than derived from the graph, so a new or missing
 /// sibling is a review event.
@@ -112,7 +112,7 @@ const PI_FAMILY_HISTORICAL: [&str; 5] =
 /// from the C4 investigation, which recorded the same table for the default
 /// selection; the checker re-derives the targets from the provider manifests.
 const PI_GENERATED_BINS: [(&str, &[&str]); 7] = [
-    ("pi-agent-core", &["@earendil-works/pi-ai@1.5.0"]),
+    ("pi-agent-core", &["@earendil-works/pi-ai@1.7.0"]),
     ("pi-ai", &["@anthropic-ai/sdk@0.129.0"]),
     ("pi-codemode", &[]),
     ("pi-mcp", &[]),
@@ -124,17 +124,17 @@ const PI_GENERATED_BINS: [(&str, &[&str]); 7] = [
 /// The reviewed package counts. These are review thresholds, not invariants: the
 /// ticket asks for the changed count to be compared and reviewed, never for
 /// "SRI and edges unchanged" to be assumed from an equal identity count.
-const PI_DEFAULT_PACKAGES: usize = 122;
-const BRIDGE_DEFAULT_PACKAGES: usize = 96;
+const PI_DEFAULT_PACKAGES: usize = 120;
+const BRIDGE_DEFAULT_PACKAGES: usize = 95;
 
 /// The selected Pi root archive's registry SRI, independently taken from the
 /// release metadata during the C4 delta review rather than read back from this
 /// graph. It is the one identity every byte proof is anchored on.
-const PI_ROOT_INTEGRITY: &str = "sha512-xNDZ5kqowO6Z03FS2gwAkPEGk1ssxVcYKQ6qZId84mFEvwACvvyc2l0vAMOS+c5zvxLRMLBE9r4y44IGYkMJaQ==";
-const BRIDGE_ROOT_INTEGRITY: &str = "sha512-rco458XBiIrE56o9gs4hp+EkP2oIbseIWt5Wc004WF3wrKJY2wRD3/tAE0LxXqhLYg0s4BGD+oxqvVJmOPQFyA==";
+const PI_ROOT_INTEGRITY: &str = "sha512-opRelA1oqV/o+cByICMYU87oiHuICeCkghHMqsZsDwDz9F6qo8HFhoH4J/wZkr6tBeFor7ryOSwEmpZsusYrbA==";
+const BRIDGE_ROOT_INTEGRITY: &str = "sha512-vQiD/iBojUPW8rgadk4wPvP7lA1W5qNkV80bwTZm/YEKC8plUDVJkRCu+xQNa/pEMXjgFPxdJJiJpeKucdS/4Q==";
 /// The Claude Agent SDK package that must stay installed as JavaScript while its
 /// eight platform payloads are the reviewed omission.
-const BRIDGE_SDK_INTEGRITY: &str = "sha512-oda1EZ4wjculEQWjakYSEM12qiB4hU2jgMEhg9bvNhW++tvp8CKZ9ad6gVAl3psADktEg6C8MYGlfNpvnO47Ug==";
+const BRIDGE_SDK_INTEGRITY: &str = "sha512-Smer/h/jQLTtT+l4sxaAUwZq7wif/9RzzuqltS5Gy+kAFo/iP89H7JHa8avhVT0xGkPBvBD/1Bbdg3pcArhQcw==";
 
 // ---------------------------------------------------------------------------
 // Migrated pnpm projects: one reviewed four-input set, read through the shared
@@ -1135,7 +1135,7 @@ fn dsh_graph_and_effective_peer_mutations_are_rejected() {
         .collect();
     assert_eq!(
         zod,
-        ["4.4.3", "4.6.7"],
+        ["4.6.6", "4.6.7"],
         "the peer mutation needs the other version to exist globally"
     );
     let protocols = graph
@@ -1195,7 +1195,7 @@ fn dsh_graph_and_effective_peer_mutations_are_rejected() {
                 edit_yaml_block(
                     text,
                     &format!("  '@deepseek-ai/dsh-sandbox-local@{}':\n", sandbox_pin()),
-                    |block| block.replacen("sha512-8LQa8REsIBtxNGgWdl80EbKe3aGOr/K/1rb/y28UwGQXtNm1kdnUoqwBOsEgkwNvGoSjeQ2rFh+hEZCum9DXOw==", "sha512-short", 1),
+                    |block| block.replacen("sha512-EKmElhxjE6gW/ERykjPyiiyZ/7JOGl/Ckubmt63pqofdaBPe9FZKMHCLVhduPaVIzDShf8N69I3rAzLzciwRlg==", "sha512-short", 1),
                 )
             });
         },
@@ -1345,14 +1345,14 @@ fn every_dsh_locked_package_carries_integrity() {
         .package("@deepseek-ai/dsh", &dsh_pin())
         .expect("the graph carries the selected dsh root");
     // Independently authored from the release metadata
-    // (`npm view @deepseek-ai/dsh@0.2.1-rc.5 dist.integrity dist.tarball`), not
+    // (`npm view @deepseek-ai/dsh@0.2.2-rc.5 dist.integrity dist.tarball`), not
     // from this graph's own output.
     assert_eq!(
         dsh.integrity,
-        "sha512-WkyJZv4zl9sCAxSzRctGm58m0rilGqwR6pniBiLOz5CPDfHfDuAUicg0AAazXI7oj/Cph6/cjNTncA/rpLTXpw=="
+        "sha512-cNbp12tLYLUTXaVli7zwwMjzmmEVCD1PRldg4oKtXM4+lFYckcaliMS2PU/FoThB4iAN/fKOSID0nrtRZU4Gjw=="
     );
     assert_eq!(
-        dsh.tarball, "https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-0.2.1-rc.5.tgz",
+        dsh.tarball, "https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-0.2.2-rc.5.tgz",
         "only the canonical npmjs resolver is allowed"
     );
     assert!(
@@ -1386,8 +1386,8 @@ fn every_dsh_locked_package_carries_integrity() {
         .filter(|entry| entry.optional)
         .count();
     assert_eq!(
-        optional_snapshots, 78,
-        "the pinned lock annotates exactly 78 optional snapshots"
+        optional_snapshots, 79,
+        "the pinned lock annotates exactly 79 optional snapshots"
     );
     assert!(
         graph.packages.iter().all(|entry| !entry.optional),
@@ -1591,8 +1591,14 @@ fn antigravity_is_hoisted_with_one_reviewed_trust_exception() {
         .collect();
     assert_eq!(
         names,
-        vec!["pi-antigravity".to_string(), "undici".to_string()],
-        "the reviewed provider graph is the provider and its one runtime dependency"
+        vec![
+            "@mixmark-io/domino".to_string(),
+            "pi-antigravity".to_string(),
+            "turndown-plugin-gfm".to_string(),
+            "turndown".to_string(),
+            "undici".to_string(),
+        ],
+        "the reviewed provider graph is the provider, undici and the turndown conversion family"
     );
     assert!(
         graph
@@ -11182,8 +11188,8 @@ fn check_codex_helper_sources(hook: &str, loader: &str) -> Result<(), String> {
 #[test]
 fn codex_pin_selects_both_reviewed_payloads() {
     let pin = parse_codex_pin(&read_text(CODEX_PIN)).expect("the committed pin parses");
-    assert_eq!(pin.release, "rust-v0.163.0");
-    assert_eq!(pin.version, "0.163.0");
+    assert_eq!(pin.release, "rust-v0.172.0");
+    assert_eq!(pin.version, "0.172.0");
     assert_eq!(
         pin.platforms
             .keys()
@@ -11198,7 +11204,7 @@ fn codex_pin_selects_both_reviewed_payloads() {
         assert_eq!(
             entry.url,
             format!(
-                "https://github.com/openai/codex/releases/download/rust-v0.163.0/{}",
+                "https://github.com/openai/codex/releases/download/rust-v0.172.0/{}",
                 entry.asset
             )
         );
@@ -11212,7 +11218,7 @@ fn codex_pin_selects_both_reviewed_payloads() {
     assert_eq!(pin.authentication.verifier_version, CODEX_VERIFIER_VERSION);
     assert_eq!(
         pin.authentication.identity,
-        format!("{CODEX_WORKFLOW}@refs/tags/rust-v0.163.0")
+        format!("{CODEX_WORKFLOW}@refs/tags/rust-v0.172.0")
     );
     // Direct presence assertions: the generic helper inventory is a known
     // separate defect (#116), so this does not lean on it.
@@ -11437,10 +11443,10 @@ fn codex_recipe_requires_readonly_pin_source() {
         recipe.replace(CODEX_RUN_INSTALL, "true"),
         recipe.replace(
             "LABEL org.agent-vm.version.codex=\"${AGENT_VERSION_CODEX}\"",
-            "LABEL org.agent-vm.version.codex=\"rust-v0.163.0\"",
+            "LABEL org.agent-vm.version.codex=\"rust-v0.172.0\"",
         ),
         recipe.replace(
-            "ARG AGENT_VERSION_CODEX=rust-v0.163.0",
+            "ARG AGENT_VERSION_CODEX=rust-v0.172.0",
             "ARG AGENT_VERSION_CODEX=latest",
         ),
     ];

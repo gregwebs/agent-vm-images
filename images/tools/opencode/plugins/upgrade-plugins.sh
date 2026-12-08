@@ -8,9 +8,14 @@ usage() {
     cat <<EOF
 Usage: bash images/tools/opencode/plugins/upgrade-plugins.sh [VERSION]
 
-Pin ${PACKAGE} to VERSION, an exact version (default: the
-registry's \`latest\` dist-tag), and update package.json, pnpm-lock.yaml and the
+Pin ${PACKAGE} to VERSION, an exact version. The default is the registry's
+\`latest\` dist-tag cooled by AGENT_VM_RELEASE_COOLDOWN_DAYS (7), so a same-day
+release is never adopted implicitly. Updates package.json, pnpm-lock.yaml and the
 reviewed pnpm input pins beside this script.
+
+The image holds this plugin at 1.4.1: upstream deprecates every release from 1.4.2
+and the reviewed OpenCode host stays at v2.1.4, so a VERSION past 1.4.1 is a
+migration decision (images/tools/opencode/README.md), not a bump.
 EOF
 }
 
@@ -27,8 +32,9 @@ fi
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$DIR/../../../.." && pwd)"
-# require_tools comes from npm-pin.sh; resolve_npm_version is deliberately unused
-# here because this plugin path resolves versions with `pnpm view`, never npm.
+# require_tools, the release cooldown and select_cooldown_version come from
+# npm-pin.sh; resolve_npm_version is deliberately unused here because this plugin
+# path queries with `pnpm view`, never npm.
 . "$REPO_ROOT/script/build/npm-pin.sh"
 . "$REPO_ROOT/script/build/dockerfile-label.sh"
 # shellcheck source=/dev/null
@@ -62,14 +68,15 @@ export HOME="$work/home" XDG_CONFIG_HOME="$work/config" XDG_CACHE_HOME="$work/ca
 version_arg="${1:-}"
 version=$version_arg
 if [ -z "$version" ]; then
-    # Deliberately separate from the install reporter: view returns a scalar,
+    # Deliberately separate from the install reporter: view returns a document,
     # not the runner's NDJSON stream. Private state and a 60s bound still apply.
     # No RLIMIT_FSIZE: a packument is a file pnpm legitimately writes and may
     # exceed any small limit, which would abort a correct query with SIGXFSZ.
-    (timeout --kill-after=5 60 pnpm view "$PACKAGE" dist-tags.latest \
+    (timeout --kill-after=5 60 pnpm view "$PACKAGE" dist-tags versions time \
         --config.update-notifier=false \
-        --json --registry=https://registry.npmjs.org/) >"$work/latest.json"
-    version=$(jq -er 'select(type == "string")' "$work/latest.json")
+        --json --registry=https://registry.npmjs.org/) >"$work/registry.json"
+    latest=$(jq -er '.["dist-tags"].latest | select(type == "string")' "$work/registry.json")
+    version=$(select_cooldown_version "$PACKAGE" "$latest" "$(cat "$work/registry.json")")
 fi
 echo "==> pinning ${PACKAGE}: ${current} -> ${version}"
 
