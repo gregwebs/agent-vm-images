@@ -19,11 +19,12 @@
 //	rule                                                    witness
 //	argv grammar: VERSION, --pnpm once, one Cordis option    TestGrammar; pinsuite/dshupgrade TestRefusals/duplicate, /missing, /unknown
 //	an option-looking value is refused                       TestGrammar
-//	runtime injection is refused before any fixture-mediated
-//	child (see #288 for the rest)                            pinsuite/dshupgrade TestRules/runtime-injection
+//	runtime injection is refused before any child the fixture answers;
+//	what the boundary permits, prevents and cannot see is declared in
+//	pinsuite/dshupgrade/fixture/confinement.go               pinsuite/dshupgrade TestRules/runtime-injection
 //	the CI refusal is scoped to the real manager             pinsuite/dshupgrade TestRules/ci-refusal, /ci-refusal-scoped
 //	the base pin is the reviewed 11.11.0                     pinsuite/dshupgrade TestRules/unsupported-base
-//	--pnpm equals the base; an empty value means "unset"     pinsuite/dshupgrade TestRefusals/pnpm12, TestRules/pnpm-empty and TestHostCheckout/host-checkout
+//	--pnpm equals the base; an empty value means "unset"     pinsuite/dshupgrade TestRefusals/pnpm12, TestRules/pnpm-empty and TestHostCheckout/host-checkout (child claim: the rule above)
 //	packageManager (owned by the dsh project reader)         pinsuite/dshupgrade TestRules/package-manager-mismatch
 //	                                                         (unchanged map: the reader first, prepare-lock behind it;
 //	                                                          changed map: the reader only)
