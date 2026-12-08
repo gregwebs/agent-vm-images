@@ -42,8 +42,9 @@ updater manifest names only the current release.
 ## Clone and build
 
 Requires modern Docker/BuildKit (bind/secret mounts and COPY chmod), a running
-Linux daemon, upstream download access and sufficient daemon storage. From an
-Apple Silicon host:
+Linux daemon, the host Go toolchain that compiles the `recipe-contract` helper
+outside the image ([ADR 0017](docs/adr/0017-go-programs.md)), upstream download
+access and sufficient daemon storage. From an Apple Silicon host:
 
 ```bash
 git clone https://github.com/gregwebs/agent-vm-images.git
@@ -51,35 +52,45 @@ cd agent-vm-images
 BUILDER="$(docker context show)"
 docker buildx inspect "$BUILDER"    # require Driver: docker
 
+bash images/build.sh base
+bash images/build.sh standard
+```
+
+Use `linux/amd64` on x86-64 Linux: `images/build.sh` builds the native client
+platform only. The standard command installs all seven agents and fails if any
+required install, report, access check or final certification fails. Optional
+Claude LSP downloads are bounded and log failures explicitly. A failed rebuild
+leaves a previous successful Docker tag intact; that old tag is not evidence
+that the new build succeeded.
+
+`images/build.sh` compiles the `recipe-contract` helper with the host Go
+toolchain (`script/build/recipe-contract.sh`) and passes it as the
+`recipe-contract-bin` named context, so the images carry no Go compiler (see
+[contributor commands](CONTRIBUTING.md#go-programs) and
+[ADR 0017](docs/adr/0017-go-programs.md)). It passes ordinary Docker options
+appended after `--` as argv:
+
+```bash
+bash images/build.sh standard -- --build-arg AGENT_VERSION_CLAUDE=2.1.319 --progress=plain
+```
+
+The recipes still build with ordinary `docker build`, which then has to supply
+that context itself; without it they stop at the first step and say so. On x86-64
+Linux use `linux/amd64` for the helper and both `--platform` values:
+
+```bash
+HELPER="$(bash script/build/recipe-contract.sh --fresh --platform linux/arm64)"
+
 docker build --builder "$BUILDER" --platform linux/arm64 \
+  --build-context "recipe-contract-bin=$HELPER" \
   -t agent-vm-base:local -f images/Dockerfile images
 docker build --builder "$BUILDER" --platform linux/arm64 \
+  --build-context "recipe-contract-bin=$HELPER" \
   -t agent-vm-standard:local --build-arg BASE_IMAGE=agent-vm-base:local \
   -f images/standard/Dockerfile images
 ```
 
-Use `linux/amd64` on x86-64 Linux. Both maintained recipes use **`images/` as
-context**, not a tool directory. The standard command installs all seven agents
-and fails if any required install, report, access check or final certification
-fails. Optional Claude LSP downloads are bounded and log failures explicitly.
-A failed rebuild leaves a previous successful Docker tag intact; that old tag
-is not evidence that the new build succeeded.
-
-The equivalent convenience commands (native client platform only) are:
-
-```bash
-bash images/build.sh base
-bash images/build.sh standard
-# Additional ordinary Docker options, as argv:
-bash images/build.sh standard -- --build-arg AGENT_VERSION_CLAUDE=2.1.319 --progress=plain
-```
-
-`images/build.sh` needs Docker and Go: it compiles the `recipe-contract` helper
-on the host and passes it to the build as a named context, so the images carry no
-Go compiler (see [contributor commands](CONTRIBUTING.md#go-programs) and
-[ADR 0017](docs/adr/0017-go-programs.md)). The recipes themselves still build with
-ordinary `docker build` if you supply `--build-context recipe-contract-bin=<composed
-directory>`; without it they stop at the first step and say so.
+Both maintained recipes use **`images/` as context**, not a tool directory.
 
 The helper builds only the selected recipe, never auto-builds a missing base,
 resolves latest, prunes, pushes or reads launcher configuration. Ordinary Docker
@@ -116,11 +127,16 @@ there and ordinary local `FROM` resolves. Equivalent explicit buildx usage is:
 
 ```bash
 docker buildx build --builder "$BUILDER" --platform linux/arm64 --load \
+  --build-context "recipe-contract-bin=$HELPER" \
   -t agent-vm-base:local -f images/Dockerfile images
 docker buildx build --builder "$BUILDER" --platform linux/arm64 --load \
+  --build-context "recipe-contract-bin=$HELPER" \
   -t agent-vm-standard:local --build-arg BASE_IMAGE=agent-vm-base:local \
   -f images/standard/Dockerfile images
 ```
+
+The `recipe-contract-bin` context is required here too: `$HELPER` is the
+directory the [clone and build](#clone-and-build) steps printed.
 
 `docker-container` builders need `--load` to run results in the daemon, but
 loading the base does **not** give that builder access to a later local-only
