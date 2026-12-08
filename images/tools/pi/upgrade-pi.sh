@@ -46,6 +46,10 @@ if [ $# -gt 1 ]; then
     exit 2
 fi
 
+# The names are stated here rather than read from pnpmenv's list: this host-side script
+# reads its own parameters before any Go or Node process exists, and
+# script/test/upgrade-scripts.sh's pi-upgrade-runtime-injection case reddens when this
+# line goes.
 [ -z "${NODE_OPTIONS-}${NODE_PATH-}${BUN_OPTIONS-}" ] || {
     echo 'error: runtime injection is unsupported' >&2
     exit 1

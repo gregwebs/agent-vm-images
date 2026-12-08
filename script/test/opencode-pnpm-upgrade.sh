@@ -106,6 +106,20 @@ if GITHUB_ACTIONS=true bash "$upgrade" 1.4.2 >"$work/ci-log" 2>&1; then
 fi
 grep -Fq 'refusing GitHub Actions' "$work/ci-log"
 cmp "$ROOT/images/tools/opencode/plugins/package.json" "$owner/package.json"
+# An injected runtime is refused before any manager call or write, so this case is what
+# reddens when the script's own pre-Node guard goes: no version is published and the
+# four inputs stay byte-identical.
+reset_owner
+status=0
+NODE_OPTIONS=--require=/tmp/injected.js bash "$upgrade" 1.4.2 >"$work/injection-log" 2>&1 || status=$?
+[ "$status" = 1 ] || { echo "opencode plugin upgrade: a preload must exit 1 (got $status): $(cat "$work/injection-log")" >&2; exit 1; }
+grep -Fq 'manager runtime overrides are unsupported' "$work/injection-log" ||
+    { echo "opencode plugin upgrade: no pre-Node guard: $(cat "$work/injection-log")" >&2; exit 1; }
+if grep -Fq 'Pinned @openchamber' "$work/injection-log"; then
+    echo 'opencode plugin upgrade: a refused injection still published' >&2
+    exit 1
+fi
+assert_unchanged
 # Successful changed selection publishes only owning inputs.
 run_upgrade ''
 [ "$status" = 0 ] || { echo "opencode plugin upgrade: a published selection exited $status" >&2; exit 1; }

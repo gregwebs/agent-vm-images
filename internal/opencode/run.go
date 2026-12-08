@@ -424,8 +424,8 @@ func redirectHome(work string) func() {
 // refuseRuntimeInjection rejects a Node preload or an injected module path before
 // any Node or pnpm process starts: a preloaded module can patch node:crypto and
 // subvert the digest comparison the reviewed-bytes checker performs. The names are
-// pnpmenv.RuntimeOverrideKey's; this message is the one `script/test/chrome-example.sh`
-// and the plugin tests parse, so it is not pnpmenv's.
+// pnpmenv.RuntimeOverrideKey's; this message is what this package's prepare, plugins
+// and install-plugins tests assert, so it is not pnpmenv's.
 func refuseRuntimeInjection() error {
 	if _, overridden := pnpmenv.RuntimeOverrideKey(os.Getenv); overridden {
 		return refusal("manager runtime overrides are unsupported")
