@@ -346,12 +346,10 @@ func (f *Case) caseEnv() map[string]string {
 		}
 		environment[name] = value
 	}
-	// One element, the case's own bin directory: a name that is not in it is not found,
-	// which is what makes "no fixture-mediated child started" measurable rather than
-	// hopeful: a name is answered by the case's own copy or it is not found. A linked
-	// host tool is not a persona, so its invocation is not recorded at all -- that is
-	// the limit stated on `children` in evidence.go, not a claim that no program ran.
-	// It does not bound execution by absolute path either: see #288.
+	// One element, the case's own bin directory: a name that is not in it is not found, so
+	// every child the fixture answers is one the fixture answered on purpose. What this
+	// bounds is name lookup, not execution, and the claim a row makes over it is stated
+	// once on Children in evidence.go; the exec boundary itself is confinement.go (#288).
 	environment["PATH"] = f.tools
 	environment["TMPDIR"] = f.root
 	environment["AGENT_VM_FIXTURE_ROOT"] = f.root

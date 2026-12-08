@@ -126,6 +126,10 @@ var suite struct {
 	writer       string
 	helper       string
 	python       string
+	// confinement is the OS exec boundary every refused run's no-child claim is read
+	// over, proved once here. A zero value is not a boundary, and Setup fails rather than
+	// hand out one.
+	confinement harness.Confinement
 }
 
 // reporter is the failure surface the require helpers write to: *testing.T in a case,
@@ -181,6 +185,14 @@ func Setup(reporter harness.Reporter) {
 			reporter.Fatalf("%s is required by this suite", name)
 		}
 	}
+	// The boundary a refused run's no-child claim is read over. It is proved once, before
+	// any case exists, and a host without a working mechanism fails here: the claim is
+	// never made unconfined (#288).
+	confinement, err := harness.ProbeConfinement(suite.harness)
+	if err != nil {
+		reporter.Fatalf("%v", err)
+	}
+	suite.confinement = confinement
 	repository := harness.Repository(reporter)
 	python, err := exec.LookPath("python3")
 	if err != nil {

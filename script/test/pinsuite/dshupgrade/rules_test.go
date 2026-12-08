@@ -24,7 +24,7 @@ func TestRules(t *testing.T) {
 	run(t, "runtime-injection", func(t *testing.T) {
 		fixture := fx.New(t, "runtime-injection")
 		fixture.Env("NODE_OPTIONS", "--require=/tmp/evil.js")
-		out := fixture.Run(fixture.Call())
+		out := fixture.Run(fixture.Call().Confined())
 		if out.Status() != 1 {
 			t.Fatalf("status %d, want 1\n%s", out.Status(), out.Output())
 		}
@@ -42,7 +42,7 @@ func TestRules(t *testing.T) {
 		fixture := fx.New(t, "ci-refusal")
 		fixture.Env("GITHUB_ACTIONS", "true")
 		fixture.UseHostManager()
-		out := fixture.Run(fixture.Call())
+		out := fixture.Run(fixture.Call().Confined())
 		if out.Status() != 1 {
 			t.Fatalf("status %d, want 1\n%s", out.Status(), out.Output())
 		}
@@ -82,7 +82,7 @@ func TestRules(t *testing.T) {
 			manifest.Set("packageManager", orderedjson.Value("pnpm@12.0.0"))
 		})
 		fixture.Snapshot(t)
-		out := fixture.Run(fixture.Call())
+		out := fixture.Run(fixture.Call().Confined())
 		if out.Status() != 1 {
 			t.Fatalf("status %d, want 1\n%s", out.Status(), out.Output())
 		}

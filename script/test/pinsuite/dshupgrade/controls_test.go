@@ -19,12 +19,14 @@ import (
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
 )
 
-// The five controls. Each is a case in the roster because it is a claim this
+// The six controls. Each is a case in the roster because it is a claim this
 // package makes about itself: the skip scan, the scan's own control, the event
-// log's grammar, the owner-line accessor, and the offline scan over the fake.
-// None of them runs the entry point, and all five stay green under the witness
-// stub -- which is why they are witnessed by mutating the rule they check
-// instead (see the mutation table in the PR).
+// log's grammar, the owner-line accessor, the offline scan over the fake, and the
+// confinement control. Five of them run no entry point and stay green under the
+// witness stub, which is why they are witnessed by mutating the rule they check
+// instead (see the mutation table in the PR). The confinement control does run the
+// entry point: its legs are the mutant and its prevention, so it reddens on its own
+// if the boundary goes away.
 //
 // The bodies that need the fixture -- the PATH boundary, the docker state's shape, the
 // persona probes and the case path's refusals -- live in dshupgrade/fixture, because a
@@ -368,4 +370,19 @@ func networkImports(path string, source []byte) ([]string, error) {
 		}
 	}
 	return problems, nil
+}
+
+// TestConfinementControl is the OS exec boundary, measured from both sides: the
+// issue's three mutants written into the case's own entry point, each run unconfined
+// (the mutant is live, the refusal is reached) and confined (the witness is absent and
+// the row reddens naming the mutant's program), plus every declared limit in
+// declaredLimits, witnessed where it is read and where it stops being readable.
+//
+// The report line counts this case as confined, because its confined legs are where the
+// boundary is measured: a rotation that lost them has lost the measurement, not only a
+// row.
+func TestConfinementControl(t *testing.T) {
+	runCase(t, func(t *testing.T) {
+		fx.ConfinementControl(t)
+	})
 }

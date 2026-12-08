@@ -50,7 +50,7 @@ func pass(t *testing.T, c *fx.Case) {
 	call := c.Call().Args("next", "--cordis-overrides", fx.Name("reviewed.json")).
 		Mode("changed-map").Gate("positive").Seams("pause-at=decided").
 		Upstream("deprecated-dropped").In(fx.Name(".")).
-		Env("DSH_TEST_TERM_MARKER", fx.Marker("manager-term-marker")).Unset("NO_PROXY")
+		Env("DSH_TEST_TERM_MARKER", fx.Marker("manager-term-marker")).Unset("NO_PROXY").Confined()
 	out := c.Run(call)
 	if out.Status() != 0 || out.Output() == "" {
 		t.Fatalf("the run must succeed")

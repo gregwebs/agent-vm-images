@@ -37,6 +37,15 @@
 // expectation below is a committed claim about the Go program, checked by this suite
 // alone, and a fixture defect that agrees with a product defect is no longer caught by
 // a second fixture.
+//
+// What the no-child rows rest on, since #288: the rows that claim a refused run started
+// nothing run under an OS exec boundary that Setup proves once (harness.ProbeConfinement),
+// the claim helpers in the fixture refuse an outcome that was not confined, and the census
+// reports the mechanism and the cases that ran confined. A host without a working mechanism
+// fails the suite rather than weakening the claim, and what this suite deliberately leaves
+// narrower than that boundary is data in the fixture -- declaredLimits for a claim read over
+// a narrower boundary, unrecordedAllowances for a tool the boundary permits and no event
+// records -- witnessed from both sides by TestConfinementControl.
 package dshupgrade
 
 import (
@@ -44,6 +53,8 @@ import (
 	"sort"
 	"sync"
 	"testing"
+
+	fx "github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/fixture"
 )
 
 // partialRunAcknowledgement is the only way to run a subset of this suite.
@@ -51,14 +62,14 @@ const partialRunAcknowledgement = "AGENT_VM_DSHUPGRADE_ALLOW_PARTIAL_RUN"
 
 // caseFloor is the number of cases one rotation of this package grades: the
 // Python suite's 80 case directories, one Go case each (it printed 49 PASS lines
-// because several directories shared one line), and five harness controls -- the
-// skip scan, its control, the event-log control, the owner-lines control and the
-// offline scan. Stated twice, as here and as the roster: a rotation must complete
-// exactly the roster *and* reach this number.
+// because several directories shared one line), and six harness controls -- the
+// skip scan, its control, the event-log control, the owner-lines control, the
+// offline scan and the confinement control. Stated twice, as here and as the
+// roster: a rotation must complete exactly the roster *and* reach this number.
 //
 // A control that moved into the fixture package did not move this number: it is
 // still one case, invoked from the row that keeps its name.
-const caseFloor = 85
+const caseFloor = 86
 
 // matrixCells is the inclusive rollback matrix: a forward failure at each of the
 // five destinations and a restore failure at each destination up to and including
@@ -68,6 +79,7 @@ const matrixCells = 20
 
 // roster is every case this package runs, alphabetical.
 var roster = []string{
+	"TestConfinementControl",
 	"TestCordis/duplicate-map",
 	"TestCordis/extra",
 	"TestCordis/family-drift",
@@ -155,6 +167,24 @@ var roster = []string{
 	"TestSuccess/tag",
 }
 
+// confinedRoster is the cases one rotation must run at least one confined run of: the ones
+// whose claim is that the run started no child, plus the control that witnesses the
+// boundary itself. It is compared exactly, both ways, because a case that quietly stopped
+// confining would leave its claim unmeasured and a case that started confining is a claim
+// that moved.
+var confinedRoster = []string{
+	"TestConfinementControl",
+	"TestHostCheckout/host-checkout",
+	"TestRefusals/duplicate",
+	"TestRefusals/missing",
+	"TestRefusals/pnpm-tag",
+	"TestRefusals/pnpm12",
+	"TestRefusals/unknown",
+	"TestRules/ci-refusal",
+	"TestRules/runtime-injection",
+	"TestRules/unsupported-base",
+}
+
 // caseCensus counts the cases that ran, one rotation at a time.
 //
 // A rotation is one iteration of the whole package. `-count=2` runs every case
@@ -165,9 +195,14 @@ type census struct {
 	mutex      sync.Mutex
 	registered map[string]bool
 	completed  []string
-	graded     int
-	rotations  int
-	failures   []error
+	// confined lists the completed cases whose body ran a confined child, and confinedCount
+	// is how many that was in the rotation just graded. The count comes from the same
+	// grading as the roster, so the report cannot print a number the grading did not see.
+	confined      []string
+	confinedCount int
+	graded        int
+	rotations     int
+	failures      []error
 }
 
 // caseCensus is the one census of this process. It stays in this package because the floor
@@ -197,6 +232,13 @@ func (c *census) complete(name string) {
 	c.completed = append(c.completed, name)
 }
 
+// ranConfined records a completed case that ran a confined child.
+func (c *census) ranConfined(name string) {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	c.confined = append(c.confined, name)
+}
+
 // gradeLocked grades the rotation that just ended and starts the next one.
 func (c *census) gradeLocked() {
 	c.rotations++
@@ -205,12 +247,22 @@ func (c *census) gradeLocked() {
 		c.failures = append(c.failures, fmt.Errorf("executed %d %s (floor %d): a case stopped running",
 			c.graded, caseWord(c.graded), caseFloor))
 	}
-	if missing, unexpected := rosterDiff(c.completed); len(missing) > 0 || len(unexpected) > 0 {
+	if missing, unexpected := diff(roster, c.completed); len(missing) > 0 || len(unexpected) > 0 {
 		c.failures = append(c.failures, fmt.Errorf("the cases that ran were not the roster: missing %v, unexpected %v",
 			missing, unexpected))
 	}
+	c.confinedCount = len(c.confined)
+	if c.confinedCount == 0 {
+		c.failures = append(c.failures, fmt.Errorf(
+			"no case ran a confined child, so the confined roster (%d) was not measured", len(confinedRoster)))
+	}
+	if missing, unexpected := diff(confinedRoster, c.confined); len(missing) > 0 || len(unexpected) > 0 {
+		c.failures = append(c.failures, fmt.Errorf(
+			"the cases that ran confined were not the confined roster: missing %v, unexpected %v", missing, unexpected))
+	}
 	c.registered = map[string]bool{}
 	c.completed = nil
+	c.confined = nil
 }
 
 // finish grades the last rotation and returns what this process executed, how
@@ -234,21 +286,31 @@ func (c *census) finish() (int, int, []error) {
 	return c.graded, c.rotations, c.failures
 }
 
-// rosterDiff is the completed set against the roster, both sorted.
-func rosterDiff(completed []string) (missing, unexpected []string) {
-	ran := map[string]bool{}
-	for _, name := range completed {
-		ran[name] = true
+// confinedCases is how many cases ran a confined child in the rotation just graded. It is
+// the same number gradeLocked compared with confinedRoster, so the report line cannot state
+// a count the grading did not see.
+func (c *census) confinedCases() int {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	return c.confinedCount
+}
+
+// diff is one roster against what happened, both sorted: the rule both rosters use, in one
+// place, so "missing" and "unexpected" cannot mean different things for the two.
+func diff(want, got []string) (missing, unexpected []string) {
+	happened := map[string]bool{}
+	for _, name := range got {
+		happened[name] = true
 	}
-	want := map[string]bool{}
-	for _, name := range roster {
-		want[name] = true
-		if !ran[name] {
+	required := map[string]bool{}
+	for _, name := range want {
+		required[name] = true
+		if !happened[name] {
 			missing = append(missing, name)
 		}
 	}
-	for name := range ran {
-		if !want[name] {
+	for name := range happened {
+		if !required[name] {
 			unexpected = append(unexpected, name)
 		}
 	}
@@ -280,7 +342,11 @@ func rotationWord(count int) string {
 func run(t *testing.T, name string, body func(*testing.T)) bool {
 	return t.Run(name, func(t *testing.T) {
 		caseCensus.register(t.Name())
+		confinedRuns := fx.ConfinedRuns()
 		body(t)
+		if fx.ConfinedRuns() > confinedRuns {
+			caseCensus.ranConfined(t.Name())
+		}
 		caseCensus.complete(t.Name())
 	})
 }
@@ -288,6 +354,10 @@ func run(t *testing.T, name string, body func(*testing.T)) bool {
 // runCase is run for a case that is a whole test.
 func runCase(t *testing.T, body func(*testing.T)) {
 	caseCensus.register(t.Name())
+	confinedRuns := fx.ConfinedRuns()
 	body(t)
+	if fx.ConfinedRuns() > confinedRuns {
+		caseCensus.ranConfined(t.Name())
+	}
 	caseCensus.complete(t.Name())
 }

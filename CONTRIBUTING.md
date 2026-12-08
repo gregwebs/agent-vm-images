@@ -821,6 +821,18 @@ not an executable allowlist. On Linux the in-process audit hook in `guards.py`
 the authority for which programs run. The kernel-side gap is follow-up work, not a
 property the suites claim. On a host with neither sandbox tool, the gopls suites
 exit nonzero before running anything under test.
+
+The dsh upgrade suite's refused runs need the same kind of prerequisite, and it is
+not optional: `script/test/pinsuite/harness/confine.go` runs those rows under an OS
+exec boundary so that "the refused run started no child" is a claim about the exec
+and not only about the names the fixture answers. macOS uses `sandbox-exec` with an
+exec allowlist by EvalSymlinks-resolved path, so an absolute-path child and a linked
+host tool are both refused. Linux uses `bubblewrap` with an empty root -- the same
+`apt-get install bubblewrap` and Ubuntu 24.04 sysctl as above -- and, as with the
+gopls suites, that is a filesystem view rather than an allowlist. A host missing the
+tool fails the suite before any case runs; there is no unconfined fallback. The
+probe in that file also proves the mutant it prevents is live, so a launcher that
+cannot start anything is not mistaken for a boundary.
 On macOS:
 
 ```bash
