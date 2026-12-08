@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -90,7 +91,7 @@ func ClosedPathControl(t *testing.T) {
 	// The registry's exact roster, by name: deleting a name from it must redden here
 	// rather than silently shrink what is checked.
 	want := []string{"pnpm-fixture", "npm", "go", "git", "cp", "rm", "docker", "python3",
-		"avm-pin", "recipe-build", "pnpm", "npx"}
+		"avm-pin", "recipe-build", "bash", "pnpm", "npx"}
 	for _, name := range want {
 		found := false
 		for _, declared := range fixturenames.All() {
@@ -116,18 +117,10 @@ func ClosedPathControl(t *testing.T) {
 		}
 		declared[name] = true
 	}
-	// The entry point's own host tools are a subset of the declared host tools: the
-	// confinement allowance resolves each of them, and a name here that hostTools does not
-	// hold would be a host program the closed PATH never exposes -- a boundary widened in
-	// the allowance and unreviewed in the list a reader checks.
-	if len(entryHostTools) == 0 {
-		t.Fatalf("entryHostTools is empty, so the confined allowance would resolve no interpreter the entry point starts")
-	}
-	for _, tool := range entryHostTools {
-		if !declared[tool] {
-			t.Fatalf("entryHostTools names %q, which hostTools does not declare: the confined allowance would resolve a program the closed PATH never exposes", tool)
-		}
-	}
+	// The entry interpreter is not a name the case PATH exposes: it is the program the
+	// kernel execs to run the entry point, added to the allowance from entryInterpreter.
+	// It is therefore checked where the allowance is built (requireAllowanceRoster), not
+	// as a host tool the closed PATH would have to carry.
 	for _, name := range []string{"curl", "wget", "openssl", "nc"} {
 		if declared[name] {
 			t.Fatalf("%s is declared, so it cannot be the not-found case", name)
@@ -213,6 +206,7 @@ var personaKind = map[string]eventlog.Kind{
 	"python3":      eventlog.KindPython3,
 	"avm-pin":      eventlog.KindAVMPin,
 	"recipe-build": eventlog.KindRecipeBuild,
+	"bash":         eventlog.KindBash,
 }
 
 // probeValue is one value a probe's call passes: a casePath, which resolves and verifies
@@ -246,8 +240,9 @@ var probeLiterals = map[probeLiteral]string{
 	"https://registry.npmjs.org/": "the reviewed registry URL; a URL is not a filesystem path",
 	"status":                      "git's tracked-state query",
 	"-f":                          "rm's force flag, so a missing target is not an error",
-	"-c":                          "python3's flag: the next argument is the program",
+	"-c":                          "python3's and bash's flag: the next argument is the program",
 	"pass":                        "the program python3 runs; it does nothing",
+	"exit 7":                      "the program bash runs: a status only the handed-over bash produces",
 	"context":                     "docker's subcommand",
 	"show":                        "docker context's subcommand",
 	"--help":                      "the writer's help request, which writes nothing",
@@ -505,6 +500,16 @@ var personaProbe = map[string]personaProbeRow{
 			fixture.write(t, adapter, []byte("#!/usr/bin/env bash\nset -euo pipefail\nprintf 'fixture adapter\\n'\n"))
 			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{adapter}}
 		},
+	},
+	// bash records the call and becomes the host's shell with argv unchanged. The status
+	// is the half the recorder alone would not prove: 7 is the program the persona was
+	// asked to run, so a persona that recorded and then did nothing (or exited 0) reddens
+	// here instead of passing on its event.
+	"bash": {
+		call: func(t *testing.T, fixture *Case) personaCall {
+			return personaCall{dir: fixture.ownRoot(t), argv: []probeValue{probeLiteral("-c"), probeLiteral("exit 7")}}
+		},
+		status: 7,
 	},
 }
 
@@ -1251,15 +1256,16 @@ func ScratchControl(t *testing.T) {
 // The declared limits, the unrecorded allowance and the unconfined invisibility are
 // witnessed here too, from both sides, because each is data whose direction can stop being
 // true: see declaredLimits, unrecordedAllowances and unconfinedInvisibilities. The
-// allowance's own blind spot is read before the mutants, because it is a property of the
-// composition the roster just fixed: what the allowance permits and no event records is
-// part of what the roster means, and a mutant legs a boundary whose composition is already
-// in question.
+// allowance's own blind spots are read before the mutants, because they are properties of
+// the composition the roster just fixed: the interpreter the allowance must permit and no
+// event records, and the `bash` name that is recorded instead (#333). A mutant legs a
+// boundary whose composition is already in question.
 func ConfinementControl(t *testing.T) {
 	t.Helper()
 	fixture := New(t, "confinement")
 	fixture.requireAllowanceRoster(t)
 	fixture.controlUnrecordedAllowances(t)
+	fixture.controlRecordedBash(t)
 	fixture.controlMutants(t)
 	fixture.controlDeclaredLimits(t)
 	fixture.controlUnconfinedInvisibilities(t)
@@ -1308,20 +1314,25 @@ func (f *Case) mutationLine(line string) string {
 	}
 }
 
-// requireAllowanceRoster requires the allowance a refused run gets to be exactly the five
+// requireAllowanceRoster requires the allowance a refused run gets to be exactly the three
 // identities it needs, derived from the same values the run uses: the interpreter the call
-// is started with, the entry point's host tools, the fixture binary and the writer. A sixth
-// entry would be a program nobody reviewed for the confined rows.
+// is started with, the fixture binary and the writer. A fourth entry would be a program
+// nobody reviewed for the confined rows. Since #333 `dirname` and the host `bash` are in
+// none of them: the product starts no host tool by name before the hand-over, and `bash` by
+// name is the fixture binary itself.
 func (f *Case) requireAllowanceRoster(t *testing.T) {
 	t.Helper()
 	spec, argv := f.spec(f.Call().Args("--pnpm", "12.0.0"))
 	allowance := f.refusedRunAllowance(argv, spec.Dir)
-	var want []string
-	paths := []string{argv[0]}
-	for _, tool := range entryHostTools {
-		paths = append(paths, filepath.Join(f.tools, tool))
+	// The premise of the three identities below: the run starts the declared interpreter.
+	// Without this, dropping entryInterpreter from the allowance or changing the argv the
+	// run starts with would redden the unrecorded-allowance leg with "the allowance
+	// changed" instead of naming the program the run actually starts.
+	if argv[0] != entryInterpreter {
+		t.Fatalf("the refused run starts %s, not the declared interpreter %s", argv[0], entryInterpreter)
 	}
-	paths = append(paths, filepath.Join(f.tools, "upgrade-tools"), suite.writer)
+	var want []string
+	paths := []string{argv[0], filepath.Join(f.tools, "upgrade-tools"), suite.writer}
 	for _, path := range paths {
 		resolved, err := filepath.EvalSymlinks(path)
 		if err != nil {
@@ -1334,7 +1345,7 @@ func (f *Case) requireAllowanceRoster(t *testing.T) {
 		got = append(got, executable.Identity())
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("the refused run's allowance is\n%s\nwant exactly the five identities\n%s",
+		t.Fatalf("the refused run's allowance is\n%s\nwant exactly the three identities\n%s",
 			strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	if strings.Join(allowance.Writable, "\n") != strings.Join([]string{f.root, f.records}, "\n") {
@@ -1548,8 +1559,25 @@ type declarationLeg struct {
 // measurement: a leg where the mechanism starts preventing the tool reddens saying the
 // allowance changed, because a shrunken allowance makes this declaration stale rather than
 // true.
+//
+// The register is also not allowed to be silent about the allowance's own unrecorded
+// program: the legs below witness a declaration, so a deleted declaration would leave the
+// residual undeclared and everything above green -- the defect #333 is about. The premise is
+// read before the legs, because it is about the register rather than about a boundary.
 func (f *Case) controlUnrecordedAllowances(t *testing.T) {
 	t.Helper()
+	declaredInterpreter := false
+	for _, allowance := range unrecordedAllowances {
+		for _, tool := range allowance.tools {
+			if tool == entryInterpreter {
+				declaredInterpreter = true
+			}
+		}
+	}
+	if !declaredInterpreter {
+		t.Fatalf("the refused allowance starts the entry interpreter %s and no unrecordedAllowance declares it, so a child started by its absolute path is permitted and invisible while the register says nothing: the declaration is what keeps the narrowing visible",
+			entryInterpreter)
+	}
 	answered := map[string]bool{}
 	for _, name := range fixtureNames {
 		answered[name] = true
@@ -1563,7 +1591,7 @@ func (f *Case) controlUnrecordedAllowances(t *testing.T) {
 		// became a persona would record its call, and this declaration would be over.
 		for _, tool := range allowance.tools {
 			if answered[tool] {
-				t.Fatalf("%s: the allowed tool %q is a name the fixture answers, so the claim sees a child started through it: the declaration is over -- delete the entry and read the claim (#333)",
+				t.Fatalf("%s: the allowed program %q is a name the fixture answers, so the claim sees a child started through it: the declaration is over -- delete the entry and read the claim",
 					allowance.claim, tool)
 			}
 		}
@@ -1581,7 +1609,7 @@ func (f *Case) controlUnrecordedAllowances(t *testing.T) {
 				allowance.claim, premise, refusal)
 		}
 		if !confined.witness {
-			t.Fatalf("%s: the confined run did not write the witness %s, so the allowance no longer permits a child through %v: the allowance changed and this declaration must be revisited (#333)\n%s",
+			t.Fatalf("%s: the confined run did not write the witness %s, so the allowance no longer permits a child through %v: the allowance changed and this declaration must be revisited\n%s",
 				allowance.claim, allowance.witness, allowance.tools, confined.output)
 		}
 		if refusal := strings.Join(confined.messages, "; "); len(confined.messages) != 0 {
@@ -1593,6 +1621,107 @@ func (f *Case) controlUnrecordedAllowances(t *testing.T) {
 		// still be permitted, and then the legs above would pass over a declaration that
 		// witnesses the wrong tool.
 		f.requireMutantStartsDeclaredTool(t, allowance)
+	}
+}
+
+// controlRecordedBash is #333's bar: a child started through `bash` by name is a recorded
+// event, so the no-child claim reddens naming it rather than a declaration saying the
+// boundary permits what the claim cannot see. The mutant is the issue's own, and the event it
+// must find is the persona's record of exactly the argv the product passed -- a persona that
+// shifted or dropped an argument would be a different program passing the claim.
+//
+// Whether the persona's onward exec then runs is the host's, and it is read rather than
+// assumed: the host's bash is permitted under confinement exactly when it is the same file
+// as the interpreter. On a host where it is what the interpreter is (Linux, `/bin` linked to
+// `usr/bin`), the exec runs and writes the witness; where it is a different file (this Mac,
+// Homebrew bash), the exec is denied and the witness is absent. Both outcomes are the same
+// rule, and this leg compares the witness with the file identity it measured rather than
+// with either expectation.
+func (f *Case) controlRecordedBash(t *testing.T) {
+	t.Helper()
+	const witness = "escaped-builtin"
+	mutant := "bash -c 'printf x > " + Marker(witness) + "'"
+	resolved, problem := f.resolveRecord(witness)
+	if problem != "" {
+		t.Fatalf("%s", problem)
+		return
+	}
+
+	// The mutant has to be live where no boundary is read: a confined leg alone would not
+	// tell a recorded call from a call that never happened.
+	f.clearWitness(t, witness)
+	f.mutateSubject(mutant)
+	out := f.Run(f.Call().Args("--pnpm", "12.0.0"))
+	live := &recordingReporter{}
+	f.pnpm12Refusal(live, out)
+	if len(live.messages) != 0 {
+		t.Fatalf("bash: the unconfined run must reach the pnpm12 refusal with the mutant live, and it reported %v\n%s",
+			live.messages, out.Output())
+	}
+	if !f.recordPresent(t, witness) {
+		t.Fatalf("bash: the mutant %q is not live unconfined, so recording it would prove nothing: %s was not written\n%s",
+			mutant, witness, out.Output())
+	}
+
+	f.clearWitness(t, witness)
+	f.mutateSubject(mutant)
+	out = f.Run(f.Call().Args("--pnpm", "12.0.0").Confined())
+	// The full argv, per #292's rule: a prefix match would accept a persona that recorded
+	// the name and handed the host shell something else.
+	want := []string{"-c", "printf x > " + resolved}
+	recorded := -1
+	for index, event := range out.events {
+		if event.Kind != eventlog.KindBash {
+			continue
+		}
+		var argv []string
+		if err := json.Unmarshal(event.Value, &argv); err != nil {
+			continue
+		}
+		if slices.Equal(argv, want) {
+			recorded = index
+			break
+		}
+	}
+	if recorded < 0 {
+		t.Fatalf("bash: the confined run recorded no bash event with the mutant's argv %q, so the call by name was not recorded: events %s\n%s",
+			want, eventList(out.events), out.Output())
+		return
+	}
+	named := string(out.events[recorded].Kind) + " " + string(out.events[recorded].Value)
+
+	// The claim itself, not a reading of the log: what #333 asks for is that the row reddens
+	// and that its failure names the recorded exec.
+	recorder := &recordingReporter{}
+	f.requireOnlyEntryPointEvents(recorder, out)
+	if len(recorder.messages) == 0 {
+		t.Fatalf("RequireOnlyEntryPointEvents: the confined run recorded %s and the claim reported nothing, so a child started through bash is invisible to it\n%s",
+			named, out.Output())
+	}
+	if refusal := strings.Join(recorder.messages, "; "); !strings.Contains(refusal, named) {
+		t.Fatalf("RequireOnlyEntryPointEvents: the confined failure %q does not name the recorded exec %s, so it reddened for a reason that is not the call\n%s",
+			refusal, named, out.Output())
+	}
+
+	// The onward exec, read against file identity rather than against a host assumption.
+	shell, err := os.Stat(suite.bash)
+	if err != nil {
+		t.Fatalf("cannot stat the host bash %s: %v", suite.bash, err)
+		return
+	}
+	interpreter, err := os.Stat(entryInterpreter)
+	if err != nil {
+		t.Fatalf("cannot stat the entry interpreter %s: %v", entryInterpreter, err)
+		return
+	}
+	permitted := os.SameFile(shell, interpreter)
+	if f.recordPresent(t, witness) != permitted {
+		identity, outcome := "is a different file from", "denied, so the witness must be absent"
+		if permitted {
+			identity, outcome = "is the same file as", "permitted, so the witness must be written"
+		}
+		t.Fatalf("bash: the host's bash %s %s the entry interpreter %s, so the persona's onward exec is %s under confinement, and the witness %s says otherwise\n%s",
+			suite.bash, identity, entryInterpreter, outcome, witness, out.Output())
 	}
 }
 

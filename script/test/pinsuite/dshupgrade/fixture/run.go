@@ -289,7 +289,7 @@ func (f *Case) spec(call *Call) (harness.Spec, []string) {
 	} else {
 		dir = f.tokenPath(f.t, dir, "the call will not resolve its working directory")
 	}
-	argv := []string{"/bin/bash", filepath.Join(f.prefix, "upgrade-dsh.sh")}
+	argv := []string{entryInterpreter, filepath.Join(f.prefix, "upgrade-dsh.sh")}
 	for index, word := range call.args {
 		argv = append(argv, f.tokenPath(f.t, word, "the call will not resolve argument "+strconv.Itoa(index+1)))
 	}

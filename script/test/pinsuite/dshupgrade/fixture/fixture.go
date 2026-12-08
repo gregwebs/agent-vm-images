@@ -126,6 +126,9 @@ var suite struct {
 	writer       string
 	helper       string
 	python       string
+	// bash is the host shell the `bash` persona becomes: the one the suite's own PATH
+	// would resolve, so the persona hands over to the same program a bare link did.
+	bash string
 	// confinement is the OS exec boundary every refused run's no-child claim is read
 	// over, proved once here. A zero value is not a boundary, and Setup fails rather than
 	// hand out one.
@@ -199,6 +202,11 @@ func Setup(reporter harness.Reporter) {
 		reporter.Fatalf("cannot resolve python3: %v", err)
 	}
 	suite.python = python
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		reporter.Fatalf("cannot resolve bash: %v", err)
+	}
+	suite.bash = bash
 	selfTest := filepath.Join(repository, "script/test/standard-node-consumers-self-test.py")
 	if _, err := os.Lstat(selfTest); err != nil {
 		reporter.Fatalf("the consumers' self-test is required by this suite: %v", err)

@@ -44,9 +44,9 @@
 // reports the mechanism and the cases that ran confined. A host without a working mechanism
 // fails the suite rather than weakening the claim, and what this suite deliberately leaves
 // narrower than that boundary is data in the fixture -- declaredLimits for a claim read over
-// a narrower boundary, unrecordedAllowances for a tool the boundary permits and no event
-// records, unconfinedInvisibilities for a child an unconfined run cannot record at all --
-// witnessed from both sides by TestConfinementControl.
+// a narrower boundary, unrecordedAllowances for the interpreter the boundary must permit and
+// no event records, unconfinedInvisibilities for a child an unconfined run cannot record at
+// all -- witnessed from both sides by TestConfinementControl.
 package dshupgrade
 
 import (

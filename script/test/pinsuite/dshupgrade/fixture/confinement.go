@@ -18,16 +18,12 @@ import (
 // no unconfined fallback, because a run that can exec by absolute path cannot support a
 // no-child claim whatever the event log says (#288).
 
-// entryHostTools are the host programs images/tools/dsh/upgrade-dsh.sh and
-// script/build/avm-pin.sh run before the hand-over to the writer: bash runs both scripts,
-// and dirname resolves the entry point's own directory. It is the minimal set this suite
-// measured; ClosedPathControl refuses a name here that hostTools does not also declare, so
-// the allowance cannot quietly expose a program the closed PATH never had.
-//
-// Both are permitted *and* unrecorded: the fixture answers neither name, so a child the
-// entry point starts through either one produces no event and the no-child claim cannot
-// see it. unrecordedAllowances declares that, and #333 is what records the two tools.
-var entryHostTools = []string{"bash", "dirname"}
+// entryInterpreter is the program the kernel execs to run the entry point. Every confined
+// allowance names it, and it is the one executable there that no event can record: a
+// child started by this path is the same file the run itself needed, so by absolute path
+// the boundary must permit it and the log cannot hold it (unrecordedAllowances). By name,
+// `bash` is a persona and its call is an event (#333).
+const entryInterpreter = "/bin/bash"
 
 // confinedRuns counts the runs this process started confined and finished. A case counts
 // as confined in the census when this number rose during its body, so the report is about
@@ -50,11 +46,11 @@ func recordedConfinement(call *Call) {
 }
 
 // refusedRunAllowance is what a confined refused run may exec, derived from values rather
-// than listed: the interpreter the call is started with, the link targets of
-// entryHostTools in the case's bin, the fixture binary that answers the writer's name, and
-// the writer itself. The case root and its records are writable because the product writes
-// there; the working directory is present as an empty directory on Linux, so the child has
-// the directory it was started in without seeing the checkout at that path.
+// than listed: the interpreter the call is started with, the fixture binary that answers
+// the writer's name (and, since #333, `bash`), and the writer itself. The case root and
+// its records are writable because the product writes there; the working directory is
+// present as an empty directory on Linux, so the child has the directory it was started
+// in without seeing the checkout at that path.
 //
 // The witness stub's interpreter is added only when the stub is active, so the stub sweep
 // stays a measurement: without it every confined case would redden on "cannot exec the
@@ -70,9 +66,6 @@ func (f *Case) refusedRunAllowance(argv []string, dir string) harness.Allowance 
 		executables = append(executables, executable)
 	}
 	add(argv[0])
-	for _, tool := range entryHostTools {
-		add(filepath.Join(f.tools, tool))
-	}
 	add(filepath.Join(f.tools, "upgrade-tools"))
 	add(suite.writer)
 	if os.Getenv(witnessStubVariable) != "" {
@@ -147,8 +140,8 @@ var declaredLimits = []declaredLimit{
 }
 
 // unrecordedAllowance is one entry in a confined run's allowance that no fixture event
-// records: host tools the boundary permits, and nothing the named claim can see when a
-// child is started through one.
+// records: the interpreter the boundary must permit, and nothing the named claim can see
+// when a child is started through it.
 //
 // It is the opposite shape to declaredLimit, and it is a second kind rather than an entry
 // there because the witness runs the other way. A declaredLimit says "prevented here,
@@ -160,19 +153,22 @@ var declaredLimits = []declaredLimit{
 // TestConfinementControl witnesses it from both sides: unconfined, the mutant is live and
 // the claim cannot be read there; confined, the mutant's witness is *written* and the claim
 // still reports nothing. The confined witness is the direction that can stop being true: a
-// shrunken allowance prevents the tool, so that leg reddens saying the allowance changed
-// rather than passing over a stale declaration. Recording the two tools is #333.
+// shrunken allowance prevents the program, so that leg reddens saying the allowance changed
+// rather than passing over a stale declaration. #333 narrowed this from the two host tools
+// the entry point used to start (`bash`, `dirname`) to the interpreter alone: the product
+// starts nothing by name before its hand-over, and `bash` by name is a recorded persona.
 type unrecordedAllowance struct {
-	// claim is the Require* helper that cannot see a child started through these tools, by
-	// the name a row calls.
+	// claim is the Require* helper that cannot see a child started through these programs,
+	// by the name a row calls.
 	claim string
 	// confined is the boundary the declaration is about: the allowance exists only over a
-	// confined run, which is what permits the tool. Declared over an unconfined run it
+	// confined run, which is what permits the program. Declared over an unconfined run it
 	// would witness nothing, because an unconfined run permits every program.
 	confined bool
-	// tools are the host programs the allowance permits and the fixture does not answer.
-	// They are entryHostTools itself, not a second copy: a tool the allowance starts
-	// exposing is in this declaration the moment it is exposed.
+	// tools are the absolute paths the allowance permits and no event can record. They are
+	// what refusedRunAllowance adds beyond the fixture's own answers, not a second copy of
+	// it: a path the allowance starts exposing is in this declaration the moment it is
+	// exposed.
 	tools []string
 	// mutant is the line injected before the entry point's `exec`, starting a child through
 	// one of `tools` and naming its witness with Marker so the control resolves it through
@@ -181,8 +177,8 @@ type unrecordedAllowance struct {
 	// witness is the record-relative file that child writes.
 	witness string
 	// reason is why the claim cannot see the child, and it stays here: the places that
-	// state this limit -- entryHostTools' comment and RequireOnlyEntryPointEvents' -- refer
-	// to this declaration rather than repeating it.
+	// state this limit -- entryInterpreter's comment and RequireOnlyEntryPointEvents' --
+	// refer to this declaration rather than repeating it.
 	reason string
 }
 
@@ -190,12 +186,13 @@ var unrecordedAllowances = []unrecordedAllowance{
 	{
 		claim:    "RequireOnlyEntryPointEvents",
 		confined: true,
-		tools:    entryHostTools,
-		mutant:   "bash -c 'printf x > " + Marker("escaped-builtin") + "'",
-		witness:  "escaped-builtin",
-		reason: "the entry point runs these host tools itself, and the fixture answers neither " +
-			"name, so a call through one records no event: the claim reads an event log that " +
-			"cannot hold it. #333 makes the two tools recorded",
+		tools:    []string{entryInterpreter},
+		mutant:   entryInterpreter + " -c 'printf x > " + Marker("escaped-interpreter") + "'",
+		witness:  "escaped-interpreter",
+		reason: "the kernel execs this interpreter to run the entry point, so the allowance names it, " +
+			"and a child started by its absolute path (or $BASH) is that same file: an exec " +
+			"allowlist cannot permit the first exec and refuse the next, and the fixture answers " +
+			"names, not paths. By name, bash is a persona and its call is an event (#333)",
 	},
 }
 
@@ -245,7 +242,7 @@ var unconfinedInvisibilities = []unconfinedInvisibility{
 		reason: "the prefix claim reads the fixture's event log, and the log holds the calls the " +
 			"fixture answered: a host program the entry point's own script starts by absolute " +
 			"path before its `exec` writes no event, so the claim is about fixture-answered " +
-			"children (#292). entryHostTools is the same blind spot from the other side: names " +
-			"the allowance permits and no event records (#333)",
+			"children (#292). The entry interpreter's absolute path is the same blind spot " +
+			"inside the boundary (unrecordedAllowances)",
 	},
 }

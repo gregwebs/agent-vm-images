@@ -376,7 +376,9 @@ func networkImports(path string, source []byte) ([]string, error) {
 // issue's three mutants written into the case's own entry point, each run unconfined
 // (the mutant is live, the refusal is reached) and confined (the witness is absent and
 // the row reddens naming the mutant's program), plus every declared limit in
-// declaredLimits, witnessed where it is read and where it stops being readable.
+// declaredLimits, witnessed where it is read and where it stops being readable. The
+// allowance's own two readings are here too: the recorded `bash` call (#333) and the
+// interpreter the allowance cannot record.
 //
 // The report line counts this case as confined, because its confined legs are where the
 // boundary is measured: a rotation that lost them has lost the measurement, not only a

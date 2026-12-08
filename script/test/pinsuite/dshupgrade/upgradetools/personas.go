@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/eventlog"
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/orderedjson"
@@ -295,6 +296,28 @@ func avmPin(arguments []string) (int, error) {
 		return 0, err
 	}
 	return 0, nil
+}
+
+// bashTool records the call and becomes the host's bash with argv unchanged, so `$0`,
+// `$@` and the PATH-derived `$BASH` are what the bare link gave (#333). A failed exec
+// is the shell's 126 and not a violation: under confinement the onward exec is denied
+// on a host whose bash is not the interpreter, and that run's evidence is the event
+// written above, which a violation would fail before any claim is read.
+//
+// It cannot be a `#!` script: the kernel has already replaced argv[0] by the time such a
+// script runs, so a script shim hands the host shell a different argv and a claim that
+// compares full argv would be checking a different program.
+func bashTool(arguments []string) (int, error) {
+	shell, err := requireVariable("DSH_TEST_BASH")
+	if err != nil {
+		return 0, err
+	}
+	if err := record(eventlog.KindBash, "", arguments); err != nil {
+		return 0, err
+	}
+	err = syscall.Exec(shell, os.Args, os.Environ())
+	fmt.Fprintf(os.Stderr, "upgrade-tools: bash: cannot exec %s: %v\n", shell, err)
+	return 126, nil
 }
 
 // recipeBuild records the adapter invocation and then runs the real adapter. It
