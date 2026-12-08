@@ -22,7 +22,14 @@ case "${1:-}" in
 esac
 [ "$#" -le 1 ] || { use; exit 2; }
 
-here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# No external locator: the directory comes from the path this script was run by, so
+# the entry point that sources this rule starts no host tool before its hand-over (#333).
+script=${BASH_SOURCE[0]}
+case $script in
+    */*) here=${script%/*} ;;
+    *) here=. ;;
+esac
+here=$(CDPATH='' cd -- "${here:-/}" && pwd -P)
 root=$(CDPATH='' cd -- "$here/../.." && pwd -P)
 
 if [ ! -d "$root/cmd/avm-pin" ]; then
