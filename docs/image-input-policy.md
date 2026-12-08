@@ -253,8 +253,10 @@ stopped at `rust-v0.163.0` because `rust-v0.166.0` and later declare a
 package-metadata key (`execServer`) the committed package policy did not accept.
 That policy was reviewed and extended (ADR 0009, amendment below): the key must
 name `bin/codex-exec-server`, the payload ships that file as a regular executable,
-and the preflight requires it. The vendored installer snapshot is unchanged; it
-extracts the whole archive, so the companion binary lands beside the entrypoint.
+and the preflight requires it. The vendored installer snapshot is refreshed to the
+selected release's `install.sh`; `install.patch` is regenerated against it (the
+reviewed runnable behavior is unchanged), and the whole archive is extracted, so
+the companion binary lands beside the entrypoint.
 
 **Build ordering.** The hook derives the pin directory from the owning source
 directory, runs the real offline `check` for the exact slot, and only then runs

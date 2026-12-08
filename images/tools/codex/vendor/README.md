@@ -1,18 +1,21 @@
 # codex — vendored installer
 
 `install.upstream.sh` is a verbatim snapshot of OpenAI's published Codex
-installer. Upstream did not change it between `rust-v0.159.3` and
-`rust-v0.163.0`, so one snapshot still serves the current pin byte-for-byte:
+installer for the selected release:
 
-- source: `https://github.com/openai/codex/releases/download/rust-v0.163.0/install.sh`
-- retrieved: 2026-10-01 from `rust-v0.159.3`; confirmed identical in
-  `rust-v0.163.0` on 2026-11-13
-- SHA-256: `150e3cf675682efeaac115aa3747add3f27887896d04ce6d0b56478d8b428bf6`
-- first upstream change: `rust-v0.164.0`, whose `install.sh` the committed
-  `install.patch` no longer applies to
+- source: `https://github.com/openai/codex/releases/download/rust-v0.172.0/install.sh`
+- retrieved: 2026-12-08 from `rust-v0.172.0`
+- SHA-256: `b698d8eb50c0fbe0214ea57b5bf2af439054108404c6d2b872989db02f4bd574`
 
 It is provenance, not an executable guard target, and is never run. The snapshot
-is byte-identical to the release asset.
+is byte-identical to the selected release asset.
+
+Upstream changed this installer after `rust-v0.163.0` (release-metadata parsing
+and a standalone-release cleanup/prune block). The reviewed runnable `install.sh`
+is still the behavior derived from the `rust-v0.159.3` snapshot; `install.patch`
+is regenerated against the `rust-v0.172.0` snapshot and removes those newer
+sections as well. The cleanup block is not needed here: the patched installer
+refuses an existing standalone root before it could reap one.
 
 ## License / attribution
 
@@ -67,6 +70,9 @@ supply-chain guarantee.
 5. **No latest resolution and no metadata fetch.** `resolve_release`,
    `resolve_release_from_github`, the metadata parser, the asset-digest resolver,
    `download_text`, the checksum download and the legacy npm dispatch are gone.
+   The `rust-v0.172.0` snapshot's `record_standalone_releases_in_use` and
+   `prune_standalone_releases` block is removed with them: a fresh build installs
+   into an empty prefix, and an existing standalone root is refused earlier.
    `resolve_release` normalizes and validates the exact release, then parses the
    four fields `recipe-contract codex-pin select` prints. The auto-updater guard that remains
    only compares the (already exact) `RELEASE` and has no lookup.

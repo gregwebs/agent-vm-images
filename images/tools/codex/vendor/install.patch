@@ -93,7 +93,7 @@
  EOF
          exit 0
          ;;
-@@ -116,418 +121,58 @@
+@@ -116,419 +121,58 @@
    url="$1"
    output="$2"
  
@@ -128,8 +128,16 @@
  }
  
 -download_text() {
--  url="$1"
--
++download_file_with_fallback() {
++  # Named for its call sites, but this build has neither a releases.openai.com
++  # fallback nor a manifest cross-check: the committed pin chose one exact
++  # GitHub asset and one digest. Any failure -- including a classified transport
++  # 75 -- propagates immediately, and the hash is checked on the one downloaded
++  # file with no refetch.
+   url="$1"
++  output="$2"
++  expected_digest="$3"
+ 
 -  if command -v curl >/dev/null 2>&1; then
 -    case "$url" in
 -      "$RELEASES_BASE_URL"/*)
@@ -158,7 +166,7 @@
 -  exit 1
 -}
 -
- download_file_with_fallback() {
+-download_file_with_fallback() {
 -  primary_url="$1"
 -  fallback_url="$2"
 -  output="$3"
@@ -197,8 +205,9 @@
 -  # so the record boundaries inserted by fold do not change the document.
 -  LC_ALL=C fold -b -w 4096 | LC_ALL=C awk '
 -    function finish_string(value) {
--      if (object_depth == 1 && key == "tag_name") {
--        print "tag_name\t" value
+-      if (object_depth == 1 &&
+-          (key == "tag_name" || key == "version" || key == "target" || key == "entrypoint")) {
+-        print key "\t" value
 -      } else if (object_depth == asset_object_depth) {
 -        if (key == "name") {
 -          asset_name = value
@@ -296,8 +305,10 @@
 -      }
 -    }
 -  '
--}
--
++  download_file "$url" "$output" || return $?
++  verify_archive_digest "$output" "$expected_digest"
+ }
+ 
 -release_url_for_asset() {
 -  asset="$1"
 -  resolved_version="$2"
@@ -355,15 +366,7 @@
 -    echo "Could not fetch GitHub release metadata for Codex $requested_release. GitHub API may be unavailable or rate limited." >&2
 -    exit 1
 -  fi
-+  # Named for its call sites, but this build has neither a releases.openai.com
-+  # fallback nor a manifest cross-check: the committed pin chose one exact
-+  # GitHub asset and one digest. Any failure -- including a classified transport
-+  # 75 -- propagates immediately, and the hash is checked on the one downloaded
-+  # file with no refetch.
-+  url="$1"
-+  output="$2"
-+  expected_digest="$3"
- 
+-
 -  parse_downloaded_release_metadata "$requested_release" "GitHub"
 -
 -  if [ "$normalized_version" = "latest" ]; then
@@ -372,10 +375,8 @@
 -  fi
 -
 -  release_source="github"
-+  download_file "$url" "$output" || return $?
-+  verify_archive_digest "$output" "$expected_digest"
- }
- 
+-}
+-
 -resolve_release_from_releases() {
 -  normalized_version="$1"
 -
@@ -548,7 +549,216 @@
  }
  
  file_sha256() {
-@@ -785,7 +430,23 @@
+@@ -611,9 +255,7 @@
+   path_profile="$profile"
+   begin_marker="# >>> Codex installer >>>"
+   end_marker="# <<< Codex installer <<<"
+-  # Escape the directory for double quotes. Quote ! separately for interactive shells.
+-  path_prefix=$(printf '%s:\n' "$BIN_DIR" | LC_ALL=C sed 's/[\\"$`]/\\&/g; s/!/"\\!"/g')
+-  path_line="export PATH=\"$path_prefix\$PATH\""
++  path_line="export PATH=\"$BIN_DIR:\$PATH\""
+ 
+   if [ -f "$profile" ] && grep -F "$begin_marker" "$profile" >/dev/null 2>&1; then
+     if grep -F "$path_line" "$profile" >/dev/null 2>&1; then
+@@ -652,7 +294,7 @@
+   path_line="$4"
+   tmp_profile="$tmp_dir/profile.$$.tmp"
+ 
+-  CODEX_PATH_LINE="$path_line" awk -v begin="$begin_marker" -v end="$end_marker" '
++  awk -v begin="$begin_marker" -v end="$end_marker" -v line="$path_line" '
+     BEGIN {
+       in_block = 0
+       replaced = 0
+@@ -660,7 +302,7 @@
+     $0 == begin {
+       if (!replaced) {
+         print begin
+-        print ENVIRON["CODEX_PATH_LINE"]
++        print line
+         print end
+         replaced = 1
+       }
+@@ -745,7 +387,7 @@
+   if [ "$lock_kind" = "mkdir" ]; then
+     rm -rf "$LOCK_DIR" 2>/dev/null || true
+   elif [ "$lock_kind" = "flock" ] || [ "$lock_kind" = "lockf" ]; then
+-    exec 9>&-
++    exec 9>&- 2>/dev/null || true
+   fi
+   lock_kind=""
+ }
+@@ -761,170 +403,6 @@
+   fi
+ }
+ 
+-record_standalone_releases_in_use() {
+-  # /proc also catches old clients with no session records. On macOS lsof
+-  # checks every open file in the release, including running helper programs.
+-  if [ "$os" = "linux" ]; then
+-    [ -r /proc/self/mountinfo ] && [ -L /proc/self/exe ] || return 1
+-    # hidepid can omit other users' processes entirely; do not assume an
+-    # incomplete process listing proves an older release is unused.
+-    if grep -E '(^|[ ,])hidepid=[^0, ]' /proc/self/mountinfo >/dev/null; then
+-      return 1
+-    fi
+-    : > "$tmp_dir/in-use" || return 1
+-    for process in /proc/[0-9]*; do
+-      if executable="$(readlink "$process/exe" 2>/dev/null)"; then
+-        printf 'n%s\n' "$executable" >> "$tmp_dir/in-use" || return 1
+-      elif [ -d "$process" ]; then
+-        # Even same-user ssh-agent/systemd processes may deny exe inspection.
+-        # Only an unreadable Codex or bundled helper prevents safe pruning.
+-        process_name="$(cat "$process/comm" 2>/dev/null)" || {
+-          [ ! -d "$process" ] && continue
+-          return 1
+-        }
+-        # Linux truncates comm to 15 bytes, including the code-mode host.
+-        case "$process_name" in
+-          codex* | rg | bwrap)
+-            # A zombie has no files left open, even if its parent never reaps it.
+-            grep -Eq '^State:[[:space:]]*Z' "$process/status" 2>/dev/null && continue
+-            [ ! -d "$process" ] && continue
+-            return 1
+-            ;;
+-        esac
+-      fi
+-    done
+-  else
+-    # macOS lsof silently omits other users' processes, even with no errors.
+-    # ps can still report their executable names. As on Linux, decline to
+-    # prune when an uninspectable Codex or helper may be using a release.
+-    current_uid="$(id -u)" || return 1
+-    ps -axo uid=,comm= > "$tmp_dir/processes" || return 1
+-    [ -s "$tmp_dir/processes" ] || return 1
+-    while read -r process_uid process_name; do
+-      [ "$process_uid" = "$current_uid" ] && continue
+-      case "${process_name##*/}" in
+-        codex* | rg | bwrap) return 1 ;;
+-      esac
+-    done < "$tmp_dir/processes"
+-    if /usr/sbin/lsof -nP -F n +D "$releases" > "$tmp_dir/in-use" 2> "$tmp_dir/lsof-error"; then
+-      :
+-    else
+-      # macOS lsof +D can return 1 with matches when some files are not open.
+-      # Keep those matches, but reject other failures and any stderr below.
+-      [ "$?" -eq 1 ] || return 1
+-    fi
+-    [ ! -s "$tmp_dir/lsof-error" ] || return 1
+-  fi
+-}
+-
+-release_is_unused() {
+-  if [ "$os" = "linux" ]; then
+-    path_field="n$1"
+-  else
+-    # lsof +D scopes the scan to this tree, but may escape bytes in CODEX_HOME.
+-    # Match the installer-owned ASCII path, including the temporary retirement name.
+-    path_field="/packages/${STANDALONE_ROOT##*/}/releases/${1#"$releases"/}"
+-  fi
+-  # Appending / also matches a process whose cwd is the release root itself.
+-  LC_ALL=C RELEASE_PATH="$path_field/" awk 'index($0 "/", ENVIRON["RELEASE_PATH"]) { exit 1 }' "$tmp_dir/in-use"
+-}
+-
+-# Run under the install lock, after the visible command has been verified.
+-# Only retire ordinary, manifest-owned packages; never retry a retired tree.
+-prune_standalone_releases() (
+-  [ ! -L "$CODEX_HOME_DIR/packages" ] &&
+-    [ ! -L "$STANDALONE_ROOT" ] && [ ! -L "$RELEASES_DIR" ] || return 1
+-  releases="$(cd -P "$RELEASES_DIR" && pwd)" || return 1
+-  # Local process inspection cannot establish whether a network home is in
+-  # use on another host. df -l excludes remotely mounted filesystems.
+-  df -lP "$releases" > /dev/null 2> "$tmp_dir/df-error" || return 1
+-  [ ! -s "$tmp_dir/df-error" ] || return 1
+-  selected="$(cd -P "$CURRENT_LINK" && pwd)" || return 1
+-  history="$(cat "$STANDALONE_ROOT/selection-history")" || return 1
+-  previous="$(printf '%s\n' "$history" | sed -n '2p')"
+-  case "$previous" in
+-    */* | . | ..) return 1 ;;
+-  esac
+-  identity="$(LC_ALL=C stat -c '%d %i %.9Z' "$CURRENT_LINK" 2>/dev/null ||
+-    LC_ALL=C stat -f '%d %i %Fc' "$CURRENT_LINK")" || return 1
+-  [ "$selected" = "$releases/${selected##*/}" ] &&
+-    [ "$history" = "$(printf '%s\n%s\n%s' "${selected##*/}" "$previous" "$identity")" ] ||
+-    return 1
+-  record_standalone_releases_in_use || return 1
+-  restore_candidate=""
+-  # A stopped install must not strand a late-starting release in retirement.
+-  trap 'if [ -n "$restore_candidate" ] && [ -d "$retired/release" ] &&
+-    [ ! -e "$candidate" ] && [ ! -L "$candidate" ]; then
+-    mv "$retired/release" "$candidate" && rmdir "$retired"
+-  fi' EXIT
+-  trap 'exit 1' HUP INT TERM
+-
+-  for candidate in "$releases"/*; do
+-    [ -d "$candidate" ] && [ ! -L "$candidate" ] &&
+-      [ "$candidate" != "$selected" ] && [ "${candidate##*/}" != "$previous" ] || continue
+-    release_is_unused "$candidate" || continue
+-    [ -f "$candidate/codex-package.json" ] && [ ! -L "$candidate/codex-package.json" ] || continue
+-    metadata="$(parse_release_metadata < "$candidate/codex-package.json")" || continue
+-    version="$(printf '%s\n' "$metadata" | awk -F '\t' '$1 == "version" {print $2}')"
+-    target="$(printf '%s\n' "$metadata" | awk -F '\t' '$1 == "target" {print $2}')"
+-    entrypoint="$(printf '%s\n' "$metadata" | awk -F '\t' '$1 == "entrypoint" {print $2}')"
+-    [ "${candidate##*/}" = "$version-$target" ] && [ "$version" != "latest" ] &&
+-      [ "$entrypoint" = "bin/codex" ] && [ -f "$candidate/bin/codex" ] || continue
+-    validate_version "$version" >/dev/null 2>&1 || continue
+-    case "$target" in
+-      aarch64-apple-darwin | x86_64-apple-darwin | aarch64-unknown-linux-musl | x86_64-unknown-linux-musl) ;;
+-      *) continue ;;
+-    esac
+-
+-    # Reject symlinks (except the installer's own alias), special files and
+-    # mounts before rm -r. find -xdev alone would not protect nested mounts.
+-    [ "$(readlink "$candidate/codex" 2>/dev/null)" = "bin/codex" ] || continue
+-    if ! find "$candidate" -xdev ! -type f ! -type d ! -path "$candidate/codex" -print > "$tmp_dir/unowned"; then
+-      continue
+-    fi
+-    [ ! -s "$tmp_dir/unowned" ] || continue
+-    if [ "$os" = "linux" ]; then
+-      # mountinfo escapes spaces, tabs, newlines, and backslashes in paths.
+-      if ! CODEX_PRUNE_RELEASE="$candidate" LC_ALL=C awk '
+-        BEGIN { release = ENVIRON["CODEX_PRUNE_RELEASE"] }
+-        { path = $5; gsub(/\\040/, " ", path); gsub(/\\011/, "\t", path)
+-          gsub(/\\012/, "\n", path); gsub(/\\134/, "\\", path)
+-          if (path == release || index(path, release "/") == 1) found = 1 }
+-        END { exit found ? 1 : 0 }
+-      ' /proc/self/mountinfo; then
+-        continue
+-      fi
+-    else
+-      device="$(stat -f '%d' "$releases")" || return 1
+-      if ! find "$candidate" -xdev -exec stat -f '%d' {} + > "$tmp_dir/devices"; then
+-        continue
+-      fi
+-      grep -vxF "$device" "$tmp_dir/devices" >/dev/null && continue
+-    fi
+-
+-    retired="$(mktemp -d "$releases/.retired.XXXXXXXX")" || return 1
+-    restore_candidate=1
+-    if mv "$candidate" "$retired/release"; then
+-      # Block new launches at the original path before the final use check.
+-      # Some systems report the old executable path, so check both names.
+-      if ! record_standalone_releases_in_use ||
+-        ! release_is_unused "$candidate" || ! release_is_unused "$retired/release"; then
+-        [ ! -e "$candidate" ] && [ ! -L "$candidate" ] || return 1
+-        mv "$retired/release" "$candidate" && rmdir "$retired" || return 1
+-        restore_candidate=""
+-        continue
+-      fi
+-      # Once proved unused, never restore a possibly partially deleted tree.
+-      restore_candidate=""
+-      find "$retired" -xdev -depth -delete || return 1
+-    else
+-      restore_candidate=""
+-      rmdir "$retired"
+-      return 1
+-    fi
+-  done
+-)
+-
+ replace_path_with_symlink() {
+   link_path="$1"
+   link_target="$2"
+@@ -952,7 +430,23 @@
      return 1
    fi
  
@@ -573,7 +783,56 @@
  }
  
  current_installed_version() {
-@@ -912,6 +573,7 @@
+@@ -991,9 +485,7 @@
+       ;;
+   esac
+ 
+-  if [ -f "$existing_path" ] &&
+-    LC_ALL=C head -n 1 "$existing_path" 2>/dev/null |
+-      LC_ALL=C grep -aFx '#!/usr/bin/env node' >/dev/null 2>&1; then
++  if [ -f "$existing_path" ] && grep -F "#!/usr/bin/env node" "$existing_path" >/dev/null 2>&1; then
+     case "$existing_path" in
+       *".bun"*)
+         printf 'bun\n'
+@@ -1042,18 +534,26 @@
+ }
+ 
+ print_launch_instructions() {
+-  if [ "$path_action" = "already" ]; then
+-    step "$BIN_DIR is already on PATH"
+-    step "Current terminal: codex"
+-  else
+-    step "Current terminal: $path_line && codex"
+-  fi
+-  step "Future terminals: open a new terminal and run: codex"
+-
+   case "$path_action" in
+-    added) step "PATH was added to $path_profile" ;;
+-    updated) step "PATH was updated in $path_profile" ;;
+-    configured) step "PATH is already configured in $path_profile" ;;
++    added)
++      step "Current terminal: export PATH=\"$BIN_DIR:\$PATH\" && codex"
++      step "Future terminals: open a new terminal and run: codex"
++      step "PATH was added to $path_profile"
++      ;;
++    updated)
++      step "Current terminal: export PATH=\"$BIN_DIR:\$PATH\" && codex"
++      step "Future terminals: open a new terminal and run: codex"
++      step "PATH was updated in $path_profile"
++      ;;
++    configured)
++      step "Current terminal: export PATH=\"$BIN_DIR:\$PATH\" && codex"
++      step "Future terminals: open a new terminal and run: codex"
++      step "PATH is already configured in $path_profile"
++      ;;
++    *)
++      step "Current terminal: codex"
++      step "Future terminals: open a new terminal and run: codex"
++      ;;
+   esac
+ }
+ 
+@@ -1073,6 +573,7 @@
    fi
  
    conflict_manager="$manager"
@@ -581,7 +840,7 @@
    conflict_path="$existing_path"
    step "Detected existing $manager-managed Codex at $existing_path"
    warn "Multiple managed Codex installs can be ambiguous because PATH order decides which one runs."
-@@ -947,6 +609,16 @@
+@@ -1108,6 +609,16 @@
  install_package_release() {
    release_dir="$1"
    archive_path="$2"
@@ -598,7 +857,17 @@
    stage_release="$RELEASES_DIR/.staging.$(basename "$release_dir").$$"
  
    mkdir -p "$RELEASES_DIR"
-@@ -968,33 +640,6 @@
+@@ -1121,9 +632,6 @@
+   if [ -f "$stage_release/codex-resources/bwrap" ]; then
+     chmod 0755 "$stage_release/codex-resources/bwrap"
+   fi
+-  if [ -f "$stage_release/bin/codex-exec-server" ]; then
+-    chmod 0755 "$stage_release/bin/codex-exec-server"
+-  fi
+   ln -sf "bin/codex" "$stage_release/codex"
+ 
+   if [ -e "$release_dir" ] || [ -L "$release_dir" ]; then
+@@ -1132,33 +640,6 @@
    mv "$stage_release" "$release_dir"
  }
  
@@ -632,7 +901,7 @@
  release_dir_is_complete() {
    release_dir="$1"
    expected_version="$2"
-@@ -1005,29 +650,16 @@
+@@ -1169,33 +650,16 @@
      [ "$(basename "$release_dir")" = "$expected_version-$expected_target" ] ||
      return 1
  
@@ -644,6 +913,10 @@
 -        [ -x "$release_dir/codex" ] &&
 -        [ -x "$release_dir/codex-path/rg" ] ||
 -        return 1
+-      # Older canonical packages do not advertise or contain the executor.
+-      if grep -Eq '"execServer"[[:space:]]*:' "$release_dir/codex-package.json"; then
+-        [ -x "$release_dir/bin/codex-exec-server" ] || return 1
+-      fi
 -      ;;
 -    legacy-platform-npm)
 -      [ -x "$release_dir/codex" ] &&
@@ -671,7 +944,7 @@
    esac
  
    installed_version="$(version_from_binary "$release_dir/bin/codex" || version_from_binary "$release_dir/codex" || true)"
-@@ -1071,7 +703,15 @@
+@@ -1239,7 +703,15 @@
  }
  
  verify_visible_command() {
@@ -688,7 +961,7 @@
    if [ "$os" = "darwin" ] && [ "$install_layout" = "package" ]; then
      [ -x "$CODE_MODE_HOST_BIN_PATH" ]
    fi
-@@ -1116,21 +756,17 @@
+@@ -1284,21 +756,17 @@
  
  if [ "$os" = "darwin" ]; then
    if [ "$arch" = "aarch64" ]; then
@@ -710,7 +983,7 @@
      vendor_target="x86_64-unknown-linux-musl"
      platform_label="Linux (x64)"
    fi
-@@ -1139,6 +775,15 @@
+@@ -1307,6 +775,15 @@
  resolve_release
  release_name="$resolved_version-$vendor_target"
  release_dir="$RELEASES_DIR/$release_name"
@@ -726,7 +999,7 @@
  current_version="$(current_installed_version)"
  
  if [ -n "$current_version" ] && [ "$current_version" != "$resolved_version" ]; then
-@@ -1235,24 +880,12 @@
+@@ -1403,24 +880,12 @@
    fi
  
    archive_path="$tmp_dir/$asset"
@@ -753,17 +1026,68 @@
  fi
  if ! release_dir_is_complete "$release_dir" "$resolved_version" "$vendor_target" "$install_layout"; then
    echo "Installed Codex command did not report expected version $resolved_version." >&2
-@@ -1269,12 +902,7 @@
+@@ -1436,33 +901,8 @@
+     exit 1
    fi
  fi
- update_current_link "$release_dir"
+-if [ "${CODEX_INSTALL_DEFER_SELECTION:-0}" != "1" ]; then
+-  # A no-op must not replace the selection link: history is bound to it.
+-  selected_dir="$(cd -P "$release_dir" && pwd)"
+-  previous_dir="$(cd -P "$CURRENT_LINK" 2>/dev/null && pwd)" || previous_dir=""
+-  if [ "$previous_dir" != "$selected_dir" ]; then
+-    update_current_link "$release_dir"
+-    if ! (
+-      history="$STANDALONE_ROOT/selection-history"
+-      # GNU and BSD stat both inspect the link itself by default.
+-      selection_id="$(LC_ALL=C stat -c '%d %i %.9Z' "$CURRENT_LINK" 2>/dev/null ||
+-        LC_ALL=C stat -f '%d %i %Fc' "$CURRENT_LINK")"
+-      printf '%s\n%s\n%s\n' "$release_name" "${previous_dir##*/}" "$selection_id" > "$history.tmp.$$"
+-      mv -f "$history.tmp.$$" "$history"
+-    ); then
+-      warn "Could not record installation selection; pruning will be skipped."
+-    fi
+-  fi
+-else
+-  # Do not publish history for a migration until Rust has committed the cutover.
+-  update_current_link "$release_dir"
+-fi
 -if [ "$RELEASE" = "latest" ]; then
 -  printf '%s' "$release_name" > "$AUTO_UPDATE_VERSION.tmp.$$"
 -  mv -f "$AUTO_UPDATE_VERSION.tmp.$$" "$AUTO_UPDATE_VERSION"
 -else
 -  rm -f "$AUTO_UPDATE_VERSION"
 -fi
++update_current_link "$release_dir"
 +rm -f "$AUTO_UPDATE_VERSION"
  if [ "$DAEMON_ONLY" = "1" ]; then
    release_install_lock
    exit 0
+@@ -1470,12 +910,24 @@
+ update_visible_command "$release_dir"
+ add_to_path
+ verify_visible_command
+-if ! prune_standalone_releases; then
+-  warn "Could not safely inspect old Codex releases; skipped remaining cleanup."
+-fi
+ release_install_lock
+ handle_conflicting_install
+-print_launch_instructions
+ 
++case "$path_action" in
++  added)
++    print_launch_instructions
++    ;;
++  updated)
++    print_launch_instructions
++    ;;
++  configured)
++    print_launch_instructions
++    ;;
++  *)
++    step "$BIN_DIR is already on PATH"
++    print_launch_instructions
++    ;;
++esac
++
+ printf 'Codex CLI %s installed successfully.\n' "$resolved_version"
+ maybe_launch_codex_now

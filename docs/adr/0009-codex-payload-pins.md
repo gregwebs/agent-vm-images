@@ -212,3 +212,10 @@ review has now accepted it, which is what lets the cooled selection
 - The fixture builders (`internal/codexpin`, `script/test/pinsuite/codex`) carry
   the member and the metadata key, so a package that omits either fails before
   extraction.
+- The vendored installer snapshot is refreshed to the selected release's
+  `install.sh` and `install.patch` is regenerated against it. That addresses the
+  second half of #165: after `rust-v0.163.0` upstream added release-metadata
+  parsing and a standalone-release cleanup/prune block, which the regenerated
+  patch removes along with the lookups the reviewed runnable script never had.
+  The runnable behavior is unchanged; the snapshot is provenance and is never
+  executed.
