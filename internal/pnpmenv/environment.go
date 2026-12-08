@@ -28,12 +28,12 @@ var unreviewedFiles = []string{".npmrc", ".pnpmfile.cjs", ".pnpmfile.js", ".pnpm
 
 // runtimeOverrides are the variables a manager must not inherit: each would change how
 // Node or Bun loads code, which is what a preload needs to patch the checker's own
-// comparison. This is the one list the two boundaries below share (#282): internal/dsh's
-// pre-spawn refusal consults RuntimeOverrideRefusal instead of naming the three again,
-// and both answer with one message. A boundary whose callers parse a different wording
-// states the rule itself rather than borrowing this one: the Python pre-Node boundary in
-// `images/tools/pnpm-project.py` refuses before any Go process exists and reads
-// `os.environ` rather than an environ slice, and gives its reason where the rule is.
+// comparison. This is the one list (#282, #329): every Go boundary asks
+// RuntimeOverrideKey, and the message a caller's consumer parses belongs to that
+// boundary. A copy outside Go states at its own site why it cannot read this list, and
+// which test reddens if the copy goes: `images/tools/pnpm-project.py` refuses before any
+// Go process exists, reads `os.environ` rather than an environ slice, and keeps the
+// wording `pnpm-lock check` prints.
 var runtimeOverrides = []string{"NODE_OPTIONS", "NODE_PATH", "BUN_OPTIONS"}
 
 // Lookup reports one environment variable's value, and "" when it is unset or empty.
@@ -42,15 +42,30 @@ var runtimeOverrides = []string{"NODE_OPTIONS", "NODE_PATH", "BUN_OPTIONS"}
 // `os.Getenv`.
 type Lookup func(name string) string
 
-// RuntimeOverrideRefusal is the rule and its one message: the first runtime override
-// that lookup reports carrying a value refuses the manager environment.
-func RuntimeOverrideRefusal(lookup Lookup) error {
+// RuntimeOverrideKey is the rule without a message: the first runtime override that
+// lookup reports carrying a value, if any. It returns the key rather than an error
+// precisely so each boundary keeps the wording its own consumers parse (#329): the two
+// that read `os.Getenv` before spawning a manager say `manager runtime overrides are
+// unsupported` and `runtime injection is unsupported`, and neither may inherit this
+// package's `unsupported manager runtime override: KEY`, which the dsh and pnpm-lock
+// callers do parse.
+func RuntimeOverrideKey(lookup Lookup) (string, bool) {
 	for _, key := range runtimeOverrides {
 		if lookup(key) != "" {
-			return fmt.Errorf("unsupported manager runtime override: %s", key)
+			return key, true
 		}
 	}
-	return nil
+	return "", false
+}
+
+// RuntimeOverrideRefusal is this package's own message for that rule: the one the
+// pnpm-environment callers parse.
+func RuntimeOverrideRefusal(lookup Lookup) error {
+	key, overridden := RuntimeOverrideKey(lookup)
+	if !overridden {
+		return nil
+	}
+	return fmt.Errorf("unsupported manager runtime override: %s", key)
 }
 
 // Check validates the whole environment, then every prefix argument.

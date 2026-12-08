@@ -42,6 +42,35 @@ func TestCheckEnvironment(t *testing.T) {
 	}
 }
 
+// TestRuntimeOverrideKey pins the two facts the boundaries rely on: the returned key
+// is one of the three in list order, and an empty value is not an override. The
+// message is not asserted here -- RuntimeOverrideRefusal's callers already assert it.
+func TestRuntimeOverrideKey(t *testing.T) {
+	set := func(values map[string]string) Lookup {
+		return func(name string) string { return values[name] }
+	}
+	if key, overridden := RuntimeOverrideKey(set(nil)); overridden || key != "" {
+		t.Errorf("clean environment = %q, %v", key, overridden)
+	}
+	if key, overridden := RuntimeOverrideKey(set(map[string]string{"NODE_PATH": ""})); overridden || key != "" {
+		t.Errorf("an empty value is not an override: %q, %v", key, overridden)
+	}
+	for _, name := range runtimeOverrides {
+		key, overridden := RuntimeOverrideKey(set(map[string]string{name: "/tmp"}))
+		if !overridden || key != name {
+			t.Errorf("%s = %q, %v", name, key, overridden)
+		}
+	}
+	// The first override in list order is the one every boundary names, so a second
+	// one set at the same time cannot change a message a consumer parses.
+	key, overridden := RuntimeOverrideKey(set(map[string]string{
+		"NODE_OPTIONS": "--require=/tmp/x", "NODE_PATH": "/tmp", "BUN_OPTIONS": "--x",
+	}))
+	if !overridden || key != runtimeOverrides[0] {
+		t.Errorf("all three set = %q, %v, want %q", key, overridden, runtimeOverrides[0])
+	}
+}
+
 func TestCheckPrefixes(t *testing.T) {
 	directory := t.TempDir()
 	if err := Check(nil, []pnpmlock.Prefix{pnpmlock.Prefix(directory)}); err != nil {
