@@ -14,6 +14,11 @@ import (
 // premises: P2's copy log (the backup phase was *entered* and nothing was written
 // or restored) and P6's leftover (a read-only directory the owner could not empty,
 // named once, with the path taken from the message).
+//
+// Each row also reads the prefix claim (#292, decision b) -- its first event is the entry
+// point's own invocation, argv-matched -- and nothing more about the child sequence: these
+// rows are about a window of the publication, and RequireFirstEventIsEntryPoint states why
+// the prefix is the claim a row like this carries, and what it is declared not to see.
 func TestPublicationWindows(t *testing.T) {
 	// P1: a signal after copies 0 and 1 and mid-copy 2 restores every destination
 	// and keeps the complete backup set -- no half-published sources, no deleted
@@ -25,6 +30,7 @@ func TestPublicationWindows(t *testing.T) {
 		if out.Status() != 143 {
 			t.Fatalf("status %d, want 143\n%s", out.Status(), out.Output())
 		}
+		fixture.RequireFirstEventIsEntryPoint(t, "the run", out)
 		fixture.Unchanged(t)
 		requireContains(t, out.Output(), "publication interrupted; sources restored")
 		requireAbsentText(t, out.Output(), "==> pinned ")
@@ -51,6 +57,7 @@ func TestPublicationWindows(t *testing.T) {
 		if out.Status() != 143 {
 			t.Fatalf("status %d, want 143\n%s", out.Status(), out.Output())
 		}
+		fixture.RequireFirstEventIsEntryPoint(t, "the run", out)
 		requireContains(t, out.Output(), "interrupted before publication; sources unchanged")
 		fixture.Unchanged(t)
 		requireAbsentText(t, out.Output(), "==> pinned ")
@@ -98,6 +105,7 @@ func TestPublicationWindows(t *testing.T) {
 		if out.Status() != 3 {
 			t.Fatalf("status %d, want 3\n%s", out.Status(), out.Output())
 		}
+		fixture.RequireFirstEventIsEntryPoint(t, "the run", out)
 		requireContains(t, out.Output(), "interrupted and restore incomplete")
 		requireAbsentText(t, out.Output(), "==> pinned ")
 		report := fixture.Report(t, out)
@@ -122,6 +130,7 @@ func TestPublicationWindows(t *testing.T) {
 		if out.Status() != 3 {
 			t.Fatalf("status %d, want 3\n%s", out.Status(), out.Output())
 		}
+		fixture.RequireFirstEventIsEntryPoint(t, "the run", out)
 		requireContains(t, out.Output(), "publication result undecided when the signal arrived")
 		requireAbsentText(t, out.Output(), "==> pinned ")
 		report := fixture.Report(t, out)
@@ -145,6 +154,7 @@ func TestPublicationWindows(t *testing.T) {
 		if out.Status() != 3 {
 			t.Fatalf("status %d, want 3\n%s", out.Status(), out.Output())
 		}
+		fixture.RequireFirstEventIsEntryPoint(t, "the run", out)
 		requireContains(t, out.Output(), "publication result undecided when the signal arrived")
 		requireAbsentText(t, out.Output(), "==> pinned ")
 		report := fixture.Report(t, out)
@@ -165,6 +175,7 @@ func TestPublicationWindows(t *testing.T) {
 		if out.Status() != 0 {
 			t.Fatalf("status %d, want 0\n%s", out.Status(), out.Output())
 		}
+		fixture.RequireFirstEventIsEntryPoint(t, "the run", out)
 		report := fixture.Report(t, out)
 		if report.CleanupCount() != 1 {
 			t.Fatalf("the output carries %d cleanup-failure lines, want exactly one\n%s", report.CleanupCount(), out.Output())

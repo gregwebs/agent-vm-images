@@ -29,6 +29,14 @@ var successCases = []successCase{
 // Dockerfile's label, the resolver's two queries, the manager's four calls, the
 // publication's destinations, and -- for the real gate -- that the harness's
 // success line precedes the publication's report on one stream.
+//
+// The claim about children is the prefix, not the sequence (#292, decision b): every row
+// here requires that its first event is the entry point's own invocation, argv-matched, and
+// then asserts only the role sequence this row is about. Asserting the whole child sequence
+// would redden these rows on a legitimate reordering of two reviewer-visible children for
+// no gain; the class worth catching is "something ran before the entry point", which costs
+// one assertion per row. RequireFirstEventIsEntryPoint states the claim, its argv rule and
+// the limit it is declared with.
 func TestSuccess(t *testing.T) {
 	for _, row := range successCases {
 		row := row
@@ -41,6 +49,7 @@ func TestSuccess(t *testing.T) {
 			if out.Status() != 0 {
 				t.Fatalf("status %d, want 0\n%s", out.Status(), out.Output())
 			}
+			fixture.RequireFirstEventIsEntryPoint(t, "the run", out)
 			fixture.RequireSelection(t, row.selection)
 			fixture.RequireQueries(t, out, row.selection)
 			fixture.RequireManagerCalls(t, out)
