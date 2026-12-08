@@ -19,6 +19,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import re
@@ -499,7 +501,11 @@ def main(argv: list[str], root: Path | None = None) -> int:
         record.setdefault('reasons', [])
         if evidence:
             write_evidence(evidence, record)
-        sys.stderr.write(f'layer-changes: {record["failure"]}\n')
+        # One prefix per line: the failure carries git's own multi-line refusal,
+        # and a continuation line with no owner is how a dshverify case came to be
+        # blamed for this guard's diagnostic in a shared log (#286, PR #331).
+        sys.stderr.write(''.join(f'layer-changes: {line}\n'
+                                 for line in str(record['failure']).splitlines()))
         return 1
     matrix = matrix_for(selection)
     reasons = list(selection.reasons)
@@ -528,6 +534,22 @@ SELF_TEST_LAYERS = ('chrome-devtools', 'go-dev', 'new-layer', 'rust-dev',
 # The fixture tree in this scratch repository has an egress fixture for these two
 # layers only, so the ceiling cases can tell discovery from a name list.
 SELF_TEST_EGRESS_LAYERS = ('go-dev', 'rust-dev')
+
+
+def _fixture_git(root: Path, *args: str) -> str:
+    """Run a fixture-side git command with its stderr captured.
+
+    A git child that inherits stderr writes a line with no owner into a shared CI
+    log, which is how a dshverify case came to be blamed for a layer-changes line
+    (#286). Capturing it here means the only writer to the harness's stream is the
+    self-test itself, and a failure reports the child's own text inside the error.
+    """
+    completed = subprocess.run(['git', '-C', str(root), *args], stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True, env=dict(os.environ))
+    if completed.returncode != 0:
+        raise RuntimeError(f'fixture git {args[0]} failed: {completed.stderr.strip()}')
+    return completed.stdout
+
 
 class Fixture:
     """A scratch repository with a scratch bare origin.
@@ -565,14 +587,12 @@ class Fixture:
             files[f'examples/layers/{layer}/Dockerfile'] = 'FROM scratch\n'
         self.commit('base', files)
         self.base = self.rev('HEAD')
-        subprocess.run(['git', 'init', '--quiet', '--bare', str(self.origin)], check=True)
+        _fixture_git(root, 'init', '--quiet', '--bare', str(self.origin))
         self.git('remote', 'add', 'origin', str(self.origin))
         self.git('push', '--quiet', 'origin', 'main')
 
     def git(self, *args: str) -> str:
-        return subprocess.run(['git', '-C', str(self.repo), *args], check=True,
-                              stdout=subprocess.PIPE, text=True,
-                              env=dict(os.environ)).stdout
+        return _fixture_git(self.repo, *args)
 
     def rev(self, reference: str) -> str:
         return self.git('rev-parse', reference).strip()
@@ -920,16 +940,13 @@ def _self_test_history(test: SelfTest, fixture: Fixture) -> None:
 
     # A comparison commit the checkout has never seen is fetched once from origin.
     clone = fixture.root / 'clone'
-    subprocess.run(['git', 'clone', '--quiet', '--branch', 'main', str(fixture.origin),
-                    str(clone)], check=True)
+    _fixture_git(fixture.root, 'clone', '--quiet', '--branch', 'main', str(fixture.origin),
+                 str(clone))
     (clone / 'examples/layers/wirenboard-cpp/new.txt').write_text('x\n')
-    subprocess.run(['git', '-C', str(clone), 'add', '-A'], check=True)
-    subprocess.run(['git', '-C', str(clone), 'commit', '--quiet', '-m', 'elsewhere'],
-                   check=True)
-    subprocess.run(['git', '-C', str(clone), 'push', '--quiet', 'origin', 'HEAD:elsewhere'],
-                   check=True)
-    unpublished = subprocess.run(['git', '-C', str(clone), 'rev-parse', 'HEAD'], check=True,
-                                 stdout=subprocess.PIPE, text=True).stdout.strip()
+    _fixture_git(clone, 'add', '-A')
+    _fixture_git(clone, 'commit', '--quiet', '-m', 'elsewhere')
+    _fixture_git(clone, 'push', '--quiet', 'origin', 'HEAD:elsewhere')
+    unpublished = _fixture_git(clone, 'rev-parse', 'HEAD').strip()
     selection = test.select(test.pull_request(fixture.base, unpublished))
     test.expect('a missing commit is obtained from the scratch origin', _layers(selection),
                 ('wirenboard-cpp',))
@@ -957,16 +974,39 @@ def _guard_claim(failure: str) -> str:
 
 
 def _self_test_failures(test: SelfTest, fixture: Fixture) -> None:
+    def guard_run(label: str, argv: list[str]) -> tuple[int, str, str]:
+        """Run the guard under one case's label, attributing everything it prints.
+
+        The self-test owns the label, so every line the guard writes is repeated
+        here with the case that provoked it: a shared CI log that carries only
+        ``layer-changes:`` cannot say which case produced a line, and #286 was
+        one line read as another case's own.
+        """
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            status = main(argv, fixture.repo)
+        out, err = stdout.getvalue(), stderr.getvalue()
+        for line in (out + err).splitlines():
+            print(f'self-test: {label}: {line}')
+        return status, out, err
+
     def fails_closed(label: str, payload: dict, kind: str = 'pull_request') -> str:
         output = fixture.root / f'output-{test.checks}'
         evidence = fixture.root / f'evidence-{test.checks}'
         event_path = test.event(payload)
-        status = main(['--event-name', kind, '--event-path', str(event_path),
-                       '--output', str(output), '--evidence-dir', str(evidence)], fixture.repo)
+        status, _, stderr = guard_run(label, ['--event-name', kind,
+                                              '--event-path', str(event_path),
+                                              '--output', str(output),
+                                              '--evidence-dir', str(evidence)])
         test.expect(label, status, 1)
         test.expect(f'{label}: no matrix is emitted', output.exists(), False)
         test.expect(f'{label}: evidence survives the failure',
                     'FAILED' in (evidence / 'summary.txt').read_text(), True)
+        # No unprefixed line can be blamed on another case: git's refusal is
+        # several lines and each must name its writer.
+        test.expect(f'{label}: every diagnostic line names the guard that wrote it',
+                    [line for line in stderr.splitlines()
+                     if not line.startswith('layer-changes: ')], [])
         # The refusal as data the guard recorded, never re-parsed from the stream.
         return json.loads((evidence / 'selection.json').read_text())['failure']
 
@@ -986,8 +1026,9 @@ def _self_test_failures(test: SelfTest, fixture: Fixture) -> None:
     evidence = fixture.root / 'evidence-empty'
     event_path = test.event({'before': fixture.base,
                              'after': fixture.branch('noop', {'README.md': '# docs\n'})})
-    status = main(['--event-name', 'push', '--event-path', str(event_path),
-                   '--output', str(output), '--evidence-dir', str(evidence)], fixture.repo)
+    status, _, _ = guard_run('a docs-only change succeeds',
+                             ['--event-name', 'push', '--event-path', str(event_path),
+                              '--output', str(output), '--evidence-dir', str(evidence)])
     test.expect('a docs-only change succeeds', status, 0)
     test.expect('an empty selection is exactly {"include":[]}',
                 output.read_text(), 'matrix={"include":[]}\nhas_layers=false\n')
