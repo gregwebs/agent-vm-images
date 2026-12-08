@@ -390,6 +390,17 @@ def _git(root: Path, *args: str | Sha, timeout: float = GIT_TIMEOUT_SECONDS) -> 
     return completed.stdout
 
 
+def _describe_fetch(timeout: float | None) -> str:
+    """The one fetch the guard makes, named from the bound it actually passed.
+
+    The self-test reads this sentence, so an unbounded fetch cannot be described
+    as a bounded one: the bound in the message is the timeout in the call.
+    """
+    if timeout is None:
+        return 'git fetch from origin with no bound'
+    return f'bounded git fetch from origin ({timeout:g}s)'
+
+
 def _require_commit(root: Path, sha: Sha, role: str) -> None:
     try:
         _git(root, 'cat-file', '-e', f'{sha.value}^{{commit}}')
@@ -398,10 +409,14 @@ def _require_commit(root: Path, sha: Sha, role: str) -> None:
         pass
     # The checkout may be shallow or newer than the event's base. One bounded
     # fetch of exactly this object is the whole fallback: no API, no guessing.
+    # The refusal names the bound from the value the call uses, so the message and
+    # the fetch cannot disagree about whether there was a bound at all.
+    bound = FETCH_TIMEOUT_SECONDS
     try:
-        _git(root, 'fetch', '--no-tags', 'origin', sha, timeout=FETCH_TIMEOUT_SECONDS)
+        _git(root, 'fetch', '--no-tags', 'origin', sha, timeout=bound)
     except SelectionError as error:
-        raise SelectionError(f'{role} commit {sha.value} is absent and the bounded fetch failed: {error}')
+        raise SelectionError(f'{role} commit {sha.value} is absent and the '
+                             f'{_describe_fetch(bound)} failed: {error}')
     if not _commit_present(root, sha):
         raise SelectionError(f'{role} commit {sha.value} is still absent after a bounded fetch')
 
@@ -513,7 +528,6 @@ SELF_TEST_LAYERS = ('chrome-devtools', 'go-dev', 'new-layer', 'rust-dev',
 # The fixture tree in this scratch repository has an egress fixture for these two
 # layers only, so the ceiling cases can tell discovery from a name list.
 SELF_TEST_EGRESS_LAYERS = ('go-dev', 'rust-dev')
-
 
 class Fixture:
     """A scratch repository with a scratch bare origin.
@@ -906,8 +920,8 @@ def _self_test_history(test: SelfTest, fixture: Fixture) -> None:
 
     # A comparison commit the checkout has never seen is fetched once from origin.
     clone = fixture.root / 'clone'
-    subprocess.run(['git', 'clone', '--quiet', '--branch', 'main', str(fixture.origin), str(clone)],
-                   check=True)
+    subprocess.run(['git', 'clone', '--quiet', '--branch', 'main', str(fixture.origin),
+                    str(clone)], check=True)
     (clone / 'examples/layers/wirenboard-cpp/new.txt').write_text('x\n')
     subprocess.run(['git', '-C', str(clone), 'add', '-A'], check=True)
     subprocess.run(['git', '-C', str(clone), 'commit', '--quiet', '-m', 'elsewhere'],
@@ -931,8 +945,19 @@ def _self_test_history(test: SelfTest, fixture: Fixture) -> None:
                 ('rust-dev',))
 
 
+def _guard_claim(failure: str) -> str:
+    """The guard's own sentence in a refusal, before the git child's own text.
+
+    A refusal is composed as ``<guard claim>: git <verb> failed: <child stderr>``,
+    so the claim is everything the guard wrote itself. The self-test compares this
+    for equality rather than matching a substring: another refusal that happens to
+    return 1 cannot produce the same sentence.
+    """
+    return failure.split(': git ', 1)[0]
+
+
 def _self_test_failures(test: SelfTest, fixture: Fixture) -> None:
-    def fails_closed(label: str, payload: dict, kind: str = 'pull_request') -> None:
+    def fails_closed(label: str, payload: dict, kind: str = 'pull_request') -> str:
         output = fixture.root / f'output-{test.checks}'
         evidence = fixture.root / f'evidence-{test.checks}'
         event_path = test.event(payload)
@@ -942,9 +967,18 @@ def _self_test_failures(test: SelfTest, fixture: Fixture) -> None:
         test.expect(f'{label}: no matrix is emitted', output.exists(), False)
         test.expect(f'{label}: evidence survives the failure',
                     'FAILED' in (evidence / 'summary.txt').read_text(), True)
+        # The refusal as data the guard recorded, never re-parsed from the stream.
+        return json.loads((evidence / 'selection.json').read_text())['failure']
 
-    fails_closed('an unavailable comparison commit fails closed',
-                 test.pull_request(fixture.base, 'f' * 40))
+    # The refusal must be the guard's own: the role and commit it could not
+    # supply, the one fetch it made, and the bound it set. Asserting only status 1
+    # and a FAILED summary left this green for any refusal that returned 1.
+    refusal = fails_closed('an unavailable comparison commit fails closed',
+                           test.pull_request(fixture.base, 'f' * 40))
+    test.expect('an unavailable comparison commit names the guard\'s own refusal',
+                _guard_claim(refusal),
+                f'head commit {"f" * 40} is absent and the '
+                f'{_describe_fetch(FETCH_TIMEOUT_SECONDS)} failed')
     fails_closed('a malformed event fails closed', {'pull_request': {'base': {}}})
     fails_closed('an abbreviated SHA fails closed', test.pull_request(fixture.base[:12], fixture.base))
 
