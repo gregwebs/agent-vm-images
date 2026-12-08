@@ -1,8 +1,11 @@
 # 0016: The Antigravity provider is an image-owned Pi extension package
 
-Status: accepted. Companion records: `0011-pi-selected-shrinkwrap.md` (the
-reviewed pnpm project route both Pi extension packages use),
-`0023` of the launcher repository (image-owned Pi extension packages),
+Status: superseded by [0019](0019-no-pi-antigravity-provider.md) — the provider
+is no longer shipped, and the project, installer, verifier slots and version
+slot are gone. Kept unedited below because the review that accepted it is what
+0019 retires. Companion records: `0011-pi-selected-shrinkwrap.md` (the reviewed
+pnpm project route both Pi extension packages use), `0023` of the launcher
+repository (image-owned Pi extension packages),
 `0014-image-network-requests.md` (why this adds no request label).
 
 ## Context

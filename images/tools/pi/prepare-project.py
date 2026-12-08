@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The one owning preparation process for the image-owned Pi pnpm projects.
 
-The Pi, bridge and Antigravity projects share one routine: guard the
+The Pi and bridge projects share one routine: guard the
 environment, mint a private `pnpm-project-*` candidate stage, get the manager
 argv from the shared capabilities, generate a lock under the reviewed workspace,
 ask the Go helper to validate the candidate against its reviewed predecessor (or,
@@ -42,15 +42,6 @@ Three entry points exist:
       verb, imports the fixed baseline npm lock read-only from Git, and writes an
       external proposal; it never mutates the source checkout and is not
       reachable from the ordinary preparation path.
-
-  bootstrap PROPOSAL VERSION
-      The maintainer-only first creation of a project that has no npm baseline
-      and no committed lock (the Antigravity provider). It stages the reviewed
-      manifest and workspace from the closed table below, resolves the exact
-      selection fresh, and validates the candidate with the same
-      no-predecessor `adoption-graph` verb `adopt` uses before pinning, cold
-      frozen validation and an external proposal. It refuses a project that
-      already has a lock: a published project is refreshed by `prepare`.
 
 The candidate stage is a fixed shape: `mkdtemp` of `pnpm-project-*` under the
 platform's canonical system temporary directory, holding a 0700 `candidate`
@@ -127,27 +118,6 @@ PROJECTS = {
             'preferSymlinkedExecutables: true\n'
             'extendNodePath: false\n'
             "trustPolicyExclude: ['undici-types@6.21.0']\n"),
-    },
-    'antigravity': {
-        'root': 'pi-antigravity',
-        'name': 'agent-vm-guest-pi-antigravity',
-        'license': 'MIT',
-        'description': ('Pinned Pi provider package for the agent-vm guest image. The base '
-                        'pnpm installs the reviewed frozen graph with scripts disabled into '
-                        '/opt/agent-vm/pi-antigravity; the wrapper loads pi-antigravity from it '
-                        'as a third --extension. Pi supplies the peer declarations, so nothing '
-                        'from its own tree is installed here.'),
-        'workspace': (
-            'packages: [.]\n'
-            'autoInstallPeers: false\n'
-            'strictPeerDependencies: false\n'
-            'nodeLinker: hoisted\n'
-            'enableGlobalVirtualStore: false\n'
-            'pmOnFail: error\n'
-            'sideEffectsCache: false\n'
-            'allowBuilds: {}\n'
-            'extendNodePath: false\n'
-            "trustPolicyExclude: ['pi-antigravity@0.11.0']\n"),
     },
     'bridge': {
         'root': 'pi-claude-bridge',
@@ -327,11 +297,11 @@ def mint_stage(consumer):
     return CandidateStage(scratch, descriptor, consumer)
 
 
-def bootstrap_stage(consumer):
+def first_import_stage(consumer):
     """Create the invocation's work parent for a first import.
 
-    A first import has no reviewed inputs, so it is authorized by the bootstrap
-    stage rather than by a mutation capability. The stage is the consumer's
+    A first import has no reviewed inputs, so it is authorized by the stage
+    capability rather than by a mutation capability. The stage is the consumer's
     private child of the *consumer* scratch parent (`/tmp/pi-*`), which the
     shared authorization recognises as production, or of a fixture's own
     authorized root. It is deliberately distinct from the candidate scratch: the
@@ -854,10 +824,8 @@ def baseline_inputs(consumer, reference):
     local lock for the reviewed baseline.
     """
     root = project.checkout_root()
-    sources = {'pi': 'images/tools/pi', 'bridge': 'images/tools/pi/bridge',
-               'antigravity': 'images/tools/pi/antigravity'}.get(consumer)
+    sources = {'pi': 'images/tools/pi', 'bridge': 'images/tools/pi/bridge'}.get(consumer)
     if sources is None:
-        # A project created by `bootstrap` never had an npm baseline to adopt.
         raise PreparationError('consumer ' + consumer + ' has no npm baseline to adopt')
     resolved = subprocess.run(['git', '-C', str(root), 'rev-parse', '--verify',
                                reference + '^{commit}'], capture_output=True, text=True)
@@ -1061,7 +1029,7 @@ def prepare(options):
                     'reported': delta.get('reported'), 'supplements': delta.get('supplements')}
             else:
                 # The resolution project lives in the invocation's own work
-                # directory, beside the store, exactly like the bootstrap route:
+                # directory, beside the store, exactly like the first-import route:
                 # pnpm records the project in `store/v11/projects/` with a link,
                 # and the scratch cleanup refuses a link whose target leaves the
                 # work parent. A candidate-stage resolve directory would make that
@@ -1171,13 +1139,13 @@ def adopt(options):
     version = exact_version(dependencies[facts['root']])
     manifest = final_manifest(consumer, files['package.json'], version)
 
-    work = bootstrap_stage(consumer)
+    work = first_import_stage(consumer)
     environment = child_environment(work)
     store = work / 'store'
     keep = False
     try:
         # A first import has no reviewed inputs, so the manager comes from the
-        # bootstrap stage capability instead of a mutation capability.
+        # stage capability instead of a mutation capability.
         capability = project.authorize_stage(work, consumer=consumer)
         project.guard_environment([], consumer=consumer)
         contract = project.authorize_contract([], consumer=consumer)
@@ -1247,105 +1215,6 @@ def adopt(options):
     return 0
 
 
-def bootstrap(options):
-    """Create a project's four reviewed inputs from the closed table alone.
-
-    There is no baseline and no predecessor: the reviewed manifest and workspace
-    are generated here, the exact selection is resolved fresh under the same
-    policy every other route uses, and the candidate is validated with the
-    no-predecessor `adoption-graph` verb. A project that already carries a lock
-    is refused -- that project is maintained by `prepare`, which compares every
-    change against its pinned predecessor.
-    """
-    consumer = options.consumer
-    facts = PROJECTS[consumer]
-    if 'name' not in facts:
-        raise PreparationError('consumer ' + consumer + ' is created by adopt, not bootstrap')
-    version = exact_version(options.version)
-    proposal = Path(options.proposal)
-    root = project.authorized_root()
-    project.below(proposal, root)
-    if os.path.lexists(proposal) and not proposal.is_dir():
-        raise PreparationError('proposal destination must be a directory')
-    for name in ('package.json', 'pnpm-lock.yaml', PIN_FILE):
-        if os.path.lexists(proposal / name):
-            raise PreparationError(f'{proposal / name} already exists: a created project is '
-                                   'prepared, never bootstrapped again')
-    if not proposal.is_dir():
-        proposal.mkdir(mode=0o700)
-
-    manifest = json.dumps({
-        'name': facts['name'],
-        'version': '0.0.0',
-        'private': True,
-        'description': facts['description'],
-        'license': facts['license'],
-        'packageManager': 'pnpm@11.11.0',
-        'dependencies': {facts['root']: version},
-    }, indent=2) + '\n'
-
-    work = bootstrap_stage(consumer)
-    environment = child_environment(work)
-    store = work / 'store'
-    keep = False
-    try:
-        # A first creation has no reviewed inputs, so the manager comes from the
-        # bootstrap stage capability instead of a mutation capability.
-        capability = project.authorize_stage(work, consumer=consumer)
-        project.guard_environment([], consumer=consumer)
-        contract = project.authorize_contract([], consumer=consumer)
-        manager = project.stage_manager_argv(capability)
-        manager_version(manager, environment, work)
-        stage = mint_stage(consumer)
-        try:
-            resolve = work / 'resolve'
-            resolve.mkdir(mode=0o700)
-            write_private(resolve / 'package.json', manifest.encode(), 0o600)
-            write_private(resolve / 'pnpm-workspace.yaml', facts['workspace'].encode(), 0o600)
-            run_pnpm(contract, install_argv(manager, store, frozen=False, lockfile_only=True),
-                     cwd=resolve, environment=environment, scratch=work, label='resolve')
-            if (resolve / 'node_modules').exists():
-                raise PreparationError('lockfile-only resolution created node_modules')
-            stage_candidate(stage, {name: resolve / name for name in CANDIDATE_INPUTS})
-            report = candidate_report(contract, consumer, stage, environment,
-                                      verb='adoption-graph')
-            staged = work / 'prefix'
-            staged.mkdir(mode=0o700)
-            for name in CANDIDATE_INPUTS:
-                shutil.copyfile(stage.candidate / name, staged / name)
-            write_pins(contract, consumer, staged, environment, work)
-            nodes = frozen_validation(contract, staged, manager, store, environment, work)
-            contract_call(contract, ['pnpm-lock', 'check', consumer, str(staged)],
-                          cwd=staged, environment=environment, scratch=work, label='recheck')
-            holder = Path(tempfile.mkdtemp(prefix=consumer + '-proposal-stage.',
-                                           dir=str(project.authorized_root())))
-            os.chmod(holder, 0o700)
-            try:
-                for name in (*CANDIDATE_INPUTS, PIN_FILE):
-                    shutil.copyfile(staged / name, holder / name)
-                publish_four(holder, proposal, consumer)
-            finally:
-                shutil.rmtree(holder, ignore_errors=True)
-            if options.keep_payload:
-                keep_payload(nodes, Path(options.keep_payload), project.authorized_root())
-        except project.PublicationFailure as error:
-            keep = error.status == 3
-            raise
-        except BaseException:
-            keep = True
-            raise
-        finally:
-            discard_stage(stage, keep=keep)
-    finally:
-        if not keep:
-            shutil.rmtree(work, ignore_errors=True)
-    emit({'mode': 'bootstrap', 'consumer': consumer, 'version': version,
-          'proposal': str(proposal),
-          'digests': {name: sha256(proposal / name) for name in (*CANDIDATE_INPUTS, PIN_FILE)},
-          'candidateDigests': report['inputDigests']})
-    return 0
-
-
 def emit(payload):
     json.dump(payload, sys.stdout, indent=2, sort_keys=True)
     sys.stdout.write('\n')
@@ -1364,12 +1233,8 @@ def main():
     first.add_argument('proposal')
     first.add_argument('--baseline', default=BASELINE)
     first.add_argument('--keep-payload')
-    created = sub.add_parser('bootstrap')
-    created.add_argument('proposal')
-    created.add_argument('version')
-    created.add_argument('--keep-payload')
     options = parser.parse_args()
-    handlers = {'prepare': prepare, 'adopt': adopt, 'bootstrap': bootstrap}
+    handlers = {'prepare': prepare, 'adopt': adopt}
     try:
         return handlers[options.verb](options)
     except PreparationError as error:

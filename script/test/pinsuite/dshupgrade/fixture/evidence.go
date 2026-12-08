@@ -122,8 +122,7 @@ func (f *Case) RequireDestinations(t *testing.T) {
 	if strings.Join(recorded, "\n") != strings.Join(f.targets, "\n") {
 		t.Fatalf("destinations %v, want the five staged targets %v", recorded, f.targets)
 	}
-	for _, source := range []string{"images/tools/pi/package.json", "images/tools/pi/bridge/package.json",
-		"images/tools/pi/antigravity/package.json"} {
+	for _, source := range []string{"images/tools/pi/package.json", "images/tools/pi/bridge/package.json"} {
 		for _, destination := range recorded {
 			if destination == filepath.Join(f.root, source) {
 				t.Fatalf("the publication wrote another project's file: %s", destination)

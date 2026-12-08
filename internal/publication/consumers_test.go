@@ -1,7 +1,7 @@
 package publication
 
 // #262 moved the five tool-layer upgrades — dsh, Pi, the bridge, the Antigravity
-// provider and the OpenCode plugin — off `script/build/transactional-publish.sh` and
+// CLI and the OpenCode plugin — off `script/build/transactional-publish.sh` and
 // onto this package. The shell engine still has consumers, so it is not deleted; what
 // this test holds is that the set of them is exactly the reviewed one. A sixth upgrade
 // that quietly re-sourced the engine would be a consumer exempt from the contract this

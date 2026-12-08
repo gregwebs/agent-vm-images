@@ -282,12 +282,11 @@ account paths need credentials this repository will not use. Findings:
   agent's guard calls. The binary reads a `CLOUD_CODE_URL` override; this image
   sets none.
 - **`daily-cloudcode-pa.googleapis.com`** — the daily-channel variant of the same
-  service, another endpoint literal in the binary. Declared rather than omitted,
-  for the same reason `pi-antigravity` declares its daily fallbacks: the channel
-  a launch uses is not readable from here, the same family is what that key
-  declares, and the cost of a never-used entry is one unused entry rather than a
-  missing one. This inspection shows the literal exists, not which account
-  reaches it.
+  service, another endpoint literal in the binary. Declared rather than omitted:
+  the channel a launch uses is not readable from here, the cost of a never-used
+  entry is one unused entry rather than a missing one, and a launch whose egress
+  does not cover it loses that channel. This inspection shows the literal
+  exists, not which account reaches it.
 - **`oauth2.googleapis.com`** — `/token` for refresh and `/device/code` for the
   device authorization flow, both literals in the binary.
 - **`www.googleapis.com`** — the binary's literals for account validation

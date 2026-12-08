@@ -100,12 +100,12 @@ class OpenCodeGuestProbeTests(unittest.TestCase):
             argv = calls[0].args[0]
             self.assertEqual(argv[argv.index('--timeout') + 1], '10m')
             arguments = argv[argv.index('released-agent-probe') + 1:]
-            self.assertEqual(len(arguments), 13)
+            self.assertEqual(len(arguments), 12)
             self.assertEqual(arguments[:2], ['12345', '23456'])
             # The complete ordered vector, not just its last element: a
             # reordering or a missed selection fails here.
             order = ('codex', 'opencode', 'claude', 'copilot', 'dsh', 'pnpm', 'pi', 'pi-claude-bridge',
-                     'pi-antigravity', 'opencode-claude', 'agy')
+                     'opencode-claude', 'agy')
             selected = operations.selections()
             self.assertEqual(arguments[2:], [selected[x] for x in order])
             self.assertEqual(set(selected), content.SELECTIONS)

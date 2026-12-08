@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Black-box tests for the tool-layer upgrade scripts that remain
-# (images/tools/pi/upgrade-pi.sh, images/tools/pi/bridge/upgrade-bridge.sh,
-# images/tools/pi/antigravity/upgrade-antigravity.sh) and the shared resolver they
-# source (script/build/npm-pin.sh).
+# (images/tools/pi/upgrade-pi.sh, images/tools/pi/bridge/upgrade-bridge.sh) and
+# the shared resolver they source (script/build/npm-pin.sh).
 #
 # No registry and no network: a fake `npm` first on PATH answers `view` from a
 # small fixture registry and, for `install --package-lock-only`, rewrites the
@@ -169,9 +168,7 @@ new_case() {
     CAPTURE=$CASE/capture
     rm -rf "$CAPTURE"
     mkdir -p "$CASE/home" "$CASE/script/build" "$CASE/images/tools/pi/bridge" \
-        "$CASE/images/tools/pi/antigravity" \
-        "$CASE/expected/pi" "$CASE/expected/bridge" \
-        "$CASE/expected/antigravity"
+        "$CASE/expected/pi" "$CASE/expected/bridge"
     cp "$REPO_ROOT/script/build/npm-pin.sh" "$CASE/script/build/"
     cp "$REPO_ROOT/script/build/dockerfile-label.sh" "$CASE/script/build/"
     # The locator, not the shell engine: the upgrades no longer source the engine.
@@ -184,17 +181,12 @@ new_case() {
     cp "$REPO_ROOT/images/tools/pi/bridge/upgrade-bridge.sh" \
         "$REPO_ROOT/images/tools/pi/bridge/prepare-lock.sh" \
         "$CASE/images/tools/pi/bridge/"
-    cp "$REPO_ROOT/images/tools/pi/antigravity/upgrade-antigravity.sh" \
-        "$REPO_ROOT/images/tools/pi/antigravity/prepare-lock.sh" \
-        "$CASE/images/tools/pi/antigravity/"
-    local pi_dir bridge_dir antigravity_dir
+    local pi_dir bridge_dir
     pi_dir="$(reviewed_dir images/tools/pi)"
     bridge_dir="$(reviewed_dir images/tools/pi/bridge)"
-    antigravity_dir="$(reviewed_dir images/tools/pi/antigravity)"
     for name in "${MIGRATED_INPUTS[@]}"; do
         cp "$pi_dir/$name" "$CASE/images/tools/pi/$name"
         cp "$bridge_dir/$name" "$CASE/images/tools/pi/bridge/$name"
-        cp "$antigravity_dir/$name" "$CASE/images/tools/pi/antigravity/$name"
     done
     mkdir -p "$CASE/images/standard" "$CASE/images/pnpm"
     cp "$REPO_ROOT/images/pnpm/pin.json" "$CASE/images/pnpm/pin.json"
@@ -203,13 +195,11 @@ new_case() {
     for name in "${MIGRATED_INPUTS[@]}"; do
         cp "$CASE/images/tools/pi/$name" "$CASE/expected/pi/$name"
         cp "$CASE/images/tools/pi/bridge/$name" "$CASE/expected/bridge/$name"
-        cp "$CASE/images/tools/pi/antigravity/$name" "$CASE/expected/antigravity/$name"
     done
     # Dockerfile snapshots: the LABEL mirrors must not change on a failed run
     # either, and the bridge bump edits the PARENT pi Dockerfile.
     cp "$CASE/images/standard/Dockerfile" "$CASE/expected/pi/Dockerfile"
     cp "$CASE/images/standard/Dockerfile" "$CASE/expected/bridge/Dockerfile"
-    cp "$CASE/images/standard/Dockerfile" "$CASE/expected/antigravity/Dockerfile"
     # The staged prefixes live outside the fixture checkout, so the composed
     # helper must be the checkout's own `images/recipe-contract` directory: that
     # is the authorized shape for an upgrade whose scratch tree is a canonical
@@ -323,7 +313,6 @@ project_dir() {
     case "$1" in
         pi) printf 'images/tools/pi' ;;
         bridge) printf 'images/tools/pi/bridge' ;;
-        antigravity) printf 'images/tools/pi/antigravity' ;;
         *) fail "unknown project $1" ;;
     esac
 }
@@ -379,9 +368,7 @@ mv "$prefix/package.json.tmp" "$prefix/package.json"
 SH
     chmod +x "$1/images/tools/pi/prepare-lock.sh"
     cp "$1/images/tools/pi/prepare-lock.sh" "$1/images/tools/pi/bridge/prepare-lock.sh"
-    cp "$1/images/tools/pi/prepare-lock.sh" "$1/images/tools/pi/antigravity/prepare-lock.sh"
-    chmod +x "$1/images/tools/pi/bridge/prepare-lock.sh" \
-        "$1/images/tools/pi/antigravity/prepare-lock.sh"
+    chmod +x "$1/images/tools/pi/bridge/prepare-lock.sh"
 }
 
 # assert_published WHICH VERSION: the four live inputs are the staged bytes (the
@@ -396,9 +383,6 @@ assert_published() { # $1 which, $2 version
         bridge) target=pi-claude-bridge
             label_arg=AGENT_VERSION_PI_CLAUDE_BRIDGE
             pinned=pi-claude-bridge ;;
-        antigravity) target=pi-antigravity
-            label_arg=AGENT_VERSION_PI_ANTIGRAVITY
-            pinned=pi-antigravity ;;
     esac
     [ "$(jq -r --arg n "$pinned" '.dependencies[$n]' "$CASE/$base/package.json")" = "$version" ] ||
         fail "$which package.json was not published at $version"
@@ -406,7 +390,7 @@ assert_published() { # $1 which, $2 version
         fail "$which pnpm-inputs.sha256 does not describe the published inputs"
     grep -Fq "org.agent-vm.version.$target=\"\${$label_arg:-$version}\"" \
         "$CASE/images/standard/Dockerfile" || fail "$which label was not published at $version"
-    for other in pi bridge antigravity; do
+    for other in pi bridge; do
         [ "$other" = "$which" ] && continue
         for file in "${MIGRATED_INPUTS[@]}"; do
             cmp -s "$CASE/expected/$other/$file" "$CASE/$(project_dir "$other")/$file" ||
@@ -429,15 +413,15 @@ export AGENT_VM_FIXTURE_PNPM=1
 # The fixture seams name a destination by that index; the retained layout the owner
 # prints is <work>/backup/N and the owner's own scratch.
 #
-# The rows are counted, and the floor is the count: pi, the bridge and the antigravity
-# provider each have a success, a restored failure, a status 3, a mid-copy signal and a
-# backup-phase signal (15), pi and the bridge keep the row that refuses a missing committed
-# input (17), and pi has the row that verifies the scratch removal (18). A floor below the
-# count is a floor a row can walk out of, and a suite that quietly stopped publishing would
-# otherwise pass on the rows it had left.
+# The rows are counted, and the floor is the count: pi and the bridge each have a
+# success, a restored failure, a status 3, a mid-copy signal and a backup-phase signal
+# (10), both keep the row that refuses a missing committed input (12), and pi has the row
+# that verifies the scratch removal (13). A floor below the count is a floor a row can
+# walk out of, and a suite that quietly stopped publishing would otherwise pass on the rows
+# it had left.
 PUBLICATION_ROWS=0
 publication_row() { PUBLICATION_ROWS=$((PUBLICATION_ROWS + 1)); }
-PUBLICATION_ROWS_FLOOR=18
+PUBLICATION_ROWS_FLOOR=13
 
 DESTINATION_NAMES=(package.json pnpm-lock.yaml pnpm-workspace.yaml pnpm-inputs.sha256 Dockerfile)
 
@@ -670,8 +654,6 @@ publication_rows() {
 
 publication_rows pi images/tools/pi/upgrade-pi.sh @earendil-works/pi-coding-agent 1.4.1 pi
 publication_rows bridge images/tools/pi/bridge/upgrade-bridge.sh pi-claude-bridge 0.8.1 bridge
-publication_rows antigravity images/tools/pi/antigravity/upgrade-antigravity.sh pi-antigravity \
-    1.0.1 antigravity
 
 # A committed input that is absent stops the run while it stages, before anything is
 # published: these five read every destination as a staging input, so an absent
@@ -855,19 +837,17 @@ assert_contains "$RUN_OUTPUT" "is at least 7 days old"
 helper_scripts=(
     'images/tools/pi/upgrade-pi.sh|script/build/npm-pin.sh script/build/dockerfile-label.sh script/build/publication-handover.sh'
     'images/tools/pi/bridge/upgrade-bridge.sh|script/build/npm-pin.sh script/build/dockerfile-label.sh script/build/publication-handover.sh'
-    'images/tools/pi/antigravity/upgrade-antigravity.sh|script/build/npm-pin.sh script/build/dockerfile-label.sh script/build/publication-handover.sh'
     'images/tools/opencode/plugins/upgrade-plugins.sh|script/build/npm-pin.sh script/build/dockerfile-label.sh script/build/publication-handover.sh'
 )
 expected_helpers=(script/build/npm-pin.sh script/build/dockerfile-label.sh script/build/publication-handover.sh)
 expected_scripts=(
     images/tools/pi/upgrade-pi.sh
     images/tools/pi/bridge/upgrade-bridge.sh
-    images/tools/pi/antigravity/upgrade-antigravity.sh
     images/tools/opencode/plugins/upgrade-plugins.sh
 )
 expected_set=$(printf '%s\n' "${expected_helpers[@]}" | sort)
-[ "${#helper_scripts[@]}" -eq 4 ] || fail "the helper table has ${#helper_scripts[@]} rows, want 4"
-[ "${#expected_scripts[@]}" -eq 4 ] || fail "the reviewed script set has ${#expected_scripts[@]} entries, want 4"
+[ "${#helper_scripts[@]}" -eq 3 ] || fail "the helper table has ${#helper_scripts[@]} rows, want 3"
+[ "${#expected_scripts[@]}" -eq 3 ] || fail "the reviewed script set has ${#expected_scripts[@]} entries, want 3"
 rows=0
 seen_scripts=()
 for row in "${helper_scripts[@]}"; do
@@ -889,7 +869,7 @@ for row in "${helper_scripts[@]}"; do
     done
     rows=$((rows + 1))
 done
-[ "$rows" -eq 4 ] || fail "the helper table asserted $rows rows, want 4"
+[ "$rows" -eq 3 ] || fail "the helper table asserted $rows rows, want 3"
 [ "$(printf '%s\n' "${seen_scripts[@]}" | sort)" = "$(printf '%s\n' "${expected_scripts[@]}" | sort)" ] \
     || fail "the helper table scripts are not the reviewed set: ${seen_scripts[*]}"
 
