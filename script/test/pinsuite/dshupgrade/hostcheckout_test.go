@@ -18,8 +18,8 @@ import (
 // build's compiler), the recipe-contract adapter (reached only through go or the composed
 // reuse), the manager, npm, docker, git and python3. The reference floor is the positive
 // legs, which record at least one of each. What such a run still cannot see is declared with
-// the boundary, once, in fixture/confinement.go (entryHostTools, unrecordedAllowances,
-// declaredLimits, unconfinedInvisibilities); this comment does not restate it.
+// the boundary, once, in fixture/confinement.go (unrecordedAllowances, declaredLimits,
+// unconfinedInvisibilities); this comment does not restate it.
 //
 // Declared limit L1: the floor is the *adapter invocation*, not a compile -- this
 // fixture's `go` refuses to build, so the compile phase is not observable here, and

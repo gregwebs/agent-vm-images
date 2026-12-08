@@ -7,9 +7,17 @@
 # once here; the caller's own words follow it unchanged.
 set -euo pipefail
 
-dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+# The locator starts no program before the hand-over: the directory comes from the
+# path this script was run by, and the writer's locator runs under this same
+# interpreter. The dsh upgrade suite's refusals are confined to that (#333).
+script=${BASH_SOURCE[0]}
+case $script in
+    */*) dir=${script%/*} ;;
+    *) dir=. ;;
+esac
+dir=$(cd "${dir:-/}" && pwd -P)
 root=$(cd "$dir/../../.." && pwd -P)
-avm_pin=$(bash "$root/script/build/avm-pin.sh") || {
+avm_pin=$("$BASH" "$root/script/build/avm-pin.sh") || {
     echo 'error: cannot locate avm-pin (the publisher)' >&2
     exit 1
 }

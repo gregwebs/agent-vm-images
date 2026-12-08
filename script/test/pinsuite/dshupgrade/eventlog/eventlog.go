@@ -35,6 +35,7 @@ const (
 	KindPython3     Kind = "python3"
 	KindAVMPin      Kind = "avm-pin"
 	KindRecipeBuild Kind = "recipe-build"
+	KindBash        Kind = "bash"
 	KindViolation   Kind = "violation"
 )
 
@@ -76,6 +77,7 @@ var roles = map[Kind]map[Role]bool{
 	KindPython3:     {"": true},
 	KindAVMPin:      {"": true},
 	KindRecipeBuild: {"": true},
+	KindBash:        {"": true},
 	KindViolation:   {"": true},
 }
 

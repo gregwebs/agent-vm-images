@@ -10,7 +10,7 @@
 package fixturenames
 
 // Personas are the names whose calls the fixture answers: the manager seam's own
-// name, npm, go, git, cp, rm, docker, python3, and the two recorders.
+// name, npm, go, git, cp, rm, docker, python3, the two recorders, and the host shell.
 var Personas = []string{
 	"pnpm-fixture",
 	"npm",
@@ -22,6 +22,9 @@ var Personas = []string{
 	"python3",
 	"avm-pin",
 	"recipe-build",
+	// The host shell is answered as a persona so a call to it by name is an event: the
+	// allowance cannot deny that name on a host where it is the interpreter (#333).
+	"bash",
 }
 
 // Sentinels are the names that must never be the reviewed program: a PATH manager is

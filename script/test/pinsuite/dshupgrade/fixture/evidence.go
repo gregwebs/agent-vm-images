@@ -568,11 +568,11 @@ type Children struct{ events []eventlog.Event }
 //
 // The boundary, stated once here because the claim is read from this function: a "child"
 // is a call the fixture answered, because the PATH routed the name to the fixture. A
-// linked host tool (bash, dirname) is not a persona, so its invocation is not recorded and
-// is not a child here. What bounds the *exec* is not this log but the OS boundary in
-// confinement.go: the rows that claim "no child" run confined, and requireConfined refuses
-// an outcome that was not. Confinement still does not observe a swallowed denial, which
-// declaredLimits states.
+// linked host tool (jq, dirname) is not a persona, so its invocation is not recorded and
+// is not a child here; `bash` is one since #333, so a by-name shell is a child. What bounds
+// the *exec* is not this log but the OS boundary in confinement.go: the rows that claim "no
+// child" run confined, and requireConfined refuses an outcome that was not. Confinement
+// still does not observe a swallowed denial, which declaredLimits states.
 func (f *Case) Children(out Outcome) Children {
 	var started []eventlog.Event
 	removed := false
@@ -699,8 +699,9 @@ func (f *Case) requireNoDockerChild(r reporter, out Outcome) {
 // second reading of the grammar that the next persona is added to without anyone
 // noticing -- a fixture-mediated `python3` child before a refusal is exactly that.
 //
-// It cannot see a child started through an allowed host tool: the allowance permits one and
-// no event records it. unrecordedAllowances names those tools and why (#333).
+// It cannot see a child started by the entry interpreter's absolute path: the allowance
+// must permit that file and no event names a path. unrecordedAllowances declares it; by
+// name, `bash` is recorded (#333).
 func (f *Case) RequireOnlyEntryPointEvents(t *testing.T, out Outcome) {
 	t.Helper()
 	f.requireOnlyEntryPointEvents(t, out)

@@ -266,8 +266,8 @@ func (f *Case) stageDerivation(repository string) {
 // fixtureNames are every name a case's PATH must answer with the fixture, so that no
 // host executable can stand in for one: the fake's personas, the manager seam's
 // second copy, and the two manager sentinels (`pnpm`, `npx`) that record a violation
-// and exit 9. A name not here is a host tool the product genuinely needs (bash, jq,
-// timeout, ps, sleep, sha256sum); that list is declared in `hostTools` and a control
+// and exit 9. A name not here is a host tool the product genuinely needs (jq, timeout, ps,
+// sleep, sha256sum); that list is declared in `hostTools` and a control
 // asserts the two lists are disjoint and that each fixture name resolves inside the
 // case's own bin directory.
 // fixtureNames is the registry's list, not a second copy of it: a persona declared
@@ -279,12 +279,14 @@ var fixtureNames = fixturenames.All()
 // list is a record of what the suite needed, not holes punched in a boundary: each one
 // is resolved once with exec.LookPath on the saved host PATH and symlinked into the
 // case's bin directory. A symlink rather than a wrapper because the product invokes
-// these by name, and a wrapper would change `$0` and the argv the program sees.
+// these by name, and a wrapper would change `$0` and the argv the program sees -- a `#!`
+// wrapper cannot even restore argv[0]; `bash` is the one host program answered as a
+// persona, a compiled exec that keeps argv whole (#333).
 //
 // A name in neither this list nor fixtureNames is *not found* on a case's PATH: the
 // PATH has exactly one element, the case's bin directory.
 var hostTools = []string{
-	"awk", "bash", "basename", "cat", "chmod", "cmp", "cut", "date", "diff", "dirname", "sh",
+	"awk", "basename", "cat", "chmod", "cmp", "cut", "date", "diff", "dirname", "sh",
 	"env", "expr", "find", "grep", "head", "id", "jq", "ln", "ls", "mkdir", "mktemp",
 	"mv", "printf", "ps", "pwd", "readlink", "sed", "seq", "sha256sum", "sleep", "sort",
 	"stat", "tail", "tee", "timeout", "touch", "tr", "uname", "wc", "xargs",
@@ -363,6 +365,7 @@ func (f *Case) caseEnv() map[string]string {
 	environment["AVM_PIN_FIXTURE_CAPTURE"] = f.capture
 	environment["AVM_FAKE_STATE"] = f.state
 	environment["DSH_TEST_PYTHON"] = suite.python
+	environment["DSH_TEST_BASH"] = suite.bash
 	// A product fetch reached by a mistake must fail closed instead of leaving the
 	// host, so the three proxy variables point at a closed port.
 	for _, name := range []string{"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"} {
@@ -783,6 +786,7 @@ var reservedEnvironment = map[string]string{
 	"AVM_PIN_FIXTURE_CAPTURE": "the publication's capture directory",
 	"AVM_FAKE_STATE":          "the fake docker client's state",
 	"DSH_TEST_PYTHON":         "the interpreter the fixture hands over to",
+	"DSH_TEST_BASH":           "the host bash the bash persona becomes",
 	"HTTPS_PROXY":             "one of the sealed proxies a fetch must fail against",
 	"HTTP_PROXY":              "one of the sealed proxies a fetch must fail against",
 	"ALL_PROXY":               "one of the sealed proxies a fetch must fail against",

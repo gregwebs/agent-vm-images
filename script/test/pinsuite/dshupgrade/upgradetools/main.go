@@ -19,9 +19,10 @@
 // paragraphs above are the design as it now stands, not a claim of parity with that file.
 //
 // The personas are the package manager (`pnpm-fixture`), npm, go, git, cp, rm,
-// the `avm-pin` and `recipe-build` recorders, and docker and python3, which hand
+// the `avm-pin` and `recipe-build` recorders, docker and python3, which hand
 // over to the consumers' self-test's own fakes so the focused gate's daemon and
-// interpreter have one model in this repository rather than two.
+// interpreter have one model in this repository rather than two, and the host shell
+// (`bash`), which hands over to the interpreter the environment names.
 package main
 
 import (
@@ -69,6 +70,7 @@ var handlers = map[string]func([]string) (int, error){
 	"python3":      pythonTool,
 	"avm-pin":      avmPin,
 	"recipe-build": recipeBuild,
+	"bash":         bashTool,
 }
 
 // registryProblems is the registry and the handlers against each other, both ways.
