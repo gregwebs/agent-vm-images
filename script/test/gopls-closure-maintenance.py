@@ -59,7 +59,17 @@ sys.path.append(str(FIXTURES.parent / 'rust-toolchain'))
 import confinement  # noqa: E402
 import fixture as fixture_module  # noqa: E402
 import proxy as proxy_module  # noqa: E402
+import writer_tree  # noqa: E402
 from executables import go_executables  # noqa: E402
+# The tree builder, the writer child's environment, the executable inventory, the signal
+# channel and the boundary proof are shared with the #253 writer parity suite: one
+# definition each, so the boundary a suite proves and the PATH a writer runs with cannot
+# drift between them.
+from writer_tree import (CHANNEL_BOUND, MALFORMED_REQUEST, SIGNAL_REQUEST, SIGNAL_RESULT,  # noqa: E402
+                         UNLISTED_BINARY_FILE, UNREACHABLE_PID, WRITER_TOOLS_FILE,
+                         Proof, await_line, confinement_proof, consume_request,
+                         full_inventory, resolve_unlisted_binary, resolved_writer_tools,
+                         send_signal, signal_in_session, writer_path)
 # Go's module/build caches are read-only, so a plain rmtree would leave the tree
 # behind; the shared fixture helper chmods first and names anything it cannot
 # remove instead of hiding it.
@@ -67,8 +77,6 @@ from scratch import remove_tree  # noqa: E402
 
 Failures: list[str] = []
 Passed = 0
-FAKE_PYTHON = 'python3'
-STAGER = 'script/dev/gopls-closure-update.py'
 WRITER = 'script/dev/upgrade-gopls.sh'
 DATA_RELATIVE = 'examples/layers/go-dev/data/gopls-closure'
 # The probe module the settings classifier builds. A module, not a bare file, so
@@ -79,19 +87,6 @@ SETTINGS_PROBE_MODULE = 'agent-vm.invalid/gopls-settings-probe'
 # it -- and it is a path the exec boundary can name literally.
 BASH = '/bin/bash'
 DOCKERFILE_RELATIVE = 'examples/layers/go-dev/Dockerfile'
-# Everything the writer's shell children start, plus the shells themselves. A
-# missing entry is a hard failure in the first case, not a silent widening.
-WRITER_TOOLS = ('bash', 'sh', 'cp', 'mv', 'rm', 'rmdir', 'mkdir', 'mktemp', 'cat', 'cmp',
-                'sha256sum', 'grep', 'sed', 'head', 'tail', 'dirname', 'basename', 'env',
-                'sleep', 'true', 'uname', 'chmod', 'stat')
-# A runnable file the writer's own list must not name, so the copy probe asks about
-# an identity the boundary never allowlisted. ``false`` first: no writer tool is or
-# starts it, so no PATH order can put it in the inventory -- unlike ``true``, which
-# is a writer tool and therefore can never be unlisted while the writer's PATH
-# resolves at all. ``/usr/bin`` before ``/bin`` so a merged-``/usr`` host names the
-# file once; the later entries are only for a host whose earlier ones are missing.
-UNLISTED_CANDIDATES = ('/usr/bin/false', '/bin/false', '/usr/bin/true', '/bin/true')
-SYSTEM_SHELLS = ('/bin/bash', '/usr/bin/bash', '/bin/sh', '/usr/bin/sh', '/usr/bin/env')
 
 
 @dataclass(frozen=True)
@@ -295,71 +290,6 @@ def boundary_readable(go_root: Path, alternate: Path | None) -> list[str]:
     return readable
 
 
-def full_inventory(go_root: Path, launcher_dir: Path, writer_tools: list[str],
-                   alternate: Path | None) -> list[str]:
-    allowed = set(writer_inventory(go_root, launcher_dir, writer_tools))
-    if alternate is not None:
-        allowed |= set(go_executables(alternate))
-    return sorted(allowed)
-
-
-# The tail of the writer child's PATH: the base system, and deliberately nothing
-# from this suite's own PATH. A homebrew ``gnubin`` entry first there names a
-# different build of the same tool than the writer starts.
-BASE_WRITER_PATH = ('/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin')
-
-
-def writer_path(go_root: Path, launcher_dir: Path) -> str:
-    """The PATH a writer child runs with; the inventory is resolved from this one.
-
-    Shared with :func:`environment` so the list of tools the boundary allowlists
-    and the list the writer actually resolves cannot drift apart.
-    """
-    return ':'.join([str(launcher_dir), str(go_root / 'bin'), *BASE_WRITER_PATH])
-
-
-def resolved_writer_tools(path: str) -> list[str]:
-    """Every writer tool as exactly one absolute path, resolved once.
-
-    Resolution is against ``path`` -- the writer child's own PATH -- and happens
-    here, in the supervisor, before any boundary exists. Neither half may be asked
-    twice: the writer must never be handed an inventory resolved from a PATH it
-    does not run with (GNU coreutils ahead of the BSD tools in *this* process's
-    PATH would allowlist homebrew's ``dirname`` while the writer starts
-    ``/usr/bin/dirname`` and is refused), and ``os.access(..., X_OK)`` inside the
-    boundary is answered by the exec allowlist being proved rather than by the
-    file, so a re-resolution there describes the boundary, not the host. Every
-    later reader takes this list from :data:`WRITER_TOOLS_FILE`.
-    """
-    tools = set()
-    for name in WRITER_TOOLS:
-        found = shutil.which(name, path=path)
-        if found is not None:
-            tools.add(os.path.realpath(found))
-    return sorted(tools)
-
-
-def writer_inventory(go_root: Path, launcher_dir: Path,
-                     writer_tools: list[str]) -> list[str]:
-    """The explicit executable inventory for the writer-inclusive boundary.
-
-    Shells are named both as the literal this suite starts and as the file it
-    resolves to. On a merged-``/usr`` host (Ubuntu, and so CI) ``/bin/sh`` *is*
-    ``/usr/bin/sh``, so a realpath-only inventory loses every ``/bin`` name -- and
-    the boundary then has no shell to start at the path it is asked for, nor for a
-    ``#!/bin/sh`` script's shebang.
-    """
-    allowed = set(go_executables(go_root))
-    allowed.update(writer_tools)
-    for path in SYSTEM_SHELLS:
-        if os.access(path, os.X_OK):
-            allowed.add(path)
-            allowed.add(os.path.realpath(path))
-    for path in sorted(launcher_dir.iterdir()):
-        allowed.add(os.path.realpath(path))
-    return sorted(allowed)
-
-
 def check(name: str, condition: bool, detail: str = '') -> None:
     global Passed
     if condition:
@@ -370,147 +300,14 @@ def check(name: str, condition: bool, detail: str = '') -> None:
     print(f'  FAIL {name} {detail}')
 
 
-SIGNAL_REQUEST = 'signal-request'
-SIGNAL_RESULT = 'signal-result'
 SIGNAL_WINDOW_FILE = 'signal-window.txt'
 FORGED_MARKER_FILES = ('forged-marker.txt', 'supervisor-controls.txt')
 TMPDIR_GUARD_FILE = 'tmpdir-guard.txt'
 SECOND_PASS_FILE = 'second-pass-controls.txt'
 SECOND_GO_FILE = 'second-go.txt'
-# The supervisor's resolved writer tool list, so the ``--inside`` pass reads the
-# same absolute paths instead of resolving them again under the boundary.
-WRITER_TOOLS_FILE = 'writer-tools.txt'
-# The unlisted candidate, chosen outside the boundary for the same reason. Its
-# absence travels as ``null``: a leg that could not be made refuses, never skips.
-UNLISTED_BINARY_FILE = 'unlisted-binary.txt'
-# How long a reader waits for a document's last byte, and how often it looks. A write
-# is microseconds, so the bound only catches a writer that died mid-document: a broken
-# channel is then reported instead of hanging the suite.
-CHANNEL_BOUND = 30.0
-CHANNEL_POLL = 0.005
 # The pause the signal-window control puts inside one write: two orders of magnitude
 # longer than a poll interval, so the window is observed rather than raced for.
 OBSERVATION_PAUSE = 0.5
-# No process can hold this pid (Linux caps ``pid_max`` at 2**22), so the control's
-# document names an identity the supervisor must refuse without signalling anything.
-UNREACHABLE_PID = 4194305
-MALFORMED_REQUEST = 'refused: malformed request'
-
-
-@dataclass(frozen=True)
-class Proof:
-    proven: bool
-    detail: str
-    allowed_copy: str
-    unlisted_copy: str
-    off_host: str = ''
-
-
-def exec_probe(path: str, arguments: Sequence[str]) -> str:
-    """'denied' when the boundary refuses, else 'allowed'."""
-    try:
-        subprocess.run([path, *arguments], capture_output=True, timeout=60)
-    except (PermissionError, FileNotFoundError):
-        return 'denied'
-    except OSError as error:
-        return 'denied' if error.errno in (errno.EPERM, errno.EACCES) else 'allowed'
-    return 'allowed'
-
-
-def resolve_unlisted_binary(writer_tools: list[str]) -> str | None:
-    """A runnable file the resolved writer list does not name, or ``None``.
-
-    Resolved in the supervisor, outside any boundary, exactly like
-    :func:`resolved_writer_tools` and for the same reason: neither fact this
-    needs may be asked of the boundary being proved. Whether the candidate is
-    unlisted is a comparison against the one resolved list; whether it can run is
-    its own mode bits. Inside the boundary both questions come back about the
-    boundary instead of the host -- ``os.access(..., X_OK)`` answers with the
-    exec allowlist (so a correctly unlisted binary reads as "not executable"),
-    and the Linux root binds executables one file at a time, so a binary outside
-    the inventory is not even present to ``os.stat``. Either way the leg would be
-    skipped rather than made, which is exactly how the Linux runner refused.
-
-    The candidates are a fallback chain: one that is absent or unstatable here
-    costs nothing, and only an exhausted list returns ``None`` (which the caller
-    reports as an unproven proof, never as a pass).
-    """
-    for candidate in UNLISTED_CANDIDATES:
-        resolved = os.path.realpath(candidate)
-        if resolved in writer_tools:
-            continue
-        try:
-            mode = os.stat(resolved).st_mode
-        except OSError:
-            continue
-        if stat.S_ISREG(mode) and mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH):
-            return resolved
-    return None
-
-
-def confinement_proof(sandbox, writer_tools: list[str], unlisted: str | None) -> Proof:
-    """Prove the boundary from inside it, instead of believing a marker.
-
-    The executable-denial legs are the proof: a direct exec of an allowed binary
-    copied into writable scratch (an executable-allowlist identity on macOS, a
-    Landlock rule on Linux) and a direct exec of an *unlisted* binary copied into
-    writable scratch must both be refused. Which binary each leg copies is decided
-    once, outside the boundary, and passed in: ``writer_tools`` is the resolved list
-    the allowlist is built from, and ``unlisted`` is the supervisor's candidate
-    (:func:`resolve_unlisted_binary`). Neither may be re-derived here -- inside the
-    boundary a PATH query, an ``os.access`` or even an ``os.stat`` describes the
-    boundary rather than the host, so the copy and the allowlist would describe
-    different files. The off-host TEST-NET leg is attempted but is
-    supplementary, never the proof: a host with no route to TEST-NET fails it
-    identically to a denied connect, so it cannot distinguish sandbox denial from
-    host routing. A connection that *succeeds* is a definitive breach and still
-    fails the proof.
-    """
-    import socket
-
-    try:
-        allowed_copy = sandbox.exec_of_copy_denied(writer_tools)
-    except Exception as error:  # noqa: BLE001 - any failure is a missing proof
-        return Proof(False, f'copy probe failed: {error}', 'error', 'error')
-    if allowed_copy != 'denied':
-        return Proof(False, f'a copied allowed binary executed ({allowed_copy})',
-                     allowed_copy, 'not reached')
-    if unlisted is None:
-        return Proof(False, 'no unlisted binary was available to copy',
-                     allowed_copy, 'skipped')
-    directory = Path(tempfile.mkdtemp(prefix='unlisted-'))
-    try:
-        copy = directory / 'copied-unlisted-binary'
-        try:
-            shutil.copyfile(unlisted, copy)
-        except OSError as error:
-            # Reading the source is the one thing this leg needs from the boundary
-            # that the proof is not about, so it is declared (see the ``readable``
-            # argument at the ``enter`` call). If it is still unreadable the leg
-            # was not made, which is an unproven proof rather than a pass.
-            return Proof(False, f'no unlisted binary to copy: {error}',
-                         allowed_copy, 'skipped')
-        os.chmod(copy, 0o755)
-        unlisted_copy = exec_probe(str(copy), ())
-    finally:
-        remove_tree(directory)
-    if unlisted_copy != 'denied':
-        return Proof(False, f'a copied unlisted binary executed ({unlisted_copy})',
-                     allowed_copy, unlisted_copy)
-    off_host = 'skipped'
-    try:
-        connection = socket.create_connection(('192.0.2.1', 9), timeout=3)
-    except TimeoutError:
-        off_host = 'timed-out'
-    except OSError:
-        off_host = 'os-denied'
-    else:
-        connection.close()
-        return Proof(False, 'an off-host connection succeeded', allowed_copy,
-                     unlisted_copy, off_host='connected')
-    return Proof(True, '', allowed_copy, unlisted_copy, off_host)
-
-
 def supervise(go_root: Path) -> int:
     """Run the sandboxed suite and do the one thing it cannot: deliver a signal.
 
@@ -601,44 +398,6 @@ def supervise(go_root: Path) -> int:
     return child.returncode
 
 
-def consume_request(root: Path, child_pid: int) -> str:
-    """Answer the request the supervisor observed and take the path back.
-
-    The path is removed whatever was read: the supervisor owns the channel, so a
-    document that never completed is reported once instead of being re-read forever,
-    and the next request is a different document.
-    """
-    request = root / SIGNAL_REQUEST
-    document = await_line(request)
-    request.unlink(missing_ok=True)
-    if document is None:
-        return 'refused: incomplete request'
-    return signal_in_session(child_pid, document)
-
-
-def await_line(path: Path, bound: float = CHANNEL_BOUND) -> str | None:
-    """The complete document at ``path``, or ``None`` if it never was complete.
-
-    Both sides of the channel write with ``write_text``, which creates the path before
-    the write lands, so the first look at an existing path can be an empty or
-    truncated document. The trailing newline is the byte the writer emits last, so its
-    presence is what says the document is whole. ``None`` means the channel never
-    completed within ``bound`` -- a writer that died mid-document, not a partial
-    document to parse.
-    """
-    give_up = time.monotonic() + bound
-    while True:
-        try:
-            document = path.read_bytes().decode('utf-8', 'replace')
-        except FileNotFoundError:
-            document = ''
-        if document.endswith('\n') and document.strip():
-            return document.strip()
-        if time.monotonic() >= give_up:
-            return None
-        time.sleep(CHANNEL_POLL)
-
-
 def signal_window_check(root: Path) -> dict:
     """Drive the supervisor's own readers against a write observed mid-document.
 
@@ -691,116 +450,6 @@ def signal_window_check(root: Path) -> dict:
             'request': observed['request'],
             'request_expected': expected,
             'pause': OBSERVATION_PAUSE}
-
-
-def signal_in_session(child_pid: int, request: str) -> str:
-    """SIGTERM to a process in a session this supervisor created, or nothing.
-
-    Two things the caller's pid cannot say for itself are settled here. Inside the
-    Linux boundary the pid is namespace-local, so it is translated through
-    ``NSpid`` before anything else; and "a session I created" is the *leader*: the
-    child this supervisor started, or a descendant of it, because ``bwrap
-    --new-session`` makes one of its own on the way in. Both can only ever name a
-    process the supervisor already started.
-    """
-    try:
-        requested = int(request.strip())
-    except ValueError:
-        return MALFORMED_REQUEST
-    if requested == child_pid:
-        return 'refused: the suite itself is not a writer'
-    pid = supervised_pid(requested, child_pid)
-    if pid is None:
-        return 'refused: pid is not in a session the supervisor created'
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except OSError as error:
-        return f'refused: {error}'
-    return 'sent'
-
-
-def supervised_pid(requested: int, child_pid: int) -> int | None:
-    """The pid out here that the request names, if a session this supervisor made
-    owns it."""
-    pid = translated_pid(requested)
-    if pid is None or pid == child_pid:
-        return None
-    try:
-        owner = os.getsid(pid)
-    except OSError:
-        return None
-    if owner == pid:
-        # Its own session, so nobody here created it.
-        return None
-    if owner != child_pid and not descends_from(owner, child_pid):
-        return None
-    return pid
-
-
-def translated_pid(requested: int) -> int | None:
-    """The pid in the supervisor's own namespace for a pid the child reported.
-
-    ``NSpid`` in this view lists one process's pids from the initial namespace
-    down, so a match on the last component is a match on the pid the child named.
-    The session a match is required to be in is what makes that unambiguous.
-    """
-    try:
-        os.getpgid(requested)
-        return requested
-    except OSError:
-        pass
-    if not os.path.isdir('/proc'):
-        return None
-    for status in Path('/proc').glob('[0-9]*/status'):
-        chain = nested_pids(status)
-        if chain and chain[-1] == requested:
-            return int(status.parent.name)
-    return None
-
-
-def nested_pids(status: Path) -> list[int] | None:
-    try:
-        text = status.read_text()
-    except OSError:
-        return None
-    for line in text.splitlines():
-        if line.startswith('NSpid:'):
-            try:
-                return [int(value) for value in line.split()[1:]]
-            except ValueError:
-                return None
-    return None
-
-
-def descends_from(pid: int, ancestor: int, depth: int = 64) -> bool:
-    """Whether ``pid`` is a descendant of ``ancestor``."""
-    for _ in range(depth):
-        try:
-            text = Path(f'/proc/{pid}/status').read_text()
-        except OSError:
-            return False
-        parent = next((int(line.split()[1]) for line in text.splitlines()
-                       if line.startswith('PPid:')), 0)
-        if parent == ancestor:
-            return True
-        if parent in (0, 1, pid):
-            return False
-        pid = parent
-    return False
-
-
-def send_signal(root: Path, pid: int) -> str:
-    """Ask the supervisor to signal this writer and wait for its verdict.
-
-    The result document is read through the same completeness rule as the request:
-    this side is a reader of the supervisor's answer and can observe it mid-write.
-    """
-    result_path = root / SIGNAL_RESULT
-    if result_path.exists():
-        result_path.unlink()
-    (root / SIGNAL_REQUEST).write_text(f'{pid}\n')
-    verdict = await_line(result_path, bound=120)
-    return 'no answer from the supervisor' if verdict is None else verdict
 
 
 def retained_proposals() -> set[Path]:
@@ -908,26 +557,11 @@ def slow_publication(source: str) -> str:
 
 def tree(root: Path) -> Path:
     """A minimal repository tree the writer can run against."""
-    for relative in ('script/build/transactional-publish.sh',
-                     WRITER, STAGER,
-                     'examples/layers/go-dev/gopls_closure.py',
-                     'examples/layers/go-dev/Dockerfile'):
-        destination = root / relative
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(REPOSITORY_ROOT / relative, destination)
-    (root / 'examples/layers/go-dev/Dockerfile').write_text(
-        'ARG GO_VERSION=' + fixture_module.PINNED_GO + '\nFROM fixture\n'
-        'ARG GOPLS_VERSION=v0.0.1\n')
-    return root
+    return writer_tree.repository(root, go_version=fixture_module.PINNED_GO)
 
 
 def write_launcher(launcher_dir: Path) -> None:
-    launcher_dir.mkdir(parents=True, exist_ok=True)
-    (launcher_dir / 'launcher.py').write_text((FIXTURES / 'launcher.py').read_text())
-    shim = launcher_dir / FAKE_PYTHON
-    shim.write_text('#!/bin/sh\n'
-                    f'exec "{sys.executable}" "$(dirname "$0")/launcher.py" "$@"\n')
-    shim.chmod(0o755)
+    writer_tree.write_launcher(launcher_dir)
 
 
 def write_tmpdir_shims(directory: Path) -> None:
@@ -1058,27 +692,10 @@ def tmpdir_guard_check(root: Path) -> dict:
 
 def environment(fixture_root, tree_root: Path, launcher_dir: Path,
                 extra: dict | None = None) -> dict:
-    path = writer_path(fixture_root.go_root, launcher_dir)
-    env = {'PATH': path,
-           'HOME': os.environ.get('HOME', '/tmp'),
-           'LANG': 'C',
-           'PYTHONDONTWRITEBYTECODE': '1',
-           'FIXTURE_FIXTURES': str(FIXTURES),
-           'FIXTURE_TREE': str(tree_root),
-           'FIXTURE_GO_ROOT': str(fixture_root.go_root),
-           'FIXTURE_GO_VERSION': fixture_module.PINNED_GO,
-           'FIXTURE_PROXY_URL': fixture_root.proxy.url()}
-    # The writer and its stager child inherit this suite's boundary; the launcher
-    # must not try to build a second one (it cannot: the sandbox launcher itself is
-    # not exec-allowlisted inside the boundary). The scratch root travels with the
-    # marker because the launcher needs the supervisor's recorded namespace
-    # identity to judge the marker it inherits.
-    if os.environ.get('FIXTURE_SANDBOXED') == '1':
-        env['FIXTURE_SANDBOXED'] = '1'
-    if os.environ.get('FIXTURE_SANDBOX_ROOT'):
-        env['FIXTURE_SANDBOX_ROOT'] = os.environ['FIXTURE_SANDBOX_ROOT']
-    env.update(extra or {})
-    return env
+    return writer_tree.environment(
+        tree_root=tree_root, go_root=fixture_root.go_root,
+        proxy_url=fixture_root.proxy.url(), go_version=fixture_module.PINNED_GO,
+        launcher_dir=launcher_dir, extra=extra)
 
 
 def run_writer(fixture_root, tree_root: Path, launcher_dir: Path, arguments: list[str],

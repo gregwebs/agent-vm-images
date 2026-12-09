@@ -55,7 +55,7 @@ func NoFixtureSeams() FixtureSeams {
 }
 
 // ParseFixtureSeams reads the `AVM_PIN_FIXTURE_SEAMS` grammar: comma-separated
-// `pause-at=…`, `fail-write=N` and `fail-restore=N` tokens. An unparsed token is refused
+// `pause-at=…`, `fail-write=N`, `fail-restore=N`, `capture=DIR` and `keep-owner` tokens. An unparsed token is refused
 // rather than ignored, so a suite that misspells a seam cannot pass by doing nothing.
 func ParseFixtureSeams(spec string) (FixtureSeams, error) {
 	seams := NoFixtureSeams()
@@ -77,6 +77,14 @@ func ParseFixtureSeams(spec string) (FixtureSeams, error) {
 				return FixtureSeams{}, fmt.Errorf("fixture seam %q accepts no value", token)
 			}
 			seams.KeepOwner = true
+		case "capture":
+			// The directory a suite watches: the staged bytes and every copy attempt. It is
+			// the observation a row's copy floor is counted from, so an empty value would
+			// record nothing rather than the default.
+			if value == "" {
+				return FixtureSeams{}, fmt.Errorf("fixture seam %q needs a directory", token)
+			}
+			seams.Capture = value
 		case "fail-write", "fail-restore":
 			index, err := strconv.Atoi(value)
 			if err != nil || index < 0 {
@@ -109,6 +117,12 @@ func parsePause(value string) (window, int, error) {
 		return windowCopied, -1, nil
 	case "decided":
 		return windowDecided, 0, nil
+	case "cleanup":
+		// The one window past the outcome: the transaction's commit has happened and the
+		// registered directories are still there. It is not a transaction window because
+		// nothing in the transaction owns the outcome any more -- the signal is answered
+		// by the losing handler, which is what the row observes.
+		return window("cleanup"), -1, nil
 	case "adopt":
 		// The ownership adjudication itself: the guard hook pauses before the
 		// publication's adoption, so a suite can deliver a signal to the losing owner.
@@ -174,6 +188,17 @@ func (seams FixtureSeams) install(transaction *Transaction) {
 			}
 			return real(source, destination, mode)
 		}
+	}
+	if seams.Pause == "cleanup" {
+		// Decided, notifications still live, before the tail's removal: the seam is the
+		// transaction's own field, so a build without this tag compiles no such call.
+		transaction.cleanupHook = func() {
+			fmt.Fprintf(os.Stderr, "avm-pin-fixture: paused at cleanup\n")
+			if guard := transaction.guard; guard != nil && guard.terminationSeen != nil {
+				<-guard.terminationSeen
+			}
+		}
+		return
 	}
 	if seams.Pause == "" {
 		return

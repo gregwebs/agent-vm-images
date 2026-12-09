@@ -149,6 +149,12 @@ type Guard struct {
 	// is never still pending when the process exits.
 	terminating     bool
 	terminationDone chan struct{}
+	// terminationSeen is closed by the first termination, before the ownership word is
+	// adjudicated. Production never reads it: it exists because a run whose outcome is
+	// already committed cannot see a signal in any word it owns, and the fixture build's
+	// decided-cleanup seam has to release on the signal's arrival rather than on a timer.
+	terminationSeen chan struct{}
+	terminationOnce sync.Once
 	// scratchDirs are directories this lifecycle must remove on a signal besides the
 	// invocation scratch: the publication's own work directory is created after the
 	// guard starts, so it is registered rather than assumed to be inside the owner.
@@ -181,17 +187,18 @@ func StartGuard(options GuardOptions) *Guard {
 // delivered signal.
 func newGuard(options GuardOptions) *Guard {
 	guard := &Guard{
-		options:     options,
-		signals:     make(chan os.Signal, 1),
-		done:        make(chan struct{}),
-		watchDone:   make(chan struct{}),
-		state:       new(atomic.Int32),
-		number:      new(atomic.Int32),
-		interrupted: make(chan struct{}),
-		exited:      make(chan struct{}),
-		children:    map[int]struct{}{},
-		removeAll:   removeTree,
-		exit:        os.Exit,
+		options:         options,
+		signals:         make(chan os.Signal, 1),
+		done:            make(chan struct{}),
+		watchDone:       make(chan struct{}),
+		state:           new(atomic.Int32),
+		number:          new(atomic.Int32),
+		interrupted:     make(chan struct{}),
+		exited:          make(chan struct{}),
+		terminationSeen: make(chan struct{}),
+		children:        map[int]struct{}{},
+		removeAll:       removeTree,
+		exit:            os.Exit,
 	}
 	guard.cond = sync.NewCond(&guard.mu)
 	guard.context, guard.cancel = context.WithCancel(context.Background())
@@ -311,6 +318,9 @@ func (g *Guard) beginTermination() {
 	}
 	g.terminating = true
 	g.terminationDone = make(chan struct{})
+	if g.terminationSeen != nil {
+		g.terminationOnce.Do(func() { close(g.terminationSeen) })
+	}
 }
 
 // finishTermination releases a commit waiting on the kill.

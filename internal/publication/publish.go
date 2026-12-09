@@ -78,9 +78,13 @@ type Transaction struct {
 	// is an unexported field of a type whose window is unexported, so no caller and no
 	// exported API can set it: only a test in this package can
 	// (frozen by TestNoExportedFieldReachesTheWindowSeam).
-	hook  func(at window, index int)
-	owner string
-	exit  func(status int)
+	hook func(at window, index int)
+	// cleanupHook is a test's seam in the one place a signal cannot change the outcome:
+	// the outcome is committed and the registered directories have not been removed yet.
+	// It is nil in every production run and unexported, like the window hook.
+	cleanupHook func()
+	owner       string
+	exit        func(status int)
 
 	// mu is held from the first stage write to the process exit. It is what makes
 	// the copies, the outcome and `settled` one critical section: a signal handler
@@ -699,6 +703,12 @@ func (t *Transaction) end(status int, f fate) int {
 	// blocked behind it: the outcome is committed, and the handler's answer is the
 	// decided status rather than a retention claim it could not honour.
 	t.mu.Unlock()
+	if t.cleanupHook != nil {
+		// The fixture build's decided-cleanup window: the outcome is committed and the
+		// removal has not run, so a signal here can only be answered by the losing
+		// handler. The seam is before the tail's removal for exactly that reason.
+		t.cleanupHook()
+	}
 	if t.guard != nil {
 		// The guard's tail: groups first, then the registered directories with
 		// notifications live, then Ignore + Stop, the join and the exit. A retained

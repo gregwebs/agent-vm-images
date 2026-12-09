@@ -23,7 +23,8 @@ import (
 // rather than imported, because a shipped build cannot compile the tagged file: this list
 // is the contract the test holds.
 var goplsUpgradeSeamNames = []string{"AVM_PIN_FIXTURE_SEAMS", "AVM_PIN_FIXTURE_GOPLS_PROXY",
-	"fixture-seams", "pause-at", "fail-write", "fail-restore", "keep-owner"}
+	"AVM_PIN_FIXTURE_CHILDREN", "fixture-seams", "pause-at", "fail-write",
+	"fail-restore", "keep-owner"}
 
 func TestShippedGoplsUpgradeCarriesNoFixtureSeam(t *testing.T) {
 	shippedPath := buildAVMPin(t, "")

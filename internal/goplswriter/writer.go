@@ -98,6 +98,10 @@ type Seams struct {
 	// Publish is the publication entry point. A fixture build installs the publication's
 	// window seams here; a shipped build leaves it nil and the guard publishes.
 	Publish func(guard Guard, request publication.Request) int
+	// WrapRunner wraps the guarded child runner. A fixture build records every child the
+	// run asks for (the children log, plan §4.4); a shipped build leaves it nil and the
+	// guarded runner is used as it is.
+	WrapRunner func(gotool.Runner) gotool.Runner
 }
 
 // Probes are the process boundary, injected so a witness can drive the policy without a
@@ -140,12 +144,19 @@ func (probes Probes) stage() func(context.Context, goplsstage.Request,
 	return goplsstage.Stage
 }
 
-func (probes Probes) runner() func(Guard, string) gotool.Runner {
-	if probes.Runner != nil {
-		return probes.Runner
+func (probes Probes) runner(seams Seams) func(Guard, string) gotool.Runner {
+	inner := probes.Runner
+	if inner == nil {
+		inner = func(guard Guard, goBinary string) gotool.Runner {
+			return goplsstage.NewGuardRunner(guard, goBinary)
+		}
 	}
+	if seams.WrapRunner == nil {
+		return inner
+	}
+	wrap := seams.WrapRunner
 	return func(guard Guard, goBinary string) gotool.Runner {
-		return goplsstage.NewGuardRunner(guard, goBinary)
+		return wrap(inner(guard, goBinary))
 	}
 }
 
@@ -344,7 +355,7 @@ func (w *writer) stageAndPublish(guard Guard, goBinary string, compiler closure.
 	}, goplsstage.Dependencies{
 		Environment: w.request.Seams.Environment,
 		Transport:   w.request.Seams.Transport,
-		Runner:      w.probes.runner()(guard, goBinary),
+		Runner:      w.probes.runner(w.request.Seams)(guard, goBinary),
 		ScratchRoot: w.owner,
 	})
 	if guard.SignalAccepted() {
