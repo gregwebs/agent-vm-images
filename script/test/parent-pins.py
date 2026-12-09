@@ -529,9 +529,14 @@ def t3(root):
     source = module()
     case = Case(root, 't3')
     case.bootstrap()
-    recipes = {path.relative_to(case.repo).as_posix(): path.read_text()
-               for path in sorted((case.repo / 'images').rglob('Dockerfile'))
-               + sorted((case.repo / 'examples').rglob('Dockerfile'))}
+    # A vendored module may ship its own Dockerfile; it is not a maintained recipe,
+    # so discovery must skip it instead of demanding an inventory entry for it.
+    vendored = case.repo / 'examples/layers/rust-dev/helper/vendor/example.com/lib/Dockerfile'
+    vendored.parent.mkdir(parents=True)
+    vendored.write_text('FROM debian:13-slim\n')
+    recipes = source.walk_recipes(case.repo)
+    assert 'examples/layers/rust-dev/helper/vendor/example.com/lib/Dockerfile' not in recipes
+    assert 'examples/layers/rust-dev/Dockerfile' in recipes
     inventory = source.parse_inventory((case.repo / INVENTORY).read_text())
     source.check_recipe_parents(inventory, recipes)
     pin = inventory.pins['debian'].reference
