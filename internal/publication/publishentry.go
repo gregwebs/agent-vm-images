@@ -255,6 +255,11 @@ func (request Request) transaction(work string) *Transaction {
 // rather than a production window now that the slot is filled after preparation.
 func (t *Transaction) adopt(guard *Guard) {
 	t.guard = guard
+	if t.Work != "" {
+		// A transaction built directly in a test never went through NewScratch, and the
+		// tail removes the registered set rather than re-deriving it from the transaction.
+		guard.registerScratch(t.Work)
+	}
 	t.state = guard.state
 	t.number = guard.number
 	t.interrupted = guard.interrupted

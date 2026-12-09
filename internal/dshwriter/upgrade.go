@@ -103,7 +103,6 @@ func (u *upgrade) run() int {
 		Stderr:  u.request.StderrFile,
 		Scratch: u.work,
 	})
-	defer u.guard.Stop()
 	u.runner = runner{guard: u.guard}
 	status := u.stageAndPublish()
 	if status == statusCancelled || u.guard.SignalAccepted() {
@@ -111,8 +110,10 @@ func (u *upgrade) run() int {
 		// the guard has already exited; a test's guard returns its decision here.
 		return u.guard.Await()
 	}
-	u.guard.Stop()
-	return status
+	// The guard's tail disposes of the invocation scratch and ends the process with the
+	// status this writer decided. A signal that arrives during that cleanup keeps the
+	// decided status instead of reporting 143 over it (the A2 window).
+	return u.guard.Conclude(status, nil, nil)
 }
 
 // refuseBeforeAnyChild is the ordering contract: runtime injection, the CI refusal,
@@ -296,11 +297,11 @@ func (u *upgrade) createScratch() (int, bool) {
 	return 0, false
 }
 
-// discard removes the invocation scratch on a failure that never reached the
-// publication. The check is the publication's own: a failed removal is named once, and
-// so is one that reported success while the directory survived.
-func (u *upgrade) discard() {
-	removeVerified(u.work)
+// abandon reports a failure before publication. The invocation scratch is removed by
+// the guard's tail on the writer goroutine, after the status is decided; this writer has
+// no removal of its own.
+func (u *upgrade) abandon(status int) int {
+	return status
 }
 
 // fail writes one contract line and returns the status. Once the guard owns the
@@ -358,11 +359,6 @@ func (u *upgrade) stageAndPublish() int {
 }
 
 // abandon disposes of a scratch for a failure before publication.
-func (u *upgrade) abandon(status int) int {
-	u.discard()
-	return status
-}
-
 // composeContract builds the native helper when the caller named none. The contract
 // directory executes policy, so project.py authorizes it before the first graph check;
 // the build therefore has to precede the guard, which authorizes the directory before
@@ -702,7 +698,6 @@ func (u *upgrade) stage(version, base string) int {
 		}); status != 0 {
 			return u.abandon(status)
 		}
-		u.discard()
 		return 0
 	}
 	if approved != "" {
@@ -904,19 +899,4 @@ func copyFile(source, destination string) error {
 		return fmt.Errorf("cannot copy %s to %s (%s)", source, destination, err)
 	}
 	return os.Chmod(destination, info.Mode().Perm())
-}
-
-// removeVerified removes the invocation scratch and names a removal that failed or
-// reported success while the directory survived.
-func removeVerified(path string) {
-	if path == "" {
-		return
-	}
-	if err := os.RemoveAll(path); err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, Prefix+"invocation scratch cleanup failed (%s); %s left behind\n", err, path)
-		return
-	}
-	if _, err := os.Lstat(path); err == nil {
-		_, _ = fmt.Fprintf(os.Stderr, Prefix+"invocation scratch cleanup reported success, but %s still exists\n", path)
-	}
 }

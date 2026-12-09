@@ -614,15 +614,22 @@ func (t *Transaction) end(status int, f fate) int {
 	// blocked behind it: the outcome is committed, and the handler's answer is the
 	// decided status rather than a retention claim it could not honour.
 	t.mu.Unlock()
-	// Notifications stay live through every side effect that has to be cleaned up: a
-	// signal during removal is answered by the losing handler (it kills the groups and
-	// changes no status), and the removal it did not stop completes. Only then does the
-	// exit end delivery, join the watch and drain a buffered signal.
+	if t.guard != nil {
+		// The guard's tail: groups first, then the registered directories with
+		// notifications live, then Ignore + Stop, the join and the exit. A retained
+		// outcome keeps the work directory and the owner, which are the way back the
+		// retained lines just named. `handling` means this runs on the watch goroutine,
+		// which must not join itself.
+		kept := []string{}
+		if f == retain {
+			kept = append(kept, t.Work, t.owner)
+		}
+		return t.guard.tail(t.exit, status, kept, !t.handling)
+	}
+	// No guard: this transaction installed the notification itself (watchSignals), so
+	// it stops it here. A test's substituted exit returns to this call.
 	if f == discard {
 		t.removeScratch()
-	}
-	if t.guard != nil && !t.handling {
-		t.guard.FinishBeforeExit()
 	}
 	// `exited` is closed only after the removal: the path waiting on it returns the
 	// decided status, and a process that reported "discarded" must have discarded.

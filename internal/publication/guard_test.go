@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -142,11 +143,12 @@ func TestGuardForwardsASignalTheTransactionOwns(t *testing.T) {
 	if guardExited {
 		t.Fatal("the guard decided an outcome the transaction owns")
 	}
-	if _, err := os.Lstat(scratch); err != nil {
-		t.Fatalf("the guard removed the scratch: %v", err)
-	}
-	if _, err := os.Lstat(transaction.Work); err == nil {
-		t.Fatal("the transaction did not decide the forwarded signal")
+	// The transaction owns the outcome, so its tail removes the guard's registered
+	// directories too: the owner and the work directory are one lifecycle's scratch.
+	for _, directory := range []string{scratch, transaction.Work} {
+		if _, err := os.Lstat(directory); err == nil {
+			t.Fatalf("the transaction's tail kept %s", directory)
+		}
 	}
 	select {
 	case <-transaction.exited:
@@ -201,6 +203,13 @@ func TestGuardAdoptedPreparationFailureIsReported(t *testing.T) {
 // TestGuardForwardsAfterEndingRetainedGroups: a child that exited leaving a descendant
 // keeps its group; a transaction-owned signal must end that group before the handover.
 func TestGuardForwardsAfterEndingRetainedGroups(t *testing.T) {
+	// A previous case's tail ignored the three signals for the life of this process, and
+	// a child forked afterwards inherits SIG_IGN, so it cannot take the TERM and the KILL
+	// is what ends it. The grace is shortened so the case's subject -- the forwarded
+	// signal ending a retained descendant group -- is what the time is spent on.
+	previous := terminationGrace
+	terminationGrace = 500 * time.Millisecond
+	defer func() { terminationGrace = previous }()
 	pidfile := filepath.Join(t.TempDir(), "descendant")
 	child := exec.Command("sh", "-c", `sleep 60 & echo $! > "$1"`, "_", pidfile)
 	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -267,7 +276,7 @@ func TestGuardStopsReadingTheOutcomeOnceThePublicationCommitted(t *testing.T) {
 	guard := newGuard(GuardOptions{Scratch: t.TempDir()})
 	exits := 0
 	guard.exit = func(int) { exits++ }
-	guard.Stop()
+	guard.stop()
 	guard.handle(syscall.SIGTERM)
 	if exits != 0 {
 		t.Fatalf("a stopped guard ended the process %d times", exits)
@@ -473,10 +482,10 @@ func TestNewScratchRefusesAfterTheSignal(t *testing.T) {
 	}
 }
 
-// TestFinishBeforeExitDrainsAPendingSignal: the commit's exit path stops delivery,
-// joins the watch and handles a buffered signal synchronously. The group is ended and
-// the committed outcome is not overridden.
-func TestFinishBeforeExitDrainsAPendingSignal(t *testing.T) {
+// TestTheTailDrainsAPendingSignal: the commit's exit path stops delivery, joins the
+// watch and handles a buffered signal synchronously. The group is ended and the
+// committed outcome is not overridden.
+func TestTheTailDrainsAPendingSignal(t *testing.T) {
 	previous := terminationGrace
 	terminationGrace = 300 * time.Millisecond
 	defer func() { terminationGrace = previous }()
@@ -485,7 +494,8 @@ func TestFinishBeforeExitDrainsAPendingSignal(t *testing.T) {
 	// word is committed, so the drained signal must not take it.
 	guard.phase.Store(phaseTransaction)
 	guard.state.Store(int32(stateCommitted))
-	guard.exit = func(int) { t.Error("the drained signal overrode a committed outcome") }
+	statuses := make(chan int, 1)
+	guard.exit = func(status int) { statuses <- status }
 	ready := filepath.Join(t.TempDir(), "ready")
 	child := exec.Command("sh", "-c", `trap "" TERM; : > "$1"; exec sleep 60`, "_", ready)
 	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -505,7 +515,10 @@ func TestFinishBeforeExitDrainsAPendingSignal(t *testing.T) {
 		_ = child.Wait()
 		close(waited)
 	}()
-	guard.FinishBeforeExit()
+	guard.tail(guard.exit, 0, nil, true)
+	if status := <-statuses; status != 0 {
+		t.Fatalf("the tail exited %d, want the committed 0", status)
+	}
 	select {
 	case <-waited:
 	case <-time.After(3 * time.Second):
@@ -513,6 +526,150 @@ func TestFinishBeforeExitDrainsAPendingSignal(t *testing.T) {
 	}
 	if err := syscall.Kill(-group, 0); err == nil {
 		t.Fatal("the buffered signal left the group alive")
+	}
+}
+
+// TestASignalAfterNotificationsStopKeepsTheDecidedStatus re-executes this test binary.
+// The child decides its status, and the substituted exit sends SIGTERM to the process
+// after the tail's stop and before os.Exit. Stop alone restores the default action, so
+// the child dies by signal 15 over a decided 0 or 1 (probe D: 5/5 on darwin and Linux);
+// the stop's Ignore keeps the decided status.
+func TestASignalAfterNotificationsStopKeepsTheDecidedStatus(t *testing.T) {
+	if path := os.Getenv("GUARD_AFTER_STOP_CHILD"); path != "" {
+		afterStopChild(t, path)
+		return
+	}
+	for _, path := range []string{"commit", "decided"} {
+		want := 0
+		if path == "decided" {
+			want = 1
+		}
+		command := exec.Command(os.Args[0], "-test.run=TestASignalAfterNotificationsStopKeepsTheDecidedStatus")
+		command.Env = append(os.Environ(), "GUARD_AFTER_STOP_CHILD="+path,
+			"GUARD_AFTER_STOP_DIR="+t.TempDir())
+		var output bytes.Buffer
+		command.Stdout = &output
+		command.Stderr = &output
+		err := command.Run()
+		status := 0
+		if err != nil {
+			exit, ok := err.(*exec.ExitError)
+			if !ok {
+				t.Fatalf("%s: running the child: %v\n%s", path, err, output.String())
+			}
+			if wait, ok := exit.Sys().(syscall.WaitStatus); ok && wait.Signaled() {
+				t.Fatalf("%s: the child died by signal %v over a decided %d:\n%s", path,
+					wait.Signal(), want, output.String())
+			}
+			status = exit.ExitCode()
+		}
+		if status != want {
+			t.Fatalf("%s: the child exited %d, want the decided %d:\n%s", path, status,
+				want, output.String())
+		}
+	}
+}
+
+// afterStopChild is the child half of TestASignalAfterNotificationsStopKeepsTheDecidedStatus.
+func afterStopChild(t *testing.T, path string) {
+	directory := os.Getenv("GUARD_AFTER_STOP_DIR")
+	owner := filepath.Join(directory, "owner")
+	if err := os.Mkdir(owner, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	guard := StartGuard(GuardOptions{Scratch: owner})
+	// The exit runs after the tail's stop. A signal sent then must not kill the process:
+	// the decided status is what the caller reads.
+	signalThenExit := func(status int) {
+		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		time.Sleep(200 * time.Millisecond)
+		os.Exit(status)
+	}
+	switch path {
+	case "decided":
+		guard.exit = signalThenExit
+		guard.Conclude(1, nil, nil)
+	case "commit":
+		root := filepath.Join(directory, "root")
+		if err := os.Mkdir(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "file"), []byte("old\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		request := Request{
+			Prefix:   "child: ",
+			Root:     root,
+			TempRoot: directory,
+			Files:    []Staged{{Path: "file", Raw: []byte("new\n")}},
+		}
+		request.publishWithGuard(guard, func(transaction *Transaction) {
+			transaction.exit = signalThenExit
+		})
+	default:
+		t.Fatalf("unknown child path %q", path)
+	}
+	t.Fatal("the publication returned instead of exiting the process")
+}
+
+// TestASignalDuringDecidedCleanupKeepsTheDecidedStatus is the A2 window: the writer has
+// decided 1 and the tail is removing the scratch when the signal arrives. The ownership
+// comparison runs before any cleanup, so the handler loses it and may only end groups;
+// with the comparison after the cleanup the handler would report 143 over the decided 1.
+func TestASignalDuringDecidedCleanupKeepsTheDecidedStatus(t *testing.T) {
+	previous := terminationGrace
+	terminationGrace = 200 * time.Millisecond
+	defer func() { terminationGrace = previous }()
+	owner := t.TempDir()
+	guard := newGuard(GuardOptions{Scratch: owner})
+	exits := make(chan int, 2)
+	guard.exit = func(status int) { exits <- status }
+	removing := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	guard.removeAll = func(path string) error {
+		once.Do(func() {
+			close(removing)
+			<-release
+		})
+		return os.RemoveAll(path)
+	}
+	// A tracked group gives the losing handler work that is still its own: it ends the
+	// group and changes no status.
+	child := exec.Command("sh", "-c", `trap "" TERM; exec sleep 60`)
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	group := child.Process.Pid
+	guard.Track(group)
+	defer func() {
+		_ = syscall.Kill(-group, syscall.SIGKILL)
+		_ = child.Wait()
+	}()
+	go func() { guard.Conclude(1, nil, nil) }()
+	<-removing
+	handler := make(chan struct{})
+	go func() {
+		guard.handle(syscall.SIGTERM)
+		close(handler)
+	}()
+	// The handler loses the ownership word; it must not choose a status or exit.
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	<-handler
+	select {
+	case status := <-exits:
+		if status != 1 {
+			t.Fatalf("the cleanup signal decided %d, want the decided 1", status)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the tail did not exit")
+	}
+	select {
+	case extra := <-exits:
+		t.Fatalf("a second exit %d: the losing handler ended the process too", extra)
+	default:
 	}
 }
 
@@ -596,6 +753,10 @@ func commitRemovalChild(t *testing.T) {
 	if err := stubborn.Start(); err != nil {
 		t.Fatal(err)
 	}
+	// The commit's tail ends the group before the removal, so the pid file must exist
+	// before the publication starts: the subject is a signal during the removal, not a
+	// race with the shell that writes the file.
+	waitFor(t, "the stubborn child's pid file", func() bool { return fileExists(pidfile) })
 	guard.Track(stubborn.Process.Pid)
 	tmp := filepath.Join(directory, "tmp")
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
@@ -613,13 +774,19 @@ func commitRemovalChild(t *testing.T) {
 	}
 	transaction := request.transaction(work)
 	transaction.adopt(guard)
-	transaction.removeAll = func(path string) error {
-		// The signal lands while the removal is running.
+	// The commit's removal is the guard's now, so the slow seam is there, and the signal
+	// is sent only once the removal has started: the window is named, not timed.
+	removing := make(chan struct{})
+	guard.removeAll = func(path string) error {
+		select {
+		case removing <- struct{}{}:
+		default:
+		}
 		time.Sleep(200 * time.Millisecond)
 		return os.RemoveAll(path)
 	}
 	go func() {
-		time.Sleep(50 * time.Millisecond)
+		<-removing
 		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
 	}()
 	transaction.Run(owner)
