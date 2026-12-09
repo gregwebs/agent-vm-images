@@ -26,18 +26,20 @@ package publication
 // # The exit path
 //
 // Every path out of the process runs one tail on one goroutine: child groups end
-// first, the registered directories are removed while notifications are live, delivery
-// ends with `signal.Ignore` before `signal.Stop`, the watch goroutine is joined and one
-// already-buffered signal is handled synchronously (it loses the ownership comparison
-// and changes nothing), and only then does the process exit with the decided status.
+// first, the registered directories are removed while notifications are live, the
+// watch goroutine is joined and one already-buffered signal is handled synchronously
+// (it loses the ownership comparison and changes nothing), and only then does the
+// process exit with the decided status.
 //
-// The order is the guarantee. Removal before the stop means a signal during it is
-// answered by the losing handler rather than by the default action, so the removal
-// completes. `Ignore` before `Stop` means a signal after the stop is ignored rather
-// than killing the process over an outcome already decided: `Stop` alone restores the
-// default action, and probe D reported `killed by signal 15` over a decided 0 or 1 in
-// 5/5 runs on darwin and Linux. `Ignore` cancels the channel and sets SIG_IGN under the
-// lock every send takes (`os/signal`'s `handlers.Lock`), so no send can follow it.
+// The order is the guarantee. Removal before the watch leaves means a signal during it
+// is answered by the losing handler rather than by the default action, so the removal
+// completes. The one `signal.Notify` installed before the first child stays installed
+// through the exit: `signal.Stop` would restore the default action, and a signal after
+// it kills the process over an outcome already decided (probe D: "killed by signal 15"
+// over a decided 0 or 1, 5/5 on darwin and Linux), while `signal.Ignore` would set
+// SIG_IGN, which cannot be undone in this process and is inherited by a child forked
+// afterwards. A signal after the watch returns is delivered to a channel nothing reads,
+// capacity one and sent without blocking, so it is dropped and the decided status stands.
 //
 // A commit is the one path that can race a signal at exit, and it does not snapshot a
 // "terminating" flag. The commit's comparison in the tail's caller decides; a signal
@@ -365,9 +367,18 @@ func (g *Guard) stop() {
 	g.cancel()
 }
 
-// stopNotifications is the one place delivery ends: a stopped guard receives no more
-// signals and its watch goroutine is told to leave. It reports whether this call did
-// the work.
+// stopNotifications is the one place the guard stops listening: the watch goroutine is
+// told to leave and the guard is marked stopped. It reports whether this call did the
+// work.
+//
+// It does not call signal.Stop or signal.Ignore. Stop restores the default action, and a
+// signal that arrives after it kills the process over an outcome already decided (probe D:
+// "killed by signal 15" over a decided 0 or 1, 5/5 on darwin and Linux). Ignore would avoid
+// that, but it sets SIG_IGN, which cannot be undone in this process -- signal.Reset restores
+// the disposition Ignore replaced, i.e. SIG_IGN -- and a child forked afterwards inherits
+// it. Leaving the one Notify installed is enough: os/signal sends to the channel without
+// blocking, the channel has capacity one and nothing reads it after the watch returns, so a
+// later signal is dropped and the decided status stands.
 func (g *Guard) stopNotifications() bool {
 	g.mu.Lock()
 	if g.stopped {
@@ -376,13 +387,6 @@ func (g *Guard) stopNotifications() bool {
 	}
 	g.stopped = true
 	g.mu.Unlock()
-	// Ignore before Stop. Stop alone restores the default action, and a signal that
-	// arrives after it returns kills the process over an outcome already decided: a
-	// committed publication reported 143, 5/5 on darwin and Linux (probe D). Ignore's
-	// cancel removes the channel and sets SIG_IGN under handlers.Lock, the lock every
-	// send takes, so no send can follow it, and a later signal does nothing.
-	signal.Ignore(syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
-	signal.Stop(g.signals)
 	close(g.done)
 	return true
 }
@@ -422,7 +426,8 @@ func (g *Guard) Conclude(status int, keep []string, report func()) int {
 //  2. The registered directories are removed (S2) while notifications are live, so a
 //     signal during the removal is answered by the losing handler and the removal
 //     completes.
-//  3. Delivery ends with `Ignore` + `Stop` (see stopNotifications).
+//  3. The watch retires: `close(done)`, with the one Notify left installed (see
+//     stopNotifications for why neither Stop nor Ignore is called).
 //  4. The watch goroutine is joined, unless this is that goroutine, and one buffered
 //     signal is handled synchronously: it lost the ownership comparison, so it ends
 //     groups and changes nothing.
@@ -447,10 +452,9 @@ func (g *Guard) tail(exit func(int), status int, keep []string, joined bool) int
 	g.mu.Unlock()
 	g.closeExited()
 	exit(status)
-	// Only a test's substituted exit returns here. The ignore this tail installed cannot
-	// be undone in this process (`signal.Reset` restores the disposition Ignore replaced,
-	// which is SIG_IGN), so a test that forks a child after a tail gets a child that
-	// ignores TERM: such a case shortens terminationGrace and asserts the KILL.
+	// Only a test's substituted exit returns here. The notification is still installed and
+	// a signal sent now is dropped, so a surviving process (a test binary running many
+	// lifecycles) inherits no SIG_IGN and a child forked later takes TERM normally.
 	return status
 }
 

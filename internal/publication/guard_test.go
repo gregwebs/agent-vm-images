@@ -75,12 +75,6 @@ func TestGuardSignalEndsTheChildGroupAndRemovesTheScratch(t *testing.T) {
 // group's descendants with it out of the guard's set. The group is signalled as a
 // group, and the descendant is the subject — never the runner's own group.
 func TestGuardEndsADescendantInTheChildGroup(t *testing.T) {
-	// The preceding case's tail ignored the three signals for the life of this process,
-	// and a child forked afterwards inherits SIG_IGN, so this descendant cannot take the
-	// TERM; the case's subject is that the group is ended, and the KILL is what ends it.
-	previous := terminationGrace
-	terminationGrace = 300 * time.Millisecond
-	defer func() { terminationGrace = previous }()
 	pidfile := filepath.Join(t.TempDir(), "descendant")
 	guard := newGuard(GuardOptions{})
 	statuses := make(chan int, 1)
@@ -223,13 +217,6 @@ func TestGuardAdoptedPreparationFailureIsReported(t *testing.T) {
 // TestGuardForwardsAfterEndingRetainedGroups: a child that exited leaving a descendant
 // keeps its group; a transaction-owned signal must end that group before the handover.
 func TestGuardForwardsAfterEndingRetainedGroups(t *testing.T) {
-	// A previous case's tail ignored the three signals for the life of this process, and
-	// a child forked afterwards inherits SIG_IGN, so it cannot take the TERM and the KILL
-	// is what ends it. The grace is shortened so the case's subject -- the forwarded
-	// signal ending a retained descendant group -- is what the time is spent on.
-	previous := terminationGrace
-	terminationGrace = 500 * time.Millisecond
-	defer func() { terminationGrace = previous }()
 	pidfile := filepath.Join(t.TempDir(), "descendant")
 	child := exec.Command("sh", "-c", `sleep 60 & echo $! > "$1"`, "_", pidfile)
 	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -570,9 +557,11 @@ func TestTheTailDrainsAPendingSignal(t *testing.T) {
 
 // TestASignalAfterNotificationsStopKeepsTheDecidedStatus re-executes this test binary.
 // The child decides its status, and the substituted exit sends SIGTERM to the process
-// after the tail's stop and before os.Exit. Stop alone restores the default action, so
-// the child dies by signal 15 over a decided 0 or 1 (probe D: 5/5 on darwin and Linux);
-// the stop's Ignore keeps the decided status.
+// after the tail's watch retired and before os.Exit. `signal.Stop` there would restore the
+// default action and the child would die by signal 15 over a decided 0 or 1 (probe D: 5/5
+// on darwin and Linux); the one Notify left installed takes the signal into a channel
+// nothing reads, so the decided status stands. The mutation `signal.Stop(g.signals)` in
+// stopNotifications reddens this case on both OSes.
 func TestASignalAfterNotificationsStopKeepsTheDecidedStatus(t *testing.T) {
 	if path := os.Getenv("GUARD_AFTER_STOP_CHILD"); path != "" {
 		afterStopChild(t, path)
@@ -860,8 +849,14 @@ func TestARemovalThatCannotBeVerifiedIsNamed(t *testing.T) {
 
 // TestCommitRemovalSurvivesASignal re-executes this test binary: the child commits a
 // publication, slows its removal, signals itself during it, and must exit with the
-// decided 0, both scratch directories removed, and the tracked group ended. A commit
-// that stops notifications before its removal dies by the default action here.
+// decided 0, both scratch directories removed, and the tracked group ended.
+//
+// This is O3 (removal with notifications live), and it no longer has a discriminating
+// mutant of its own. Before the stop's `Ignore`, moving the removal after the stop made
+// the signal fatal (mutation-a1); with the stop's guarantee a post-stop signal is inert,
+// so the removal on either side of it passes this case. The order is kept because the
+// handler must not be blocked behind the removal, and the discriminating witness for the
+// stop is O4's TestASignalAfterNotificationsStopKeepsTheDecidedStatus.
 func TestCommitRemovalSurvivesASignal(t *testing.T) {
 	if os.Getenv("GUARD_REMOVAL_CHILD") == "1" {
 		commitRemovalChild(t)
