@@ -208,7 +208,13 @@ func (request Request) publishWithGuard(guard *Guard, install func(*Transaction)
 		work, err = os.MkdirTemp(request.TempRoot, pattern)
 	}
 	if err != nil {
-		diagnoseRequest(request, "cannot create a work directory (%s); sources unchanged", err)
+		message := fmt.Sprintf("cannot create a work directory (%s); sources unchanged", err)
+		if guard != nil {
+			// The guard's decision, so a refusal caused by an accepted signal prints
+			// nothing and the guard's tail disposes of the owner.
+			return guard.Conclude(1, nil, func() { diagnoseRequest(request, "%s", message) })
+		}
+		diagnoseRequest(request, "%s", message)
 		discardOwner(request)
 		return 1
 	}

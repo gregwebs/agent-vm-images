@@ -135,11 +135,13 @@ type Guard struct {
 	context context.Context
 	cancel  context.CancelFunc
 
-	mu      sync.Mutex
-	cond    *sync.Cond
-	owner   *Transaction
-	stopped bool
-	ending  bool
+	mu   sync.Mutex
+	cond *sync.Cond
+	// exitOnce closes `exited` once: the guard's decision closes it so a writer waiting
+	// in Await can run the tail, and the tail closes it for every other path.
+	exitOnce sync.Once
+	owner    *Transaction
+	stopped  bool
 	// terminating is set before the ownership word is adjudicated and cleared after
 	// the groups are ended. A committing transaction waits for the clear, so a KILL
 	// is never still pending when the process exits.
@@ -186,7 +188,7 @@ func newGuard(options GuardOptions) *Guard {
 		interrupted: make(chan struct{}),
 		exited:      make(chan struct{}),
 		children:    map[int]struct{}{},
-		removeAll:   os.RemoveAll,
+		removeAll:   removeTree,
 		exit:        os.Exit,
 	}
 	guard.cond = sync.NewCond(&guard.mu)
@@ -210,23 +212,30 @@ func (g *Guard) Context() context.Context { return g.context }
 // not decide a status; it waits for Await.
 func (g *Guard) SignalAccepted() bool { return g.phase.Load() == phaseSignalAccepted }
 
-// Await waits for the owner's decision and returns its status. A guard that owns the
-// outcome sets it before it closes `exited`; a transaction that owns it never reaches
-// this call because its adoption succeeded.
+// Await waits for the guard's decision and then runs the tail with it. A guard that
+// owns the outcome records 128+N and closes `exited`; the writer goroutine, which is the
+// only one left with work to dispose of, is the one that runs the tail. In production the
+// tail ends the process; a test's substituted exit returns the status here.
 func (g *Guard) Await() int {
 	<-g.exited
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.decided
+	decided := g.decided
+	g.mu.Unlock()
+	return g.tail(g.exit, decided, nil, true)
 }
 
+// closeExited is the one close of the exit channel: a guard's decision and a tail both
+// reach it, and whichever runs first is the one a waiter sees.
+func (g *Guard) closeExited() { g.exitOnce.Do(func() { close(g.exited) }) }
+
 // Starting marks a child that is about to start. The returned function must be called
-// once it is tracked (or once the start failed). A guard that has already accepted a
-// signal refuses the start, so no child is created after the decision.
+// once it is tracked (or once the start failed). The ownership word is the only check: a
+// child cannot start after a signal accepted, a writer decided, or a publication adopted,
+// because none of those states has anything left for a new child to do.
 func (g *Guard) Starting() (func(), bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.phase.Load() != phaseChild || g.ending || g.owner != nil {
+	if g.phase.Load() != phaseChild {
 		return nil, false
 	}
 	g.starting++
@@ -248,10 +257,11 @@ func (g *Guard) Starting() (func(), bool) {
 func (g *Guard) NewScratch(parent, prefix string) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	// A signal owns the run and its removal pass has already snapshotted the scratch
-	// set; a directory created now would be orphaned. Refusing is the whole rule: there
-	// is no second removal pass to add.
-	if g.state.Load() != int32(stateRunning) {
+	// The ownership word is the rule, not the outcome state: a guard-owned accept moves
+	// the phase and leaves the state word at running (probe B), so a state check would
+	// create a directory a signal already owns an outcome for. Once a signal, a writer's
+	// decision or an adoption owns the run, there is no second removal pass to add.
+	if g.phase.Load() != phaseChild {
 		return "", fmt.Errorf("the run's signal already owns the outcome")
 	}
 	work, err := os.MkdirTemp(parent, prefix)
@@ -435,13 +445,12 @@ func (g *Guard) tail(exit func(int), status int, keep []string, joined bool) int
 	g.mu.Lock()
 	g.decided = status
 	g.mu.Unlock()
-	close(g.exited)
+	g.closeExited()
 	exit(status)
-	// Only a test's substituted exit returns here. The stop ignored the three signals for
-	// the life of the process, and an ignored disposition is inherited by a child forked
-	// afterwards; a process that survives its tail (a test binary running many
-	// lifecycles) gets the defaults back. A production exit never reaches this line.
-	signal.Reset(syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	// Only a test's substituted exit returns here. The ignore this tail installed cannot
+	// be undone in this process (`signal.Reset` restores the disposition Ignore replaced,
+	// which is SIG_IGN), so a test that forks a child after a tail gets a child that
+	// ignores TERM: such a case shortens terminationGrace and asserts the KILL.
 	return status
 }
 
@@ -467,10 +476,17 @@ func (g *Guard) handle(received os.Signal) {
 	// the transaction's signal before the kill means its commit must lose even while
 	// the grace runs.
 	g.beginTermination()
-	if !g.phase.CompareAndSwap(phaseChild, phaseSignalAccepted) {
-		g.mu.Lock()
-		owner := g.owner
-		g.mu.Unlock()
+	// The accept is a comparison under the same mutex the adoption takes: exactly one of
+	// a signal, a writer's decision and a publication hands the ownership word on, and
+	// the loser reads the winner's slot rather than an empty one.
+	g.mu.Lock()
+	accepted := g.phase.Load() == phaseChild && !g.stopped
+	if accepted {
+		g.phase.Store(phaseSignalAccepted)
+	}
+	owner := g.owner
+	g.mu.Unlock()
+	if !accepted {
 		recorded := false
 		if owner != nil {
 			recorded = owner.recordSignal(int(number))
@@ -485,16 +501,11 @@ func (g *Guard) handle(received os.Signal) {
 		}
 		return
 	}
+	// Accept, record, stop work. This goroutine owns no directory and calls no exit: the
+	// writer goroutine is the only remover and the only exiter, so the handler cannot
+	// race a writer that is still inside an in-process segment (probe E2). It closes
+	// `exited` so the writer's next guard call, or its Await, wakes and runs the tail.
 	g.mu.Lock()
-	if g.stopped {
-		// The run decided its outcome and released the notification while this signal
-		// was in flight. The decided outcome is the answer; there is nothing left to
-		// claim, and a commit waiting on a termination must not wait forever.
-		g.mu.Unlock()
-		g.finishTermination()
-		return
-	}
-	g.ending = true
 	for g.starting > 0 {
 		g.cond.Wait()
 	}
@@ -505,12 +516,10 @@ func (g *Guard) handle(received os.Signal) {
 	g.endChildren()
 	g.finishTermination()
 	g.diagnose("interrupted before publication; sources unchanged")
-	g.removeScratch()
 	g.mu.Lock()
 	g.decided = 128 + int(number)
 	g.mu.Unlock()
-	close(g.exited)
-	g.exit(128 + int(number))
+	g.closeExited()
 }
 
 // TerminationGrace is the room a group gets between TERM and KILL. It bounds the
@@ -586,11 +595,6 @@ func (g *Guard) endChildren() {
 	terminateGroupsAfterTerm(groups, terminationGrace)
 	g.children = map[int]struct{}{}
 }
-
-// removeScratch removes the invocation directory and names a removal that failed or
-// reported success while the directory survived: a cleanup believed done is worse
-// than one reported missing.
-func (g *Guard) removeScratch() { g.removeScratchExcept(nil) }
 
 // removeScratchExcept removes every registered directory except the ones a retained
 // outcome keeps. A registered directory inside a kept one is kept with it: removing a

@@ -31,7 +31,8 @@ func waitFor(t *testing.T, what string, predicate func() bool) {
 }
 
 // TestGuardSignalEndsTheChildGroupAndRemovesTheScratch: a signal while a child runs
-// kills the child's process group, removes the invocation scratch and reports 128+N.
+// kills the child's process group and reports 128+N; the writer goroutine's Await then
+// removes the invocation scratch in the tail. The handler itself removes nothing.
 func TestGuardSignalEndsTheChildGroupAndRemovesTheScratch(t *testing.T) {
 	scratch := t.TempDir()
 	guard := newGuard(GuardOptions{Scratch: scratch})
@@ -45,16 +46,19 @@ func TestGuardSignalEndsTheChildGroupAndRemovesTheScratch(t *testing.T) {
 	group := child.Process.Pid
 	guard.Track(group)
 	guard.handle(syscall.SIGTERM)
-	select {
-	case status := <-statuses:
-		if status != 128+int(syscall.SIGTERM) {
-			t.Fatalf("the signal reported status %d, want %d", status, 128+int(syscall.SIGTERM))
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the guard did not end the process")
+	// The handler owns no directory: the scratch is still there until the writer
+	// goroutine runs the tail.
+	if _, err := os.Lstat(scratch); err != nil {
+		t.Fatalf("the handler removed the scratch: %v", err)
+	}
+	if status := guard.Await(); status != 128+int(syscall.SIGTERM) {
+		t.Fatalf("the signal reported status %d, want %d", status, 128+int(syscall.SIGTERM))
+	}
+	if status := <-statuses; status != 128+int(syscall.SIGTERM) {
+		t.Fatalf("the tail exited %d", status)
 	}
 	if _, err := os.Lstat(scratch); err == nil {
-		t.Fatalf("the scratch %s survived the signal", scratch)
+		t.Fatalf("the scratch %s survived the tail", scratch)
 	}
 	// Reap before asking whether the group is gone: an unreaped child is a zombie, and
 	// `kill -0` on a zombie's group still succeeds.
@@ -71,6 +75,12 @@ func TestGuardSignalEndsTheChildGroupAndRemovesTheScratch(t *testing.T) {
 // group's descendants with it out of the guard's set. The group is signalled as a
 // group, and the descendant is the subject — never the runner's own group.
 func TestGuardEndsADescendantInTheChildGroup(t *testing.T) {
+	// The preceding case's tail ignored the three signals for the life of this process,
+	// and a child forked afterwards inherits SIG_IGN, so this descendant cannot take the
+	// TERM; the case's subject is that the group is ended, and the KILL is what ends it.
+	previous := terminationGrace
+	terminationGrace = 300 * time.Millisecond
+	defer func() { terminationGrace = previous }()
 	pidfile := filepath.Join(t.TempDir(), "descendant")
 	guard := newGuard(GuardOptions{})
 	statuses := make(chan int, 1)
@@ -84,8 +94,11 @@ func TestGuardEndsADescendantInTheChildGroup(t *testing.T) {
 	guard.Track(group)
 	waitFor(t, "the descendant pid file", func() bool { return fileExists(pidfile) })
 	guard.handle(syscall.SIGTERM)
-	if status := <-statuses; status != 128+int(syscall.SIGTERM) {
+	if status := guard.Await(); status != 128+int(syscall.SIGTERM) {
 		t.Fatalf("the signal reported status %d", status)
+	}
+	if status := <-statuses; status != 128+int(syscall.SIGTERM) {
+		t.Fatalf("the tail exited with %d", status)
 	}
 	_ = child.Wait()
 	raw, err := os.ReadFile(pidfile)
@@ -179,24 +192,31 @@ func TestTransactionSurvivesASignalBeforePreparation(t *testing.T) {
 }
 
 // TestGuardAdoptedPreparationFailureIsReported: a preparation failure while a guard is
-// live reports status 1 and leaves the guard able to end the process, without a panic
-// from an uninitialised transaction.
+// live is the guard's decision: the transaction does not remove or exit on its own, the
+// line is printed as the decision's report, and a later signal changes nothing.
 func TestGuardAdoptedPreparationFailureIsReported(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "not-a-directory")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	guard := newGuard(GuardOptions{Scratch: t.TempDir()})
-	statuses := make(chan int, 1)
+	owner := t.TempDir()
+	guard := newGuard(GuardOptions{Scratch: owner})
+	statuses := make(chan int, 2)
 	guard.exit = func(status int) { statuses <- status }
 	transaction := &Transaction{Work: filepath.Join(file, "work"), exit: func(int) {}}
 	transaction.adopt(guard)
 	if status := transaction.Run(""); status != 1 {
 		t.Fatalf("a failed preparation returned %d", status)
 	}
+	if status := <-statuses; status != 1 {
+		t.Fatalf("the guard's decision exited %d, want 1", status)
+	}
+	// The decision is taken; a signal arriving now is answered by it.
 	guard.handle(syscall.SIGTERM)
-	if status := <-statuses; status != 128+int(syscall.SIGTERM) {
-		t.Fatalf("the live guard ended with %d", status)
+	select {
+	case status := <-statuses:
+		t.Fatalf("a signal after the decision exited the process again with %d", status)
+	default:
 	}
 }
 
@@ -253,9 +273,14 @@ func TestGuardAdoptionLosesToAnAcceptedSignal(t *testing.T) {
 	guard.mu.Lock()
 	guard.decided = 128 + int(syscall.SIGTERM)
 	guard.mu.Unlock()
-	close(guard.exited)
+	guard.closeExited()
+	statuses := make(chan int, 1)
+	guard.exit = func(status int) { statuses <- status }
 	if status := guard.Await(); status != 128+int(syscall.SIGTERM) {
 		t.Fatalf("Await = %d, want the guard's decision", status)
+	}
+	if status := <-statuses; status != 128+int(syscall.SIGTERM) {
+		t.Fatalf("the tail exited %d, want the guard's decision", status)
 	}
 }
 
@@ -453,12 +478,15 @@ func TestGuardRemovesRegisteredScratch(t *testing.T) {
 	statuses := make(chan int, 1)
 	guard.exit = func(status int) { statuses <- status }
 	guard.handle(syscall.SIGTERM)
-	if status := <-statuses; status != 128+int(syscall.SIGTERM) {
+	if status := guard.Await(); status != 128+int(syscall.SIGTERM) {
 		t.Fatalf("the signal reported %d", status)
+	}
+	if status := <-statuses; status != 128+int(syscall.SIGTERM) {
+		t.Fatalf("the tail exited with %d", status)
 	}
 	for _, directory := range []string{owner, work} {
 		if _, err := os.Lstat(directory); err == nil {
-			t.Fatalf("%s survived the signal", directory)
+			t.Fatalf("%s survived the tail", directory)
 		}
 	}
 }
@@ -468,8 +496,16 @@ func TestGuardRemovesRegisteredScratch(t *testing.T) {
 // creation is refused instead, and no second removal pass exists.
 func TestNewScratchRefusesAfterTheSignal(t *testing.T) {
 	guard := newGuard(GuardOptions{})
+	statuses := make(chan int, 1)
+	guard.exit = func(status int) { statuses <- status }
 	parent := t.TempDir()
-	guard.state.Store(int32(stateSignalAccepted))
+	// A real accept, not a hand-written state word: the accept moves the phase word and
+	// leaves the outcome state at running, which is the state a state-word check reads
+	// (probe B).
+	guard.handle(syscall.SIGTERM)
+	if !guard.SignalAccepted() {
+		t.Fatal("the accept did not move the ownership word")
+	}
 	if _, err := guard.NewScratch(parent, "pin-publish."); err == nil {
 		t.Fatal("a scratch was created after the signal owned the run")
 	}
@@ -479,6 +515,9 @@ func TestNewScratchRefusesAfterTheSignal(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("the refused creation left %d entries", len(entries))
+	}
+	if status := guard.Await(); status != 128+int(syscall.SIGTERM) {
+		t.Fatalf("Await = %d", status)
 	}
 }
 
@@ -670,6 +709,152 @@ func TestASignalDuringDecidedCleanupKeepsTheDecidedStatus(t *testing.T) {
 	case extra := <-exits:
 		t.Fatalf("a second exit %d: the losing handler ended the process too", extra)
 	default:
+	}
+}
+
+// TestTailEndsGroupsBeforeRemoval (O1): a tracked child that ignores TERM and recreates
+// the owner keeps it alive when the tail removes before it ends the groups. With the
+// groups ended first, the removal is the last write to that path.
+func TestTailEndsGroupsBeforeRemoval(t *testing.T) {
+	previous := terminationGrace
+	terminationGrace = 300 * time.Millisecond
+	defer func() { terminationGrace = previous }()
+	owner := t.TempDir()
+	guard := newGuard(GuardOptions{Scratch: owner})
+	guard.exit = func(int) {}
+	child := exec.Command("sh", "-c",
+		`trap "" TERM; while :; do mkdir -p "$1"; : > "$1/entry"; sleep 0.02; done`, "_", owner)
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	group := child.Process.Pid
+	guard.Track(group)
+	defer func() {
+		_ = syscall.Kill(-group, syscall.SIGKILL)
+		_ = child.Wait()
+	}()
+	waitFor(t, "the child to write into the owner", func() bool {
+		return fileExists(filepath.Join(owner, "entry"))
+	})
+	if status := guard.Conclude(0, nil, nil); status != 0 {
+		t.Fatalf("the tail exited %d", status)
+	}
+	if _, err := os.Lstat(owner); err == nil {
+		entries, _ := os.ReadDir(owner)
+		t.Fatalf("the owner survived the tail with %d entries: the groups were ended after the removal",
+			len(entries))
+	}
+}
+
+// TestPrePublicationSignalNeverRacesTheWriter (O6): the writer goroutine is the only
+// remover. A signal accepted while the writer is inside an in-process segment records the
+// decision and stops the children; it removes nothing, so the directory a writer is still
+// writing into cannot be recreated behind a removal (probe E2: the old handler left the
+// owner behind in 16/20 darwin and 17/20 Linux runs). The writer's Await then removes
+// once, after the writer has stopped.
+//
+// `keep` is the witness that the handler removed nothing: the writer never writes it, so
+// a removal by the handler leaves it gone.
+func TestPrePublicationSignalNeverRacesTheWriter(t *testing.T) {
+	for run := 0; run < 20; run++ {
+		owner := t.TempDir()
+		keep := filepath.Join(owner, "keep")
+		if err := os.WriteFile(keep, []byte("keep\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		guard := newGuard(GuardOptions{Scratch: owner})
+		guard.exit = func(int) {}
+		writerDone := make(chan struct{})
+		go func() {
+			defer close(writerDone)
+			for !guard.SignalAccepted() {
+				// One in-process segment: writes with no child and no guard call, which no
+				// "stop work" can interrupt.
+				expiry := time.Now().Add(100 * time.Millisecond)
+				for time.Now().Before(expiry) {
+					_ = os.MkdirAll(filepath.Join(owner, "segment"), 0o755)
+					_ = os.WriteFile(filepath.Join(owner, "segment", "entry"), []byte("x"), 0o644)
+				}
+			}
+		}()
+		waitFor(t, "the writer's first write", func() bool {
+			return fileExists(filepath.Join(owner, "segment", "entry"))
+		})
+		guard.handle(syscall.SIGTERM)
+		<-writerDone
+		if _, err := os.Lstat(keep); err != nil {
+			t.Fatalf("run %d: the handler removed the owner while the writer was inside a segment: %v",
+				run, err)
+		}
+		if status := guard.Await(); status != 128+int(syscall.SIGTERM) {
+			t.Fatalf("run %d: Await = %d", run, status)
+		}
+		if _, err := os.Lstat(owner); err == nil {
+			t.Fatalf("run %d: the owner survived the writer's removal", run)
+		}
+	}
+}
+
+// TestRemovalOpensAReadOnlyModuleCache: the Go module cache makes every directory it
+// extracts read-only (0555), and `os.RemoveAll` reports permission denied on it, so a
+// signal during staging would leave the owner. The guard's removal opens exactly that
+// mode. A 0500 directory is not opened: its failed removal is the #138 line P6 witnesses.
+func TestRemovalOpensAReadOnlyModuleCache(t *testing.T) {
+	if os.Geteuid() == 0 {
+		// root removes a 0555 tree without opening it, so the subject cannot exist. The
+		// capability is still exercised on the developer host and in the darwin contract.
+		t.Skip("root does not hit the permission the module cache's mode creates")
+	}
+	root := filepath.Join(t.TempDir(), "cache")
+	module := filepath.Join(root, "example.com@v1.0.0")
+	if err := os.MkdirAll(module, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(module, "go.mod"), []byte("module example.com\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	for _, directory := range []string{module, root} {
+		if err := os.Chmod(directory, 0o555); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.RemoveAll(root); err == nil {
+		t.Fatal("the premise: os.RemoveAll removed a 0555 tree")
+	}
+	if err := removeTree(root); err != nil {
+		t.Fatalf("the module cache could not be removed: %v", err)
+	}
+	if _, err := os.Lstat(root); err == nil {
+		t.Fatal("the module cache survived the removal")
+	}
+}
+
+// TestARemovalThatCannotBeVerifiedIsNamed: an Lstat that fails with anything but "does
+// not exist" is not evidence that a directory is gone. An unreadable parent (EACCES, or
+// ENOTDIR for a file used as one) used to read as a removed directory; a removal claimed
+// done and unverifiable is named.
+func TestARemovalThatCannotBeVerifiedIsNamed(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(parent, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stderrPath := filepath.Join(t.TempDir(), "stderr")
+	stderr, err := os.Create(stderrPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removeVerified(func(string) error { return nil }, filepath.Join(parent, "child"),
+		"owner scratch", "test: ", stderr)
+	if err := stderr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(stderrPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "owner scratch cleanup could not be verified") {
+		t.Fatalf("an unverifiable removal was not named: %q", raw)
 	}
 }
 

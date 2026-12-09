@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -435,20 +436,17 @@ func (t *Transaction) recordRecoveryBestEffort(message string) (string, bool) {
 // outcome that was already taken.
 func (t *Transaction) Run(owner string) int {
 	if err := t.prepare(owner); err != nil {
-		t.diagnose("%s failed (%s); no destination was touched, sources unchanged", t.phase, err)
-		t.removeScratch()
-		return 1
+		return t.refuseBeforePublication(t.guard,
+			fmt.Sprintf("%s failed (%s); no destination was touched, sources unchanged", t.phase, err))
 	}
 	if err := t.resolveRoot(); err != nil {
-		t.diagnose("cannot resolve the repository root (%s); sources unchanged", err)
-		t.removeScratch()
-		return 1
+		return t.refuseBeforePublication(t.guard,
+			fmt.Sprintf("cannot resolve the repository root (%s); sources unchanged", err))
 	}
 	refused := refusedSymlinks(t.Root, t.Destinations)
 	if len(refused) > 0 {
-		t.diagnose("refusing a path reached through a symlink: [%s]", strings.Join(refused, " "))
-		t.removeScratch()
-		return 1
+		return t.refuseBeforePublication(t.guard,
+			fmt.Sprintf("refusing a path reached through a symlink: [%s]", strings.Join(refused, " ")))
 	}
 	stop := t.watchSignals()
 	if t.preempted {
@@ -501,6 +499,20 @@ func (t *Transaction) Run(owner string) int {
 	// outcome nobody reported. There is no check of its own here — the commit's
 	// comparison in `end` is that check, and it cannot be followed by a commit.
 	return t.end(0, discard)
+}
+
+// refuseBeforePublication is a failure before the watch exists: nothing was staged, so
+// nothing is restored and nothing is retained. With a guard, the decision is the guard's:
+// the line is printed only if no signal owns the outcome, and the guard's tail disposes of
+// the scratch and exits. Without one, this transaction disposes of its own scratch and
+// returns the status.
+func (t *Transaction) refuseBeforePublication(guard *Guard, message string) int {
+	if guard != nil {
+		return guard.Conclude(1, nil, func() { t.diagnose("%s", message) })
+	}
+	t.diagnose("%s", message)
+	t.removeScratch()
+	return 1
 }
 
 // resolveRoot canonicalises the repository root once, and re-bases the destinations the
@@ -659,17 +671,67 @@ func (t *Transaction) removeAndVerify(path, label string) {
 }
 
 // removeVerified is the one removal check: a failed removal is named, and so is a
-// removal that reported success while the directory survived. The pre-publication
-// guard and the transaction both dispose of directories, and a cleanup believed done
-// is worse than one reported missing.
+// removal that reported success while the directory survived or cannot be shown to be
+// gone. The pre-publication guard and the transaction both dispose of directories, and a
+// cleanup believed done is worse than one reported missing.
+//
+// A directory that survives is one `Lstat` shows. An `Lstat` that fails with anything
+// but "does not exist" is not evidence that it is gone -- EACCES under an unreadable
+// parent used to read as a removed directory -- so it is named too.
 func removeVerified(removeAll func(string) error, path, label, prefix string, stderr *os.File) {
 	if err := removeAll(path); err != nil {
 		diagnoseFile(stderr, prefix, "%s cleanup failed (%s); %s left behind", label, err, path)
 		return
 	}
-	if _, err := os.Lstat(path); err == nil {
+	_, err := os.Lstat(path)
+	switch {
+	case err == nil:
 		diagnoseFile(stderr, prefix, "%s cleanup reported success, but %s still exists", label, path)
+	case !errors.Is(err, fs.ErrNotExist):
+		diagnoseFile(stderr, prefix, "%s cleanup could not be verified (%s); %s may be left behind",
+			label, err, path)
 	}
+}
+
+// removeTree removes a directory tree, opening directories whose mode does not allow
+// their entries to be removed first. The staging module cache is a 0555 tree (the Go
+// module cache's own mode), and `os.RemoveAll` reports permission denied on it: a signal
+// during staging would leave the owner behind (rmcheck). A symlink is removed, never
+// followed.
+func removeTree(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if !info.IsDir() {
+		return os.Remove(path)
+	}
+	// Removing an entry needs write and search permission on the directory that holds it.
+	// A 0555 directory is the mode the Go module cache gives every directory it extracts
+	// (it makes the tree read-only after extraction), so that mode is opened before its
+	// entries are walked; a stage's module cache under the owner is otherwise unremovable
+	// (rmcheck: "unlinkat .../go.mod: permission denied; root still exists=true"). Any
+	// other unremovable directory keeps the cleanup failure #138 reports, which P6
+	// witnesses with a 0500 directory. The mode is not restored: the directory is being
+	// removed, and a removal that stopped halfway is named by removeVerified.
+	if info.Mode().Perm() == 0o555 {
+		if err := os.Chmod(path, 0o700); err != nil {
+			return err
+		}
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := removeTree(filepath.Join(path, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return os.Remove(path)
 }
 
 // retained names the complete way back: this invocation's work directory with its
