@@ -28,7 +28,7 @@ LABEL org.agent-vm.version.pnpm="11.11.0"
 # The two pinned third-party artifacts (#96). The gate cross-checks each value
 # against images/artifacts/<name>.json, so a pin refresh that misses the label
 # fails instead of shipping an image that misreports what it contains.
-LABEL org.agent-vm.version.node="22.23.4"
+LABEL org.agent-vm.version.node="22.24.0"
 LABEL org.agent-vm.version.gh="2.103.2"
 LABEL org.opencontainers.image.source="https://github.com/gregwebs/agent-vm-images"
 LABEL org.opencontainers.image.licenses="Apache-2.0"
