@@ -59,6 +59,11 @@ SKIP_BRIDGE="${AGENT_VM_PI_GATE_SKIP_BRIDGE:-}"
 # image contains, so it is refused before the presence decision and before any
 # Node process exists. `pnpm-project.py pi-gate-entry` starts none either, so this
 # is the first thing the gate decides.
+#
+# The names are stated here rather than read from pnpmenv's list: the gate is a shell
+# boundary whose input is its own environment before any Go helper runs, and
+# script/test/pi-verify.sh's runtime-injection and runtime-injection-absent cases are
+# what redden when these lines go.
 [ -z "${NODE_OPTIONS-}" ] || fail 'NODE_OPTIONS is not supported'
 [ -z "${NODE_PATH-}" ] || fail 'NODE_PATH is not supported'
 [ -z "${BUN_OPTIONS-}" ] || fail 'BUN_OPTIONS is not supported'

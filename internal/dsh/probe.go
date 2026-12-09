@@ -301,7 +301,10 @@ const scratchToken = "dsh-"
 // shadow one: the redirect is the whole point of the child environment, and an
 // injected PATH, HOME, TMPDIR or Node preload would make every later check
 // untrustworthy. The three injection names would otherwise be refused for the child
-// by the same rule the hooks apply to themselves.
+// by the same rule the hooks apply to themselves, and they are stated here rather than
+// read from pnpmenv's list because this input is a fixture's env map validated before
+// any child exists; TestProbeSeamRefusals' `injected preload` case is what reddens when
+// these three names leave this map.
 var reservedChildEnv = map[string]bool{
 	"PATH": true, "LANG": true, "LC_ALL": true, "TZ": true,
 	"HOME": true, "DSH_HOME": true,

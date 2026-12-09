@@ -43,7 +43,7 @@ BRIDGE_SELECTION="$(jq -er '.dependencies["pi-claude-bridge"]' \
     { echo 'error: cannot read the committed bridge selection' >&2; exit 1; }
 
 new_case() {
-    unset FAKE_MANAGER_VERSION FAKE_INSTALL_STATUS FAKE_LAYOUT
+    unset FAKE_MANAGER_VERSION FAKE_INSTALL_STATUS FAKE_LAYOUT RUNTIME_OVERRIDE
     CASE="$TEST_ROOT/$1"
     mkdir -p "$CASE/root/bridge" "$CASE/root/pnpm" "$CASE/root/install-status" \
         "$CASE/root/contract" "$CASE/receipt"
@@ -147,6 +147,9 @@ run_installer() {
         "AGENT_INSTALL_SOFT_FAIL=${AGENT_INSTALL_SOFT_FAIL-}"
         "CASE=$CASE"
     )
+    # One NAME=VALUE, so the pre-Node guard case injects an override into an otherwise
+    # empty environment; every other case passes none.
+    [[ -z "${RUNTIME_OVERRIDE-}" ]] || env_args+=("$RUNTIME_OVERRIDE")
     set +e
     env -i "${env_args[@]}" sh "$INSTALLER" >"$CASE/out" 2>"$CASE/err"
     RUN_STATUS=$?
@@ -176,6 +179,14 @@ grep -q '^install --prod --frozen-lockfile ' "$CASE/manager.log" ||
     fail "the frozen install argv is wrong: $(cat "$CASE/manager.log")"
 
 # --- hard failures, in every soft mode --------------------------------------
+new_case runtime-injection
+# The installer's pre-Node guard is its own copy of the three names, so this case is
+# what reddens when that copy goes: the manager log proves no manager ran first.
+RUNTIME_OVERRIDE="NODE_OPTIONS=--require=$CASE/preload.js"
+run_installer
+require_hard 'NODE_OPTIONS is not supported'
+[[ ! -s "$CASE/manager.log" ]] || fail "the manager ran with a preload set: $(cat "$CASE/manager.log")"
+
 new_case manager-identity
 FAKE_MANAGER_VERSION=11.9.0
 run_installer

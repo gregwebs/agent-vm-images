@@ -85,7 +85,7 @@ new_case() {
     CASE_CONTRACT=""
     unset AGENT_INSTALL_SOFT_FAIL FAKE_MANAGER_VERSION FAKE_INSTALL_STATUS \
         FAKE_DOWNLOAD_ARCHIVE FAKE_DOWNLOAD_FAIL FAKE_RECEIPT_LINE FAKE_CONTRACT_CHECK_FAIL \
-        FAKE_RUNTIME_CHECK_FAIL
+        FAKE_RUNTIME_CHECK_FAIL RUNTIME_OVERRIDE
     CASE="$TEST_ROOT/$1"
     mkdir -p "$CASE/root/pi" "$CASE/root/pnpm" "$CASE/root/install-status" \
         "$CASE/root/contract" "$CASE/root/dispatch" "$CASE/answers" "$CASE/receipt"
@@ -284,6 +284,9 @@ run_installer() {
         "CASE=$CASE"
     )
     [[ -z "$WORK_PARENT" ]] || env_args+=("AGENT_VM_PI_WORK_DIR=$WORK_PARENT")
+    # One NAME=VALUE, so the pre-Node guard case injects an override into an otherwise
+    # empty environment; every other case passes none.
+    [[ -z "${RUNTIME_OVERRIDE-}" ]] || env_args+=("$RUNTIME_OVERRIDE")
     set +e
     env -i "${env_args[@]}" sh "$INSTALLER" >"$CASE/out" 2>"$CASE/err"
     RUN_STATUS=$?
@@ -336,6 +339,14 @@ assert_absent "$CASE/root/install-status/pi-claude-bridge"
 # --- hard failures -----------------------------------------------------------
 # A runtime identity proof that fails must stop the build before the payload runs:
 # no dispatch list, no executed CLI, and the partial prefix is removed.
+new_case runtime-injection
+# The installer's pre-Node guard is its own copy of the three names, so this case is
+# what reddens when that copy goes: the manager log proves no manager ran first.
+RUNTIME_OVERRIDE="NODE_OPTIONS=--require=$CASE/preload.js"
+run_installer
+require_hard 'NODE_OPTIONS is not supported'
+[[ ! -s "$CASE/manager.log" ]] || fail "the manager ran with a preload set: $(cat "$CASE/manager.log")"
+
 new_case runtime-identity
 FAKE_RUNTIME_CHECK_FAIL=1
 mkdir -p "$CASE/root/pi/node_modules"

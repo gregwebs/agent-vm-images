@@ -60,6 +60,9 @@ context=$(bash "$REPO_ROOT/script/build/recipe-contract.sh" --native) ||
     { echo 'cannot build the native recipe-contract helper' >&2; exit 1; }
 CONTRACT="$context/out"
 # Reject preload injection before any Node process (pnpm, check-lock.mjs) starts.
+# The names are stated here rather than read from pnpmenv's list: this script's input
+# is its own parameters before any Go process exists, and script/test/opencode-pnpm-upgrade.sh's
+# pre-Node guard case is what reddens when this line is deleted.
 [ -z "${NODE_OPTIONS:-}${NODE_PATH:-}${BUN_OPTIONS:-}" ] || { echo 'manager runtime overrides are unsupported' >&2; exit 1; }
 "$CONTRACT/recipe-contract" pnpm-environment "$DIR"
 mkdir -p "$work/home" "$work/config" "$work/cache" "$work/data" "$work/state"

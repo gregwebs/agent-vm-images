@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gregwebs/agent-vm-images/internal/pnpmenv"
 	"github.com/gregwebs/agent-vm-images/internal/toolaccess"
 )
 
@@ -422,12 +423,12 @@ func redirectHome(work string) func() {
 
 // refuseRuntimeInjection rejects a Node preload or an injected module path before
 // any Node or pnpm process starts: a preloaded module can patch node:crypto and
-// subvert the digest comparison the reviewed-bytes checker performs.
+// subvert the digest comparison the reviewed-bytes checker performs. The names are
+// pnpmenv.RuntimeOverrideKey's; this message is what this package's prepare, plugins
+// and install-plugins tests assert, so it is not pnpmenv's.
 func refuseRuntimeInjection() error {
-	for _, key := range []string{"NODE_OPTIONS", "NODE_PATH", "BUN_OPTIONS"} {
-		if os.Getenv(key) != "" {
-			return refusal("manager runtime overrides are unsupported")
-		}
+	if _, overridden := pnpmenv.RuntimeOverrideKey(os.Getenv); overridden {
+		return refusal("manager runtime overrides are unsupported")
 	}
 	return nil
 }

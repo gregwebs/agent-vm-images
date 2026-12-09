@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gregwebs/agent-vm-images/internal/pnpmenv"
 	"github.com/gregwebs/agent-vm-images/internal/publication"
 )
 
@@ -125,10 +126,11 @@ func (u *upgrade) run() int {
 // developer upgrade therefore reports that refusal from `pnpm-lock check`, after the
 // contract build and the guard, which #263's ordering requirement does not cover.
 func (u *upgrade) refuseBeforeAnyChild() (int, bool) {
-	for _, key := range []string{"NODE_OPTIONS", "NODE_PATH", "BUN_OPTIONS"} {
-		if os.Getenv(key) != "" {
-			return u.fail(1, "runtime injection is unsupported"), true
-		}
+	// The names are pnpmenv.RuntimeOverrideKey's; this message is the one
+	// script/test/pinsuite/dshupgrade's TestRules/runtime-injection and
+	// script/test/upgrade-scripts.sh parse, so it is not pnpmenv's.
+	if _, overridden := pnpmenv.RuntimeOverrideKey(os.Getenv); overridden {
+		return u.fail(1, "runtime injection is unsupported"), true
 	}
 	u.fixture = os.Getenv("AGENT_VM_FIXTURE_PNPM")
 	// A developer upgrade contacts the real registry and must never run in CI. The

@@ -27,6 +27,9 @@ fail() {
     exit 1
 }
 
+# The names are stated here rather than read from pnpmenv's list: this hook's input is
+# its own parameters and it must decide before any helper or manager is spawned, and
+# script/test/pi-bridge-install.sh's runtime-injection case reddens when these lines go.
 [ -z "${NODE_OPTIONS-}" ] || fail 'NODE_OPTIONS is not supported'
 [ -z "${NODE_PATH-}" ] || fail 'NODE_PATH is not supported'
 [ -z "${BUN_OPTIONS-}" ] || fail 'BUN_OPTIONS is not supported'
