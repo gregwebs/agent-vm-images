@@ -530,7 +530,7 @@ func (u *upgrade) managerWork(managerPrefix string) int {
 	if err := decodeFile(acquisition, &acquired); err != nil {
 		return u.fail(1, err.Error())
 	}
-	node, err := lookPath("node")
+	node, err := publication.LookPath("node")
 	if err != nil {
 		return u.fail(1, err.Error())
 	}
