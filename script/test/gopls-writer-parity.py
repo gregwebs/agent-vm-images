@@ -228,13 +228,19 @@ def patch_fail_last_destination(source: str) -> str:
     return replace_once(source, old, new, 'fail-last-destination')
 
 
+# The destination index a truncating fault hits. The plan's rows name index 3, the same
+# index the Go fixture's `fail-write=3` names, so both sides write partial bytes to the
+# same file and the restore has the same work to do.
+TRUNCATE_INDEX = 3
+
+
 def patch_truncate_then_fail(source: str) -> str:
-    """Truncate the last destination, then fail, so a restore has work to do."""
+    """Write partial bytes to destination 3, then fail, so a restore has work to do."""
     old = 'if ! cp "${srcs[$i]}" "${dests[$i]}"; then'
-    new = ('if [ $i -eq $(( ${#srcs[@]} - 1 )) ]; then\n'
+    new = ('if [ $i -eq ' + str(TRUNCATE_INDEX) + ' ]; then\n'
            '            head -c 9 "${srcs[$i]}" > "${dests[$i]}"\n'
            '        fi\n'
-           '        if [ $i -eq $(( ${#srcs[@]} - 1 )) ] || '
+           '        if [ $i -eq ' + str(TRUNCATE_INDEX) + ' ] || '
            '! cp "${srcs[$i]}" "${dests[$i]}"; then')
     return replace_once(source, old, new, 'truncate-then-fail')
 
@@ -253,6 +259,11 @@ PATCHES = {
     'fail-last-destination': (wt.PUBLISHER, patch_fail_last_destination),
     'truncate-then-fail': (wt.PUBLISHER, patch_truncate_then_fail),
     'break-rollback': (wt.PUBLISHER, patch_break_rollback),
+    # R11's two faults in one patch: a truncated destination (so there is a restore to
+    # make) and a refused rollback copy (so the recovery is genuinely incomplete).
+    'truncate-and-break-rollback': (wt.PUBLISHER,
+                                    lambda source: patch_break_rollback(
+                                        patch_truncate_then_fail(source))),
     'pause-after-published': (wt.WRITER, patch_pause_after_published),
     'pause-after-decided': (wt.WRITER, patch_pause_after_decided),
 }
@@ -272,7 +283,8 @@ def normalize(text: str, *, root: pathlib.Path, tmpdir: pathlib.Path,
     """The only text normalization: paths the two sides spell differently.
 
     Applied to stdout/stderr and to the records whose path fields echo the scratch, never to
-    published bytes. Longest first, so a name that contains another is replaced once.
+    published bytes. Longest first, so a name that contains another is replaced once; a
+    scratch directory under TMPDIR is therefore `<TMP>/<scratch>`, both halves normalized.
     """
     replacements = [
         (str(tmpdir), '<TMP>'),
@@ -320,13 +332,13 @@ CLASSIFIER = [
     ('check-gopls', re.compile(r'^gopls=(\S+)$')),
     ('check-go', re.compile(r'^go=(\S+)$')),
     ('refusal', re.compile(r'^gopls-closure: refusing (.*)$')),
-    ('refusal', re.compile(r'^module-channel determination requires renewed review(.*)$')),
-    ('refusal', re.compile(r'^the reviewed proposal changed since it was retained(.*)$')),
+    # Both engines print the renewal refusal as the same bare sentence; it carries the
+    # module identity the review was bound to, which is what the row compares.
+    ('renewal-refusal', re.compile(r'^module-channel determination requires renewed '
+                                   r'review: (.*)$')),
     ('proposal-retained', re.compile(r'^gopls-closure: proposal retained at (.+)$')),
     ('diagnostic', re.compile(r'^gopls-closure: (.*)$')),
     ('oracle-diagnostic', re.compile(r'^error: (.*)$')),
-    ('oracle-stop', re.compile(r'^STOP: recover (\S+) before further '
-                               r'edits/builds/commits$')),
     ('go-transcript', re.compile(r'^gopls-closure-update: (.*)$')),
     ('proposal-hint', re.compile(r'^  review those exact bytes, then rerun the renewal '
                                  r'against them:$')),
@@ -386,6 +398,47 @@ MAPPING = [
                       r'\./internal/goplsstage/\.\.\. \./internal/goplswriter/\.\.\.$'),
      None),
     ('go', re.compile(r'^  bash script/test/contracts\.sh$'), None),
+    # D15: the proposal-drift refusal, one sentence in two engine vocabularies — the shell
+    # stager's transcript line and the Go writer's refusal. One token, carrying the file
+    # that drifted, so the wording is declared and the subject still compared; R06 is the
+    # row that prints both.
+    ('oracle', re.compile(r'^gopls-closure-update: the reviewed proposal changed since it '
+                          r'was retained: (\S+)$'), 'proposal-drift'),
+    ('go', re.compile(r'^gopls-closure: refusing the reviewed proposal changed since it '
+                      r'was retained: (\S+)$'), 'proposal-drift'),
+    # D16: the stager transcript's run-local line. The shell stager prints that it bound
+    # the supplied proposal; the Go writer carries the same fact in its publication
+    # result and prints nothing. The row asserts the oracle's line directly.
+    ('oracle', re.compile(r'^proposal bound: .*$'), None),
+    # D16 again: the rerun hint each engine prints after retaining a proposal. The shell
+    # writer names itself, wrapped across two lines (the argv is the launcher's, the line
+    # break is the shell's); the Go writer names the verb on one line. Both are dropped
+    # here and each side's shape is asserted by `rerun_hint`, so a rewritten hint reddens.
+    ('oracle', re.compile(r'^    bash <ROOT>/script/dev/upgrade-gopls\.sh v0\.0\.3 '
+                          r'--review-determination YYYY-MM-DD --reviewer NAME \\$'), None),
+    ('oracle', re.compile(r'^      --proposal <TMP>/<PROPOSAL>$'), None),
+    # D4/D15, the incomplete-recovery texts. The shell writer reports the failed rollback
+    # copy and names the backup, then says the outcome is undecided. The Go writer reports
+    # the same refused copy, then names *two* retained scratch directories (its publication
+    # work dir and the invocation scratch, D4) where the shell writer names one.
+    ('oracle', re.compile(r'^error: rollback failed: (\S+); recovery backup: '
+                          r'<TMP>/<WORK>/publish-backup/\d+$'), 'rollback-failed'),
+    ('go', re.compile(r'^restore incomplete \((\S+): .*\)$'), 'rollback-failed'),
+    ('oracle', re.compile(r'^error: publication result undecided; recovery\.json and '
+                          r'publish-backup are retained$'), 'retention-reported'),
+    ('go', re.compile(r'^recovery material retained at <TMP>/<PUBWORK>$'),
+     'retention-reported'),
+    ('go', re.compile(r'^owner scratch retained at <TMP>/<WORK>$'), None),
+    # The STOP sentence: the shell writer names one directory, the Go writer names both it
+    # retained. Both are dropped here and asserted by `stop_names`.
+    ('oracle', re.compile(r'^STOP: recover <TMP>/<WORK> before further '
+                          r'edits/builds/commits$'), None),
+    ('go', re.compile(r'^STOP: recover <TMP>/<PUBWORK> together with <TMP>/<WORK> before '
+                      r'further edits/builds/commits$'), None),
+
+    ('go', re.compile(r'^    avm-pin gopls-upgrade --root "\$PWD" VERSION '
+                      r'--review-determination YYYY-MM-DD --reviewer NAME --proposal '
+                      r'<TMP>/<PROPOSAL>$'), None),
     # D15, first entry: the same publication failure, two engine texts. The oracle names the
     # destination and the inclusive restore; the Go writer narrates the refusal and its
     # reason. Both map to one token carrying the destination, which is what the row compares;
@@ -1325,12 +1378,18 @@ def prints(run: RowRun, expect, kinds, *, oracle: bool = True, go: bool = True) 
 
 def refuses_with(run: RowRun, expect, text: str, *, oracle: bool = True,
                  go: bool = True) -> None:
+    """The side refused, and its own text says why.
+
+    Searched in the normalized streams rather than in one token kind: a refusal is a
+    printed sentence, and D15 declares which of the two engines' sentences means it, not
+    which token kind carries it.
+    """
     for side, observed, wanted in (('oracle', run.oracle, oracle), ('Go', run.go, go)):
         if not wanted:
             continue
-        texts = texts_of(observed.tokes(), 'refusal')
-        expect(f'the {side} refusal names {text!r}',
-               any(text in value for value in texts), str(texts))
+        printed = observed.normalized_stdout() + observed.normalized_stderr()
+        expect(f'the {side} refusal names {text!r}', text in printed,
+               (observed.normalized_stderr() or observed.normalized_stdout())[-300:])
 
 
 def children_are_the_compiler(run: RowRun, expect, go_root) -> None:
@@ -1487,6 +1546,37 @@ def first_retained(run: Run, name: str):
         if entry.endswith('/' + name):
             return run.tmpdir / entry
     return None
+
+
+def stop_names(run: RowRun, expect) -> None:
+    """The STOP sentence each engine prints, and the material each one tells you to recover.
+
+    D4: the shell writer keeps one work directory; the Go writer keeps its publication work
+    directory and the invocation scratch, and names both.
+    """
+    expected = {
+        'oracle': ('STOP: recover <TMP>/<WORK> before further edits/builds/commits',),
+        'Go': ('STOP: recover <TMP>/<PUBWORK> together with <TMP>/<WORK> before further '
+               'edits/builds/commits',),
+    }
+    for side, observed in (('oracle', run.oracle), ('Go', run.go)):
+        printed = (observed.normalized_stdout() + observed.normalized_stderr()).splitlines()
+        found = [line for line in printed if line.startswith('STOP: ')]
+        expect(f'the {side} STOP sentence is its declared one', found == list(expected[side]),
+               str(found))
+
+
+def rerun_hint(run: RowRun, expect) -> None:
+    """D16: each engine's retained-proposal hint is its own invocation grammar."""
+    oracle = run.oracle.normalized_stderr().splitlines()
+    go = run.go.normalized_stderr().splitlines()
+    expect('the oracle rerun hint is a wrapped shell command (D16)',
+           any(line.startswith('    bash ') and line.endswith('\\') for line in oracle) and
+           any(line.startswith('      --proposal <TMP>/<PROPOSAL>') for line in oracle),
+           str(oracle[-2:]))
+    expect('the Go rerun hint is one command line (D16)',
+           any(line.startswith('    avm-pin gopls-upgrade --root') and
+               '--proposal <TMP>/<PROPOSAL>' in line for line in go), str(go[-1:]))
 
 
 def usage_named(run: RowRun, expect) -> None:
@@ -1698,13 +1788,24 @@ def rows(go_root: pathlib.Path) -> list[Row]:
             retains=('oracle', 'go'),
             checks=[lambda run, expect: prints(run, expect, ('proposal-retained',
                                                              'proposal-hint')),
+                    rerun_hint,
                     lambda run, expect: refuses_with(
                         run, expect, 'module-channel determination requires renewed review'),
                     lambda run, expect: untouched(run, expect)]),
 
         Row('05', 'renewal bound to its proposal', copy_from='R04',
             oracle_status=0, go_status=0, arguments_fn=bound_arguments,
-            checks=[published_checks]),
+            checks=[published_checks,
+                    # D16: the shell stager says it bound the supplied proposal; the Go
+                    # writer carries the fact in its result and prints nothing, so the
+                    # oracle's own line is asserted where the difference is declared.
+                    lambda run, expect: expect(
+                        'the oracle reported the proposal bind (D16)',
+                        'proposal bound: the staged bytes equal the retained proposal'
+                        in run.oracle.stdout, run.oracle.stdout[-200:]),
+                    lambda run, expect: expect(
+                        'the Go writer reported no proposal bind (D16)',
+                        'proposal bound' not in run.go.stdout + run.go.stderr)]),
 
         # R06 is the *normal* drift path: the renewal runs from R04's un-published result,
         # so the drifted proposal is checked before any no-op route exists (R07 is that
@@ -1719,11 +1820,16 @@ def rows(go_root: pathlib.Path) -> list[Row]:
 
         Row('07', 'proposal drift on the no-op route (D2)', copy_from='R05',
             oracle_status=0, go_status=1, arguments_fn=drifted_arguments,
+            # D2 is a difference of both status and text: the oracle publishes nothing and
+            # reports the no-op, the Go writer refuses the drifted proposal. The row's own
+            # expectations carry the evidence, so the token sequences are declared apart.
+            equal_tokens=False,
             checks=[lambda run, expect: prints(run, expect, ('report-unchanged',),
                                                go=False),
                     lambda run, expect: refuses_with(
                         run, expect,
-                        'the reviewed proposal changed since it was retained: go.sum'),
+                        'the reviewed proposal changed since it was retained: go.sum',
+                        oracle=False),
                     lambda run, expect: touched_by_neither(run, expect)]),
 
         Row('08', 'supplied proposal missing on the no-op route', copy_from='R05',
@@ -1743,9 +1849,12 @@ def rows(go_root: pathlib.Path) -> list[Row]:
                     and (run.go.file(DOCKERFILE) or b'').endswith(
                         b'# changed while staging\n'),
                     'the Dockerfile lost the edit'),
-                lambda run, expect: expect(
-                    'nothing was published', run.oracle.file(f'{DATA}/go.sum') is None
-                    and run.go.file(f'{DATA}/go.sum') is None)]),
+                # R09 starts from R01's result, so "nothing was published" means every
+                # destination is the byte it started as -- the Dockerfile's own edit
+                # excepted, which the check above asserts survived.
+                lambda run, expect: untouched(
+                    run, expect, tuple(name for name in DESTINATIONS
+                                       if name != DOCKERFILE))]),
 
         Row('10', 'complete rollback', copy_from='R01', arguments=['v0.0.3', *REVIEW],
             patch='truncate-then-fail', go_seams='fail-write=3',
@@ -1754,17 +1863,22 @@ def rows(go_root: pathlib.Path) -> list[Row]:
                     'checks': [rollback_checks, restored_mtimes]}]),
 
         Row('11', 'partial (incomplete) rollback', copy_from='R10',
-            arguments=['v0.0.3', *REVIEW], patch='truncate-then-fail',
+            arguments=['v0.0.3', *REVIEW], patch='truncate-and-break-rollback',
             go_seams='fail-write=3,fail-restore=0', oracle_status=3, go_status=3,
             retains=('oracle', 'go'),
-            checks=[lambda run, expect: prints(run, expect, ('oracle-stop',), go=False),
-                    lambda run, expect: prints(run, expect, ('diagnostic',), oracle=False),
+            checks=[stop_names,
+                    lambda run, expect: prints(run, expect, ('retention-reported',),
+                                               oracle=True, go=True),
                     lambda run, expect: retained_recovery(run, expect)]),
 
         Row('12', 'owned directories the run did not create (D6)', arguments=['v0.0.1',
                                                                              *REVIEW],
             patch='fail-last-destination', go_seams='fail-write=5',
             oracle_status=1, go_status=1,
+            # D6 is exactly a difference in the path set: the oracle rmdirs a candidate
+            # directory it did not create, the Go writer removes only its own. The row's
+            # `directories` check carries that, so the tree equality is declared apart.
+            compared=False,
             cases=[{'label': '', 'prepare': empty_data_directory,
                     'checks': [lambda run, expect: directories(run, expect, oracle=False,
                                                                go=True),
