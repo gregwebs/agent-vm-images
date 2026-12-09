@@ -687,10 +687,19 @@ def inventory_text(pins: dict, recipes: dict[str, tuple[ParentSpec, ...]]) -> by
 # --- recipe binding rules ---------------------------------------------------
 
 def walk_recipes(root: Path) -> dict[str, str]:
+    """Every maintained recipe: a `Dockerfile` under `images/` or `examples/`.
+
+    A `vendor/` tree is third-party module content, not a recipe this repository
+    maintains or binds to a parent pin, so a Dockerfile a vendored module ships
+    is not discovered here.
+    """
     recipes = {}
     for base in ('images', 'examples'):
         for path in sorted((root / base).rglob('Dockerfile')):
-            recipes[path.relative_to(root).as_posix()] = path.read_text()
+            relative = path.relative_to(root)
+            if 'vendor' in relative.parts:
+                continue
+            recipes[relative.as_posix()] = path.read_text()
     return recipes
 
 
