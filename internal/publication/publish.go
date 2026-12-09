@@ -56,6 +56,11 @@ type Transaction struct {
 	Staged       [][]byte
 
 	existed []bool
+	// created are the destination directories this run made (absolute, in creation
+	// order). A restore removes the ones that are empty again, in reverse, so a failed
+	// first adoption does not leave an empty `data/gopls-closure` that the next
+	// preflight refuses as partial. The recovery record lists them.
+	created []string
 	phase   phase
 	// touched counts destinations publication may have written. It is set before
 	// each copy, so the file being written is included in a rollback.
@@ -292,7 +297,7 @@ func (t *Transaction) publishFile() error {
 		if err != nil {
 			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
+		if err := t.makeDirectories(filepath.Dir(destination)); err != nil {
 			return err
 		}
 		t.touched = index + 1
@@ -321,6 +326,57 @@ func (t *Transaction) publishFile() error {
 	return nil
 }
 
+// makeDirectories creates the destination's parent directories and records the ones this
+// run created. A directory that already exists is not ours: an EEXIST is dropped as such,
+// because removing it after a restore would take away a directory the checkout had before
+// the run (D6).
+func (t *Transaction) makeDirectories(directory string) error {
+	missing := []string{}
+	for path := directory; ; path = filepath.Dir(path) {
+		info, err := os.Stat(path)
+		if err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("%s is not a directory", path)
+			}
+			break
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		missing = append(missing, path)
+		if parent := filepath.Dir(path); parent == path {
+			break
+		}
+	}
+	for index := len(missing) - 1; index >= 0; index-- {
+		if err := os.Mkdir(missing[index], 0o755); err != nil {
+			if os.IsExist(err) {
+				// Another creator won the race; the directory is not ours to remove.
+				continue
+			}
+			return err
+		}
+		t.created = append(t.created, missing[index])
+	}
+	return nil
+}
+
+// removeCreatedDirectories removes the directories this run created, in reverse creation
+// order, when the restore left them empty. A directory that is not empty is kept and
+// named: something else wrote into it during the run, and taking it away would take that
+// with it.
+func (t *Transaction) removeCreatedDirectories() {
+	for index := len(t.created) - 1; index >= 0; index-- {
+		directory := t.created[index]
+		if err := os.Remove(directory); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			t.diagnose("created directory %s could not be removed (%s); kept", directory, err)
+		}
+	}
+}
+
 // restore walks back over what publication could have touched.
 //
 // Nothing to do before publication, and nothing to trust without a complete
@@ -333,6 +389,9 @@ func (t *Transaction) publishFile() error {
 // than "not attempted".
 func (t *Transaction) restore() error {
 	if t.touched == 0 {
+		// Directories can have been created for a destination whose copy never started;
+		// those are this run's too.
+		t.removeCreatedDirectories()
 		return nil
 	}
 	if !t.backupComplete() {
@@ -343,6 +402,9 @@ func (t *Transaction) restore() error {
 		if err := t.restoreOne(index); err != nil && failure == nil {
 			failure = err
 		}
+	}
+	if failure == nil {
+		t.removeCreatedDirectories()
 	}
 	return failure
 }
@@ -390,10 +452,21 @@ func (t *Transaction) recoveryRecord(message string) error {
 		}
 		destinations = append(destinations, entry)
 	}
+	created := make([]string, 0, len(t.created))
+	for _, directory := range t.created {
+		if relative, ok := localRelative(t.Root, directory); ok {
+			created = append(created, relative)
+			continue
+		}
+		created = append(created, directory)
+	}
 	record := map[string]any{
 		"error":        message,
 		"phase":        t.phase,
 		"destinations": destinations,
+		// Additive key (the declared G7 migration): the directories this run created, so a
+		// retained outcome says which empty-on-restore directories are its own.
+		"created_directories": created,
 	}
 	raw, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
