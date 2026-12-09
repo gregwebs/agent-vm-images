@@ -109,9 +109,14 @@ cmp "$ROOT/images/tools/opencode/plugins/package.json" "$owner/package.json"
 # An injected runtime is refused before any manager call or write, so this case is what
 # reddens when the script's own pre-Node guard goes: no version is published and the
 # four inputs stay byte-identical.
+#
+# The CI refusal sits above the guard and exits 1 too, so a runner that exported
+# GITHUB_ACTIONS would satisfy the status check with the wrong sentence. The case clears
+# the variable rather than inheriting it: what it measures is the pre-Node guard, and on
+# a runner that is otherwise unreachable.
 reset_owner
 status=0
-NODE_OPTIONS=--require=/tmp/injected.js bash "$upgrade" 1.4.2 >"$work/injection-log" 2>&1 || status=$?
+env -u GITHUB_ACTIONS NODE_OPTIONS=--require=/tmp/injected.js bash "$upgrade" 1.4.2 >"$work/injection-log" 2>&1 || status=$?
 [ "$status" = 1 ] || { echo "opencode plugin upgrade: a preload must exit 1 (got $status): $(cat "$work/injection-log")" >&2; exit 1; }
 grep -Fq 'manager runtime overrides are unsupported' "$work/injection-log" ||
     { echo "opencode plugin upgrade: no pre-Node guard: $(cat "$work/injection-log")" >&2; exit 1; }
