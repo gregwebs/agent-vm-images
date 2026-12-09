@@ -442,19 +442,15 @@ const ProposalFile = "pin.proposal.json"
 
 // rewriteDockerfile replaces the single ARG assertion with the staged release. An
 // absent or duplicated line is a refusal: the writer may not choose which one is the
-// assertion.
+// assertion. The line is the one slotLine names, so the preflight and this rewrite read
+// the same line through the same parser (#253).
 func rewriteDockerfile(raw []byte, release closure.ReleaseVersion) ([]byte, error) {
 	lines := strings.Split(string(raw), "\n")
-	matches := []int{}
-	for index, line := range lines {
-		if strings.HasPrefix(line, "ARG GOPLS_VERSION=") {
-			matches = append(matches, index)
-		}
+	index, err := slotLine(lines, "GOPLS_VERSION")
+	if err != nil {
+		return nil, err
 	}
-	if len(matches) != 1 {
-		return nil, refusal("Dockerfile: expected exactly one ARG GOPLS_VERSION line")
-	}
-	lines[matches[0]] = "ARG GOPLS_VERSION=" + string(release)
+	lines[index] = "ARG GOPLS_VERSION=" + string(release)
 	return []byte(strings.Join(lines, "\n")), nil
 }
 

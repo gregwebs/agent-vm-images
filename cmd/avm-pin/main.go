@@ -21,17 +21,19 @@ import (
 	"github.com/gregwebs/agent-vm-images/internal/codewriter"
 	"github.com/gregwebs/agent-vm-images/internal/dshwriter"
 	"github.com/gregwebs/agent-vm-images/internal/goplsstage"
+	"github.com/gregwebs/agent-vm-images/internal/goplswriter"
 )
 
 type arguments struct {
-	Artifact   *artifactCommand      `arg:"subcommand:artifact" help:"refresh the Node or GitHub CLI release-artifact pin"`
-	Agy        *agyCommand           `arg:"subcommand:agy" help:"refresh the agy release-artifact pin"`
-	Claude     *claudeCommand        `arg:"subcommand:claude" help:"refresh the Claude native payload closure"`
-	Codex      *codexCommand         `arg:"subcommand:codex" help:"refresh the Codex payload closure"`
-	Rust       *rustToolchainCommand `arg:"subcommand:rust-toolchain" help:"stage the rust-dev example's toolchain pin"`
-	Gopls      *goplsCommand         `arg:"subcommand:gopls" help:"stage the go-dev example's gopls closure"`
-	Publish    *publishCommand       `arg:"subcommand:publish" help:"publish staged files through the shared transaction"`
-	DshUpgrade *dshUpgradeCommand    `arg:"subcommand:dsh-upgrade" help:"upgrade the dsh pin through its staged contract"`
+	Artifact     *artifactCommand      `arg:"subcommand:artifact" help:"refresh the Node or GitHub CLI release-artifact pin"`
+	Agy          *agyCommand           `arg:"subcommand:agy" help:"refresh the agy release-artifact pin"`
+	Claude       *claudeCommand        `arg:"subcommand:claude" help:"refresh the Claude native payload closure"`
+	Codex        *codexCommand         `arg:"subcommand:codex" help:"refresh the Codex payload closure"`
+	Rust         *rustToolchainCommand `arg:"subcommand:rust-toolchain" help:"stage the rust-dev example's toolchain pin"`
+	Gopls        *goplsCommand         `arg:"subcommand:gopls" help:"stage the go-dev example's gopls closure"`
+	Publish      *publishCommand       `arg:"subcommand:publish" help:"publish staged files through the shared transaction"`
+	DshUpgrade   *dshUpgradeCommand    `arg:"subcommand:dsh-upgrade" help:"upgrade the dsh pin through its staged contract"`
+	GoplsUpgrade *goplsUpgradeCommand  `arg:"subcommand:gopls-upgrade" help:"stage the gopls closure and publish it in-process"`
 }
 
 func (arguments) Description() string {
@@ -99,6 +101,11 @@ func run(args []string) int {
 	// "an option-looking value is refused" rules go-arg cannot express.
 	if len(args) > 0 && args[0] == "dsh-upgrade" {
 		return runDshUpgrade(args[1:])
+	}
+	// `gopls-upgrade` is the same shape (#253): goplswriter.Parse owns the grammar, and
+	// `--root` is the launcher's own prefix consumed before the caller's.
+	if len(args) > 0 && args[0] == "gopls-upgrade" {
+		return runGoplsUpgrade(args[1:])
 	}
 	var parsed arguments
 	parser, err := arg.NewParser(arg.Config{Program: "avm-pin"}, &parsed)
@@ -219,6 +226,8 @@ func prefixFor(args []string) string {
 			return publishPrefix
 		case "dsh-upgrade":
 			return dshwriter.Prefix
+		case "gopls-upgrade":
+			return goplswriter.Prefix
 		}
 	}
 	return artifactwriter.Prefix

@@ -15,7 +15,6 @@ package main
 // program's.
 
 import (
-	"encoding/json"
 	"fmt"
 
 	"github.com/gregwebs/agent-vm-images/examples/layers/go-dev/helper/gotool"
@@ -70,8 +69,3 @@ func (fixture goplsFixtureArguments) environment() (gotool.Environment, error) {
 // reaches exactly the recorder named on the command line and nothing this process's
 // environment also carries.
 func (goplsFixtureArguments) transport() map[string]string { return nil }
-
-// decodeDocument decodes one retained record for the proposal comparison.
-func decodeDocument(raw []byte, document *map[string]any) error {
-	return json.Unmarshal(raw, document)
-}
