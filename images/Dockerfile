@@ -8,7 +8,7 @@ FROM scratch AS recipe-contract-bin
 
 # Coding-agent-free source building block; install agents with standard/Dockerfile
 # or extend this base with an ordinary user-owned Dockerfile.
-FROM debian:13-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad
+FROM debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 # Before anything else: every later step mounts the helper from the context the
 # build adapter supplies, so a missing one is reported here rather than as a bare
 # "not found" from an installer. The mount has no `source` because a placeholder

@@ -3,20 +3,20 @@
   "pins": {
     "debian": {
       "kind": "docker-official-image",
-      "reference": "debian:13-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad",
+      "reference": "debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
       "expected_source": "https://github.com/debuerreotype/docker-debian-artifacts.git",
       "platforms": {
         "linux/amd64": {
-          "manifest": "sha256:4876fdea29cac1a33a3195f1eb1952feb1fca7dd6dd00be3e2f1879cf20d34d2",
-          "revision": "cee78df586385250331cacba8fd1140133c054e5",
+          "manifest": "sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d",
+          "revision": "865e49bb5782df1fa4b4c4d8d474e3583b67bfda",
           "source": "https://github.com/debuerreotype/docker-debian-artifacts.git",
-          "created": "2026-10-20T00:00:00Z"
+          "created": "2026-11-23T00:00:00Z"
         },
         "linux/arm64": {
-          "manifest": "sha256:a66b19aa552f595b4ab276c6b4f9b24fa4546632c5ecd88cccdced4a6866323a",
-          "revision": "9c4818e3bfd35139d3798b0420e9c46836658b2e",
+          "manifest": "sha256:65d15c0ac2dd6639a130a05ffaf36b9d60697ef8d07125d79aecaaa9871bc97b",
+          "revision": "657d5664bd8e7d6833fa48225b8110774cc17666",
           "source": "https://github.com/debuerreotype/docker-debian-artifacts.git",
-          "created": "2026-10-20T00:00:00Z"
+          "created": "2026-11-23T00:00:00Z"
         }
       },
       "verification": {
@@ -31,7 +31,7 @@
         ],
         "reassess": "Stop refresh if a supported verifiable signing scheme is published for this image"
       },
-      "resolved_on": "2026-10-24"
+      "resolved_on": "2026-12-09"
     },
     "golang-builder": {
       "kind": "docker-official-image",
