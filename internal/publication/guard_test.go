@@ -297,6 +297,12 @@ func atoi(text string) int {
 // transaction's signal before it ends the children, so a publication that resumes
 // during the grace cannot commit. It holds a real copy window open, delivers the
 // signal through Guard.handle, and asserts 143 with the source restored.
+//
+// The subject is the child's own wait status, recorded by a reaper goroutine. `kill
+// -pgid 0` is not the subject: on Linux an unreaped zombie leader keeps the probe
+// succeeding, so a TERM-default child used to pass on Linux while proving nothing
+// about the ordering. A TERM-ignoring child can only end by the KILL that follows the
+// grace, which follows the release of the copy window; anything else is a failure.
 func TestRecordBeforeKillStopsACommit(t *testing.T) {
 	previous := terminationGrace
 	terminationGrace = 500 * time.Millisecond
@@ -325,8 +331,23 @@ func TestRecordBeforeKillStopsACommit(t *testing.T) {
 	}
 	group := stubborn.Process.Pid
 	guard.Track(group)
-	defer func() { _ = syscall.Kill(-group, syscall.SIGKILL) }()
-	waitFor(t, "the TERM-ignoring child to be ready", func() bool { return fileExists(ready) })
+	// One wait, in the reaper: the child's exit is observable as an event and as a
+	// wait status, which is what the ordering is about. `ProcessState` is written
+	// before `exited` is closed, so every read below is ordered after the write.
+	exited := make(chan struct{})
+	var waitStatus syscall.WaitStatus
+	go func() {
+		_ = stubborn.Wait()
+		if state, ok := stubborn.ProcessState.Sys().(syscall.WaitStatus); ok {
+			waitStatus = state
+		}
+		close(exited)
+	}()
+	defer func() {
+		_ = syscall.Kill(-group, syscall.SIGKILL)
+		<-exited
+	}()
+	waitFor(t, "the child to be ready", func() bool { return fileExists(ready) })
 
 	transaction := request.transaction(t.TempDir())
 	transaction.adopt(guard)
@@ -343,19 +364,20 @@ func TestRecordBeforeKillStopsACommit(t *testing.T) {
 	// The publication resumes exactly while the handler is inside the grace, after its
 	// TERM and before its KILL: the window the ordering exists for.
 	guard.terminationHook = func() {
-		// TERM has been sent. A child with the default disposition dies within a
-		// millisecond; the subject is one that is still alive after a settle interval and
-		// through the release of the copy window, which is inside the grace.
+		// TERM has been sent. A child that takes it exits within a millisecond; the
+		// subject is one that is still alive after a settle interval and through the
+		// release of the copy window, which is inside the grace. The question is asked
+		// of the child's own exit, not of a group probe a zombie can satisfy.
 		settle := time.Now().Add(300 * time.Millisecond)
 		for time.Now().Before(settle) {
-			if err := syscall.Kill(-group, 0); err != nil {
-				t.Errorf("the tracked group was gone before the kill: %v", err)
-				break
+			select {
+			case <-exited:
+				t.Errorf("the tracked child exited before the copy window was released (status %v)", waitStatus)
+				close(release)
+				return
+			default:
 			}
 			time.Sleep(10 * time.Millisecond)
-		}
-		if err := syscall.Kill(-group, 0); err != nil {
-			t.Errorf("the tracked group was gone at the copy release: %v", err)
 		}
 		close(release)
 	}
@@ -389,9 +411,16 @@ func TestRecordBeforeKillStopsACommit(t *testing.T) {
 	if string(raw) != "old\n" {
 		t.Fatalf("the destination committed during the grace: %q", raw)
 	}
-	// Reap before asking whether the group is gone: a zombie keeps `kill -0` on its
-	// group succeeding.
-	_ = stubborn.Wait()
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the tracked child did not exit after the handler's KILL")
+	}
+	// The child can only have ended by the KILL that follows the grace: TERM was
+	// ignored, and the grace only ends after the copy window was released.
+	if !waitStatus.Signaled() || waitStatus.Signal() != syscall.SIGKILL {
+		t.Fatalf("the tracked child ended by %v, want the KILL after the grace", waitStatus)
+	}
 	if err := syscall.Kill(-group, 0); err == nil {
 		t.Fatal("the TERM-ignoring group survived the handler's KILL")
 	}
