@@ -132,8 +132,9 @@ func Parse(args []string) (Invocation, error) {
 				}
 				date, err := closure.ParseDate(value, token)
 				if err != nil {
-					return Invocation{}, &Refusal{Status: 2, Message: Prefix +
-						": refusing a review date other than YYYY-MM-DD: " + value}
+					// Message is the text *after* `gopls-closure: refusing ` (the
+					// prefix is Report's): including it here printed it twice.
+					return Invocation{}, &Refusal{Status: 2, Message: "a review date other than YYYY-MM-DD: " + value}
 				}
 				arguments.ReviewedOn = &date
 			case "--reviewer":
@@ -167,8 +168,7 @@ func Parse(args []string) (Invocation, error) {
 	}
 	release, err := closure.ParseReleaseVersion(version, "--version")
 	if err != nil {
-		return Invocation{}, &Refusal{Status: 2, Message: Prefix +
-			": refusing a version other than exact vX.Y.Z: " + version}
+		return Invocation{}, &Refusal{Status: 2, Message: "a version other than exact vX.Y.Z: " + version}
 	}
 	arguments.Release = release
 	if (arguments.ReviewedOn == nil) != (arguments.Reviewer == "") {

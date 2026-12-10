@@ -234,6 +234,14 @@ if [ "$guard_only" = false ]; then
     # and mode compared. The real-release leg of the same suite needs the reviewed proxy,
     # so it is `--same-release` and never part of this gate.
     python3 script/test/gopls-stage-parity.py --go-root "$selected_goroot"
+    # The one Go/shell comparison of the gopls *writer* (#253 step 7, plan §5): every row
+    # of §5.3 runs both writers over the same scratch checkout and compares status,
+    # streams, the whole path set with modes and digests, the declared TMPDIR entries and
+    # the module objects each stager asked the loopback proxy for. The shell side is the
+    # frozen oracle copy, and #254 deletes this adapter with it. `-u`: the suite prints
+    # `row N/M` before each row, so a stall names its row instead of hanging silently, and
+    # the row census and the SC-4 floors are printed on every run.
+    python3 -u script/test/gopls-writer-parity.py --go-root "$selected_goroot"
     for suite in agent-versions apt-sources agy-installer claude-installer codex-installer copilot-installer copilot-verify \
         opencode-installer opencode-pnpm-prepare-lock opencode-pnpm-install opencode-pnpm-upgrade \
         opencode-plugins-verify run-pnpm pi-install pi-bridge-install \

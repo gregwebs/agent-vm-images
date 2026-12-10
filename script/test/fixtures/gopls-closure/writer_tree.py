@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import json
 import os
 import shutil
 import signal
@@ -423,26 +424,33 @@ def request_probe(root: Path, fragment: str, bound: float = 120.0) -> list[str] 
     """Ask the supervisor which live processes name FRAGMENT; ``None`` if it did not answer.
 
     A row that outlives its writer must be able to say so from inside the boundary, and the
-    only thing that can see the whole process table from there is the supervisor.
+    only thing that can see the whole process table from there is the supervisor. The answer
+    is one JSON list, because the empty answer -- no survivors -- is an answer.
     """
     result_path = Path(root) / PROBE_RESULT
     if result_path.exists():
         result_path.unlink()
-    (Path(root) / PROBE_REQUEST).write_text(f'{fragment}\n')
+    (Path(root) / PROBE_REQUEST).write_text(json.dumps({'fragment': fragment}) + '\n')
     document = await_line(result_path, bound=bound)
     if document is None:
         return None
-    return [line for line in document.splitlines() if line.strip()]
+    answer = json.loads(document)
+    return [str(line) for line in answer]
 
 
-def answer_probe(root: Path, fragment: str) -> None:
+def answer_probe(root: Path) -> None:
     """The supervisor's half of :func:`request_probe`."""
+    request = Path(root) / PROBE_REQUEST
     try:
-        lines = process_naming(fragment)
+        fragment = json.loads(request.read_text()).get('fragment', '')
+    except (OSError, ValueError):
+        fragment = ''
+    try:
+        lines = process_naming(fragment) if fragment else []
     except Exception as error:  # a probe answers with its failure, never with a hang
         lines = [f'probe failed: {error}']
-    (Path(root) / PROBE_RESULT).write_text('\n'.join(lines) + '\n')
-    (Path(root) / PROBE_REQUEST).unlink(missing_ok=True)
+    (Path(root) / PROBE_RESULT).write_text(json.dumps(lines) + '\n')
+    request.unlink(missing_ok=True)
 
 
 def process_naming(fragment: str) -> list[str]:

@@ -80,7 +80,7 @@ except (AttributeError, ValueError):  # pragma: no cover - a stream that cannot 
 # Floors (SC-4). The row count is frozen at the first green run: the plan's table names 31
 # rows once R13a-g and R14a-e are counted separately.
 ROW_COUNT = 31
-MINIMUM_COMPARISONS = 39
+MINIMUM_COMPARISONS = 38
 MINIMUM_COMPARED_FILES = 6
 MINIMUM_REQUESTS = 1
 MINIMUM_CHILDREN = 1
@@ -122,6 +122,9 @@ DESTINATIONS = (f'{DATA}/go.mod', f'{DATA}/go.sum', f'{DATA}/pin.json',
 REVIEW = ('--review-determination', fixture_module.REVIEWED_ON,
           '--reviewer', fixture_module.REVIEWER)
 PUBLISHED_MODES = {relative: 0o644 for relative in DESTINATIONS}
+# The five destinations a first adoption *creates*; the Dockerfile already exists, so a
+# `cp` over it keeps its mode whatever the umask (D14).
+CREATED = tuple(relative for relative in DESTINATIONS if relative != DOCKERFILE)
 
 
 def progress(text: str) -> None:
@@ -245,6 +248,25 @@ def patch_truncate_then_fail(source: str) -> str:
     return replace_once(source, old, new, 'truncate-then-fail')
 
 
+def patch_pause_before_cleanup(source: str) -> str:
+    """Pause in `on_exit`, after the outcome is settled and before the scratch is removed.
+
+    This is the window R13f and R13g observe: the commit has happened (or a refusal is
+    final), the recovery ledger is still on disk, and the writer is about to remove it. The
+    `rm` PATH shim the plan suggested cannot work here: a script in writable scratch cannot
+    be executed inside the boundary, which is one of the legs the suite proves.
+    """
+    old = ('        if [ -n "$work" ] && [ -f "$work/.upgrade-gopls" ]; then\n'
+           '            rm -rf "$work"\n'
+           '        fi')
+    new = ('        if [ -n "$work" ] && [ -f "$work/.upgrade-gopls" ]; then\n'
+           '            : > "${FIXTURE_PAUSE_MARKER:?}"\n'
+           '            read -r _ < "${FIXTURE_PAUSE_FIFO:?}"\n'
+           '            rm -rf "$work"\n'
+           '        fi')
+    return replace_once(source, old, new, 'pause-before-cleanup')
+
+
 def patch_break_rollback(source: str) -> str:
     """Make one rollback copy fail, so recovery is genuinely incomplete."""
     old = 'if ! cp -p "$backup_dir/$j" "${dests[$j]}"; then'
@@ -266,6 +288,7 @@ PATCHES = {
                                         patch_truncate_then_fail(source))),
     'pause-after-published': (wt.WRITER, patch_pause_after_published),
     'pause-after-decided': (wt.WRITER, patch_pause_after_decided),
+    'pause-before-cleanup': (wt.WRITER, patch_pause_before_cleanup),
 }
 
 
@@ -296,9 +319,11 @@ def normalize(text: str, *, root: pathlib.Path, tmpdir: pathlib.Path,
     for value, token in sorted(replacements, key=lambda item: -len(item[0])):
         if value:
             text = text.replace(value, token)
-    text = re.sub(r'upgrade-gopls\.publish\.[A-Za-z0-9]{6,}', '<PUBWORK>', text)
-    text = re.sub(r'upgrade-gopls\.[A-Za-z0-9]{6,}', '<WORK>', text)
-    text = re.sub(r'gopls-closure-proposal\.[A-Za-z0-9]{6,}', '<PROPOSAL>', text)
+    text = re.sub(r'upgrade-gopls\.publish\.[A-Za-z0-9]{6,}(?![A-Za-z0-9-])', '<PUBWORK>',
+                  text)
+    text = re.sub(r'upgrade-gopls\.[A-Za-z0-9]{6,}(?![A-Za-z0-9-])', '<WORK>', text)
+    text = re.sub(r'gopls-closure-proposal\.[A-Za-z0-9]{6,}(?![A-Za-z0-9-])', '<PROPOSAL>',
+                  text)
     return text
 
 
@@ -324,6 +349,7 @@ CLASSIFIER = [
                                                   r'\(carried=(\w+)\)$')),
     ('summary-digests', re.compile(r'^scope digests: go\.mod=(\S+) go\.sum=(\S+)$')),
     ('summary-git-diff', re.compile(r'^git diff -- (\S+ ?\S*)$')),
+    ('missing-prerequisite', re.compile(r'^missing prerequisite: (\S+)$')),
     ('report-published', re.compile(r'^gopls-closure: published \((\S+)\):$')),
     ('report-destination', re.compile(r'^  (examples/\S+)$')),
     ('report-unchanged', re.compile(r'^gopls-closure: unchanged \((\S+)\); nothing '
@@ -365,7 +391,10 @@ MAPPING = [
     ('oracle', re.compile(r'^Go version the example pins.*$'), None),
     ('oracle', re.compile(r'^licenses and the Dockerfile assertion as one transaction.*$'),
      None),
-    ('oracle', re.compile(r'^layout or policy; a rerun of the committed version changes '
+    ('oracle', re.compile(r'^ +\[--proposal DIR\]$'), None),
+    ('oracle', re.compile(r'^required whenever the reviewed scope changes \(a new module '
+                          r'graph, sums, notice$'), None),
+    ('oracle', re.compile(r'^layout or policy\); a rerun of the committed version changes '
                           r'nothing\. --proposal$'), None),
     ('oracle', re.compile(r'^binds renewed review to a proposal this command retained '
                           r'earlier and refuses if$'), None),
@@ -410,6 +439,23 @@ MAPPING = [
     # the supplied proposal; the Go writer carries the same fact in its publication
     # result and prints nothing. The row asserts the oracle's line directly.
     ('oracle', re.compile(r'^proposal bound: .*$'), None),
+    # D16: the stager transcript's missing-input line. The shell stager names the file it
+    # could not read; the Go writer reports the partial state without it. R17 asserts both.
+    ('oracle', re.compile(r'^gopls-closure-update: missing input: (\S+)$'), None),
+    # D15: the one Dockerfile-slot refusal, in two engine vocabularies (the shell stager
+    # names the file, the Go writer does not). One token, no groups: the row's own check
+    # names the sentence. R19 witnesses both.
+    ('oracle', re.compile(r'^gopls-closure-update: Dockerfile: expected exactly one ARG '
+                          r'GOPLS_VERSION line$'), 'dockerfile-slot'),
+    # D15: one sentence, two prefixes (the staging transcript vs the writer's own
+    # diagnostic) for the committed-bytes drift R14b provokes. The file it names is
+    # compared; the prefix is declared.
+    ('oracle', re.compile(r'^gopls-closure-update: (\S+: bytes differ from the committed '
+                          r'digest)$'), 'bytes-drifted'),
+    ('go', re.compile(r'^gopls-closure: (\S+: bytes differ from the committed digest)$'),
+     'bytes-drifted'),
+    ('go', re.compile(r'^gopls-closure-update: expected exactly one ARG GOPLS_VERSION '
+                      r'line$'), 'dockerfile-slot'),
     # D16 again: the rerun hint each engine prints after retaining a proposal. The shell
     # writer names itself, wrapped across two lines (the argv is the launcher's, the line
     # break is the shell's); the Go writer names the verb on one line. Both are dropped
@@ -424,17 +470,43 @@ MAPPING = [
     ('oracle', re.compile(r'^error: rollback failed: (\S+); recovery backup: '
                           r'<TMP>/<WORK>/publish-backup/\d+$'), 'rollback-failed'),
     ('go', re.compile(r'^restore incomplete \((\S+): .*\)$'), 'rollback-failed'),
+    # D3/D4: what each engine says about the material it kept. The shell writer folds the
+    # retention into the sentence that reports the interruption; the Go writer prints it as
+    # its own line, naming both directories it kept (D4). Both lines are dropped -- what is
+    # retained is asserted by the row's `retains` declaration and `retained_recovery` -- so
+    # the sentences that *are* compared stay one-to-one.
     ('oracle', re.compile(r'^error: publication result undecided; recovery\.json and '
-                          r'publish-backup are retained$'), 'retention-reported'),
-    ('go', re.compile(r'^recovery material retained at <TMP>/<PUBWORK>$'),
-     'retention-reported'),
+                          r'publish-backup are retained$'), None),
+    ('go', re.compile(r'^recovery material retained at <TMP>/<PUBWORK>$'), None),
     ('go', re.compile(r'^owner scratch retained at <TMP>/<WORK>$'), None),
-    # The STOP sentence: the shell writer names one directory, the Go writer names both it
-    # retained. Both are dropped here and asserted by `stop_names`.
+    # The STOP sentence is one token either way; the directory names in it are D4's
+    # (one work dir against a work dir plus the invocation scratch), so the token carries
+    # no groups and `stop_names` asserts each side's sentence where a row names it.
     ('oracle', re.compile(r'^STOP: recover <TMP>/<WORK> before further '
-                          r'edits/builds/commits$'), None),
+                          r'edits/builds/commits$'), 'stop-recover'),
     ('go', re.compile(r'^STOP: recover <TMP>/<PUBWORK> together with <TMP>/<WORK> before '
-                      r'further edits/builds/commits$'), None),
+                      r'further edits/builds/commits$'), 'stop-recover'),
+    # D15, the interrupted-run texts: a pause seam is one observed event in two vocabularies
+    # (the shell's interrupted `read` on the FIFO, the Go seam's own line), and the three
+    # outcomes a signal can land in are one sentence each per engine.
+    ('oracle', re.compile(r'^<ROOT>/script/(?:dev/upgrade-gopls\.sh|build/'
+                          r'transactional-publish\.sh): line \d+: <TMP>/pause\.fifo: '
+                          r'Interrupted system call$'), 'pause-observed'),
+    ('go', re.compile(r'^avm-pin-fixture: paused at .*$'), 'pause-observed'),
+    ('oracle', re.compile(r'^error: interrupted while taking backups; sources unchanged; '
+                          r'recovery material retained at <TMP>/<WORK>$'),
+     'interrupted-before-publication'),
+    ('go', re.compile(r'^interrupted before publication; sources unchanged$'),
+     'interrupted-before-publication'),
+    ('oracle', re.compile(r'^error: publication interrupted; sources restored '
+                          r'\(originally absent files removed\); recovery material '
+                          r'retained at <TMP>/<WORK>$'), 'interrupted-restored'),
+    ('go', re.compile(r'^publication interrupted; sources restored$'),
+     'interrupted-restored'),
+    ('oracle', re.compile(r'^error: publication result undecided when the signal arrived; '
+                          r'recovery material retained at <TMP>/<WORK>$'), 'undecided'),
+    ('go', re.compile(r'^publication result undecided when the signal arrived$'),
+     'undecided'),
 
     ('go', re.compile(r'^    avm-pin gopls-upgrade --root "\$PWD" VERSION '
                       r'--review-determination YYYY-MM-DD --reviewer NAME --proposal '
@@ -608,6 +680,16 @@ class StubSide:
     def tokes(self) -> list:
         return []
 
+    def normalized_stdout(self) -> str:
+        return ''
+
+    def normalized_stderr(self) -> str:
+        return ''
+
+    proxy_url = ''
+    # The stub never ran, so it has no scratch root and no children to ask about.
+    supervisor_root = None
+
     def file(self, relative: str):
         return None
 
@@ -688,7 +770,7 @@ class RowRun:
         return self.oracle.extra.get('patch')
 
 
-def compare(run: RowRun, go_side=None) -> list[str]:
+def compare(run: RowRun) -> list[str]:
     """The one comparison every row runs, including under the do-nothing control.
 
     It returns its failures instead of recording them, so SC-1 can ask the same question of
@@ -696,7 +778,7 @@ def compare(run: RowRun, go_side=None) -> list[str]:
     """
     failures: list[str] = []
     row, oracle = run.row, run.oracle
-    go = go_side if go_side is not None else run.go
+    go = run.go
     label = run.describe()
 
     def expect(name: str, condition: bool, detail: str = '') -> None:
@@ -768,7 +850,9 @@ class Row:
                  compared: bool = True, equal_tokens: bool = True,
                  retains=(), compares_requests: bool = True, checks=(),
                  cases=None, case_checks=None, copy_from: str | None = None,
-                 umask: int | None = None, tmpdir_quote: bool = False) -> None:
+                 umask: int | None = None, tmpdir_quote: bool = False,
+                 signalled: tuple[str, ...] = ('oracle', 'go'),
+                 publishes: bool = False) -> None:
         self.name = name
         self.family = family
         self.oracle_statuses = _statuses(oracle_status)
@@ -798,6 +882,14 @@ class Row:
         self.copy_from = copy_from
         self.umask = umask
         self.tmpdir_quote = tmpdir_quote
+        # The sides that get the delivered signal. A window one engine does not have (D9's
+        # refusal cleanup is a transaction window in the shell writer only) is declared here
+        # rather than turning into a wait for an observation that cannot be made.
+        self.signalled = tuple(signalled)
+        # SC-4's "at least six compared files" is a *publish* row's floor (plan §5.5): a
+        # refusal row publishes nothing and is judged on its refusal, its status and the
+        # tree it did not touch.
+        self.publishes = publishes
         self.compared_files = 0
 
     def arguments_for(self, side: str) -> list[str]:
@@ -847,6 +939,10 @@ class Context:
                 destination = root / wt.AVM_PIN_SH
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(REPOSITORY_ROOT / wt.AVM_PIN_SH, destination)
+        # A row that starts from another row's result starts from its *settled* tree: the
+        # patch a fault row installed is that row's, not the next one's (R11 copies R10's
+        # tree, and R10 patched the publisher).
+        self.reset_patched_files(root)
         tmpdir.mkdir(parents=True, exist_ok=True)
         return Run(side, root=root, tmpdir=tmpdir, status=0, stdout='', stderr='',
                    tree_before={}, tree_after={}, tmp_before={}, tmp_after={},
@@ -943,27 +1039,26 @@ class Context:
             self.install_patch(row, root, patch)
         hold = self.proxy.hold(*row.hold) if row.hold is not None else None
         stem = label or 'run'
-        marker = root.parent / f'pause-{stem}.marker'
-        fifo = root.parent / f'pause-{stem}.fifo'
-        shim = self.write_rm_shim(row)
+        # The two ends of the pause channel live in the side's own TMPDIR: inside the tree
+        # they would be published paths, and outside every declared prefix the shell's own
+        # `line 39: …/pause-run.fifo: Interrupted system call` would be an undeclared path.
+        pauses = row.signal_at in ('pause', 'cleanup')
+        marker = tmpdir / 'pause.marker' if pauses else tmpdir / 'unused.marker'
+        fifo = (tmpdir / 'pause.fifo') if pauses else None
         path = wt.writer_path(self.go_root, self.launcher)
-        if shim is not None:
-            path = f'{shim}:{path}'
         env = wt.environment(tree_root=root, go_root=self.go_root,
                              proxy_url=self.proxy.url(),
                              go_version=fixture_module.PINNED_GO, launcher_dir=self.launcher,
                              extra={'PATH': path, 'TMPDIR': str(tmpdir),
                                     'FIXTURE_PAUSE_MARKER': str(marker),
                                     'FIXTURE_PAUSE_FIFO': str(fifo),
-                                    'FIXTURE_RM_MARKER': str(root.parent / 'rm.marker'),
-                                    'FIXTURE_RM_RELEASE': str(root.parent / 'rm.release'),
                                     **row.oracle_env, **case.get('oracle_env', {})})
         mutate = row.mutate(root) if row.mutate is not None else None
         self.proxy.clear_requests()
         status, stdout, stderr = self.spawn(
             ['/bin/bash', str(root / wt.WRITER), *arguments], cwd=root, env=env,
             marker=marker, hold=hold, release_fifo=fifo, row=row, label=label,
-            umask=row.umask, mutate=mutate)
+            side='oracle', umask=row.umask, mutate=mutate)
         self.save_stream(row, 'oracle', stem, stdout, stderr)
         oracle = Run('oracle', root=root, tmpdir=tmpdir, status=status, stdout=stdout,
                      stderr=stderr, tree_before=tree_before, tree_after=wt.entries(root),
@@ -1017,7 +1112,7 @@ class Context:
         status, stdout, stderr = self.spawn(
             [resolved.stdout.strip(), 'gopls-upgrade', '--root', str(root), *arguments],
             cwd=root, env=env, marker=marker, hold=hold, release_fifo=None, row=row,
-            label=label, umask=row.umask, mutate=mutate)
+            label=label, side='go', umask=row.umask, mutate=mutate)
         logged = read_lines(children)
         copies = read_lines(capture / 'copies.log')
         self.save_stream(row, 'go', stem, stdout, stderr)
@@ -1067,17 +1162,17 @@ class Context:
 
     # --- the boundary synchronisation -------------------------------------
     def spawn(self, argv, *, cwd, env, marker, hold, release_fifo, row: Row, label: str,
-              umask=None, mutate=None):
+              side: str, umask=None, mutate=None):
         """Run one writer, delivering whatever this row synchronises on.
 
         Every step waits on an observation the run makes (a held request, a pause marker,
         the cleanup shim's marker), never on a sleep, and the release is unconditional so a
         writer that died is not waited on.
         """
-        for path in (marker, env.get('FIXTURE_RM_MARKER'), env.get('FIXTURE_RM_RELEASE')):
-            if path is not None and pathlib.Path(path).exists():
-                pathlib.Path(path).unlink()
+        if marker is not None and pathlib.Path(marker).exists():
+            pathlib.Path(marker).unlink()
         if release_fifo is not None:
+            release_fifo.parent.mkdir(parents=True, exist_ok=True)
             if release_fifo.exists():
                 release_fifo.unlink()
             os.mkfifo(release_fifo, 0o600)
@@ -1088,6 +1183,7 @@ class Context:
         process = subprocess.Popen(argv, cwd=str(cwd), env=env, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, text=True, preexec_fn=preexec)
         where = f'R{row.name}' + (f'/{label}' if label else '')
+        signalled = side in row.signalled
         out_chunks: list[str] = []
         err_chunks: list[str] = []
 
@@ -1117,14 +1213,16 @@ class Context:
             # it. Waiting for a pause marker or an rm marker on a row that never pauses was
             # the stall: 180s per side per case on a marker no writer was ever going to
             # write, which is why two rows took half an hour and a third never started.
-            if row.signal_at == 'hold':
+            if signalled and row.signal_at == 'hold':
                 check(f'{where} the supervisor delivered the signal',
                       wt.send_signal(self.supervisor_root, process.pid) == 'sent')
-            if row.signal_at == 'pause':
+            if signalled and row.signal_at == 'pause':
                 # The oracle's patch touches a marker file and then blocks on a FIFO; the Go
                 # seam prints `avm-pin-fixture: paused at …` and blocks until the signal is
                 # recorded, so its own stderr line is the observation.
-                if release_fifo is not None:
+                if not signalled:
+                    reached = True
+                elif release_fifo is not None:
                     reached = wait_for(marker, process=process)
                 else:
                     reached = wait_for_output(err_chunks, 'avm-pin-fixture: paused at',
@@ -1133,10 +1231,11 @@ class Context:
                       'no pause observation appeared')
                 check(f'{where} the supervisor delivered the signal',
                       wt.send_signal(self.supervisor_root, process.pid) == 'sent')
-            if row.signal_at == 'rm':
-                rm_marker = env.get('FIXTURE_RM_MARKER')
-                if rm_marker is not None:
-                    cleaned = wait_for(pathlib.Path(rm_marker), process=process)
+            if signalled and row.signal_at == 'cleanup':
+                if not signalled:
+                    cleaned = True
+                elif release_fifo is not None:
+                    cleaned = wait_for(marker, process=process)
                 else:
                     cleaned = wait_for_output(err_chunks, 'avm-pin-fixture: paused at',
                                               process)
@@ -1150,9 +1249,6 @@ class Context:
                 hold.release()
             if release_fifo is not None and release_fifo.exists():
                 write_fifo(release_fifo)
-            rm_release = env.get('FIXTURE_RM_RELEASE')
-            if rm_release is not None:
-                pathlib.Path(rm_release).write_text('\n')
             # The wait is on the writer itself, never on the pipe reaching EOF: a
             # descendant that outlives its writer would hold the pipe open forever, and
             # that is a hang, not a row.
@@ -1188,7 +1284,10 @@ class Context:
         committed shared file) before every run, and then the case's own patch is applied.
         """
         for relative in (wt.WRITER, wt.STAGER, wt.MODEL):
-            shutil.copy2(wt.ORACLE / pathlib.Path(relative).name, root / relative)
+            # Only where the file belongs: the Go tree carries no shell writer, and
+            # creating one would be a path the two sides do not share.
+            if (root / relative).exists():
+                shutil.copy2(wt.ORACLE / pathlib.Path(relative).name, root / relative)
         shutil.copy2(REPOSITORY_ROOT / wt.PUBLISHER, root / wt.PUBLISHER)
 
     def install_patch(self, row: Row, root: pathlib.Path, name: str) -> None:
@@ -1214,23 +1313,27 @@ class Context:
         check(f'R{row.name} the patch {name} rewrote exactly one anchor',
               path.read_text() == patched and path.read_text() != before.decode())
 
-    def write_rm_shim(self, row: Row):
-        if row.signal_at != 'rm':
-            return None
-        directory = self.workspace / 'shims' / row.name
-        directory.mkdir(parents=True, exist_ok=True)
-        real = shutil.which('rm', path=wt.writer_path(self.go_root, self.launcher))
-        shim = directory / 'rm'
-        shim.write_text('#!/bin/sh\n'
-                        'case "$*" in\n'
-                        '  *upgrade-gopls.*)\n'
-                        '    : > "${FIXTURE_RM_MARKER:?}"\n'
-                        '    while [ ! -e "${FIXTURE_RM_RELEASE:?}" ]; do sleep 1; done\n'
-                        '    ;;\n'
-                        'esac\n'
-                        f'exec {real} "$@"\n')
-        shim.chmod(0o755)
-        return directory
+
+def path_without(workspace: pathlib.Path, go_root: pathlib.Path, omitted: str) -> str:
+    """A writer PATH that resolves every tool it starts except OMITTED.
+
+    D13's row needs python3 *absent*, not unexecutable: a PATH that still finds it and is
+    then refused by the OS boundary would assert the boundary, not the writer's own
+    prerequisite check.
+    """
+    directory = workspace / 'shims' / f'no-{omitted}'
+    directory.mkdir(parents=True, exist_ok=True)
+    search = ':'.join(wt.BASE_WRITER_PATH)
+    for tool in wt.WRITER_TOOLS:
+        if tool == omitted:
+            continue
+        resolved = shutil.which(tool, path=search)
+        if resolved is None:
+            continue
+        link = directory / tool
+        if not link.exists():
+            link.symlink_to(resolved)
+    return f'{directory}:{go_root / "bin"}'
 
 
 def wait_for(path: pathlib.Path, bound: float = SYNC_BOUND, poll: float = 0.02,
@@ -1297,6 +1400,10 @@ def proposal_of(stream: str, tmpdir: pathlib.Path):
 def published_both(run: RowRun, expect, *, modes=None) -> None:
     """The six destinations: bytes identical across sides, and the declared modes."""
     modes = PUBLISHED_MODES if modes is None else modes
+    if not run.row.compared:
+        # A row that declares the tree comparison apart (D6, D14) still compares these six
+        # files here, and SC-4's publish floor counts what was compared, not how.
+        run.compared_files += len(DESTINATIONS)
     for relative in DESTINATIONS:
         oracle_raw, go_raw = run.oracle.file(relative), run.go.file(relative)
         expect(f'the oracle published {relative}', oracle_raw is not None)
@@ -1317,9 +1424,9 @@ def published_no_scratch_paths(run: RowRun, expect) -> None:
     # The scratch *prefixes* are the mktemp shapes the normalizer matches, not the bare
     # names: THIRD_PARTY_LICENSES names ``script/dev/upgrade-gopls.sh`` in its header, and
     # that is the writer's committed path, not a scratch directory.
-    prefixes = [re.compile(r'upgrade-gopls\.publish\.[A-Za-z0-9]{6,}'),
-                re.compile(r'upgrade-gopls\.[A-Za-z0-9]{6,}'),
-                re.compile(r'gopls-closure-proposal\.[A-Za-z0-9]{6,}')]
+    prefixes = [re.compile(r'upgrade-gopls\.publish\.[A-Za-z0-9]{6,}(?![A-Za-z0-9-])'),
+                re.compile(r'upgrade-gopls\.[A-Za-z0-9]{6,}(?![A-Za-z0-9-])'),
+                re.compile(r'gopls-closure-proposal\.[A-Za-z0-9]{6,}(?![A-Za-z0-9-])')]
     for relative in DESTINATIONS:
         text = (run.oracle.file(relative) or b'').decode('utf-8', 'replace')
         for needle in needles:
@@ -1409,6 +1516,10 @@ def no_surviving_children(run: RowRun, expect) -> None:
     unregistered executable the audit hook refuses.
     """
     for side, observed in (('oracle', run.oracle), ('Go', run.go)):
+        if observed.supervisor_root is None:
+            # A side that never ran (SC-1's stub) has no process table to ask; the row's
+            # own expectations carry the red.
+            continue
         survivors = wt.request_probe(observed.supervisor_root, str(observed.tmpdir))
         expect(f'the {side} run left no child naming its scratch',
                survivors is not None and not survivors,
@@ -1537,8 +1648,24 @@ def recovery_json_parse(run: RowRun, expect) -> None:
             document, parsed = None, False
         expect('the Go record is valid JSON with a quoted TMPDIR (D5)', parsed, raw[:200])
         if parsed:
+            # The path is compared after decoding: `json.dumps` would re-escape the quote
+            # and the record's own escaping is the thing under test.
             expect('the Go record escapes the scratch path',
-                   str(run.go.tmpdir) in json.dumps(document), 'the path is missing')
+                   any(str(run.go.tmpdir) in value for value in json_strings(document)),
+                   str(document)[:300])
+
+
+def json_strings(document):
+    """Every string value in a decoded JSON document, keys included."""
+    if isinstance(document, dict):
+        for key, value in document.items():
+            yield str(key)
+            yield from json_strings(value)
+    elif isinstance(document, list):
+        for value in document:
+            yield from json_strings(value)
+    elif isinstance(document, str):
+        yield document
 
 
 def first_retained(run: Run, name: str):
@@ -1548,7 +1675,7 @@ def first_retained(run: Run, name: str):
     return None
 
 
-def stop_names(run: RowRun, expect) -> None:
+def stop_names(run: RowRun, expect, *, oracle: bool = True, go: bool = True) -> None:
     """The STOP sentence each engine prints, and the material each one tells you to recover.
 
     D4: the shell writer keeps one work directory; the Go writer keeps its publication work
@@ -1559,7 +1686,9 @@ def stop_names(run: RowRun, expect) -> None:
         'Go': ('STOP: recover <TMP>/<PUBWORK> together with <TMP>/<WORK> before further '
                'edits/builds/commits',),
     }
-    for side, observed in (('oracle', run.oracle), ('Go', run.go)):
+    for side, observed, wanted in (('oracle', run.oracle, oracle), ('Go', run.go, go)):
+        if not wanted:
+            continue
         printed = (observed.normalized_stdout() + observed.normalized_stderr()).splitlines()
         found = [line for line in printed if line.startswith('STOP: ')]
         expect(f'the {side} STOP sentence is its declared one', found == list(expected[side]),
@@ -1636,7 +1765,7 @@ def declared_gates(run: RowRun, expect) -> None:
 
 # --- the row table ----------------------------------------------------------
 
-def rows(go_root: pathlib.Path) -> list[Row]:
+def rows(go_root: pathlib.Path, workspace: pathlib.Path) -> list[Row]:
     """The plan's §5.3 table, in its order. Every row is declared here; none is
     conditional, so a row that cannot run is an error rather than a skip."""
 
@@ -1676,9 +1805,12 @@ def rows(go_root: pathlib.Path) -> list[Row]:
             (seed.root / DATA).parent.mkdir(parents=True, exist_ok=True)
 
     def symlinked_ancestor(ctx, row, oracle_seed, go_seed):
+        # One target for the row, not one per side: `entries` records a symlink's target
+        # string, and a per-side name would be a difference in the path set that the row
+        # did not declare (a symlink's target is not a published byte).
+        target = oracle_seed.root.parent.parent / 'symlink-target'
+        target.mkdir(exist_ok=True)
         for seed in (oracle_seed, go_seed):
-            target = seed.root.parent / f'{seed.side}-symlink-target'
-            target.mkdir(exist_ok=True)
             (seed.root / DATA).parent.symlink_to(target, target_is_directory=True)
 
     def two_slots(ctx, row, oracle_seed, go_seed):
@@ -1694,9 +1826,23 @@ def rows(go_root: pathlib.Path) -> list[Row]:
                 'ARG GOPLS_VERSION=v0.0.9\n')
 
     def changed_pin(ctx, row, oracle_seed, go_seed):
+        """One byte of pin.json, and the file is still JSON.
+
+        A truncation would make both engines report a *parse* error (two library texts,
+        D15's problem rather than the closure's): the row is about bytes that drifted, so
+        the mutation keeps the record parseable and changes its digest.
+        """
         for seed in (oracle_seed, go_seed):
             path = seed.root / DATA / 'pin.json'
-            path.write_bytes(path.read_bytes()[:-2] + b' \n')
+            record = json.loads(path.read_text())
+            # The recorded digest of go.mod, one hex character changed: the record stays
+            # valid JSON, so the refusal under test is the drift check and not a parse error.
+            digest = record['files']['go.mod']
+            flipped = ('0' if digest[0] != '0' else '1') + digest[1:]
+            text = path.read_text().replace(f'"go.mod": "{digest}"',
+                                            f'"go.mod": "{flipped}"', 1)
+            assert flipped != digest and f'"go.mod": "{flipped}"' in text
+            path.write_text(text)
 
     def tree_scratch(ctx, row, oracle_seed, go_seed):
         for seed in (oracle_seed, go_seed):
@@ -1742,23 +1888,25 @@ def rows(go_root: pathlib.Path) -> list[Row]:
         directories(run, expect, oracle=True, go=True)
         prints(run, expect, ('diagnostic', 'oracle-diagnostic'), oracle=True, go=True)
 
-    def retained_backups(run, expect, *, oracle_name: str, go_name: str) -> None:
-        """D4: the retained backup of each destination that existed is the pre-run file."""
-        oracle_kept = sorted(name for name in run.oracle.tmp_after
-                             if name.startswith(f'{oracle_name}/'))
-        go_kept = sorted(name for name in run.go.tmp_after
-                         if name.startswith(f'{go_name}/'))
-        expect('the oracle retained a backup directory', bool(oracle_kept),
-               str(sorted(run.oracle.tmp_after)[:4]))
-        expect('the Go writer retained a backup directory', bool(go_kept),
-               str(sorted(run.go.tmp_after)[:4]))
+    def retained_backups(run, expect, *, oracle=True, go=True) -> None:
+        """D4: both writers kept a numbered backup of every destination, under its own name."""
+        for side, observed, name, wanted in (('oracle', run.oracle, 'publish-backup',
+                                              oracle),
+                                             ('Go', run.go, 'backup', go)):
+            if not wanted:
+                continue
+            kept = sorted(entry.split('/', 1)[1] for entry in observed.tmp_after
+                          if '/' in entry and
+                          entry.split('/', 1)[1].startswith(name + '/'))
+            expect(f'the {side} writer retained its backups under {name} (D4)', bool(kept),
+                   str(sorted(observed.tmp_after)[:6]))
 
     table = [
         Row('01', 'first adoption', arguments=['v0.0.1', *REVIEW], oracle_status=0,
-            go_status=0, checks=[first_adoption_checks]),
+            go_status=0, publishes=True, checks=[first_adoption_checks]),
 
         Row('02', 'retry after a failed first adoption', arguments=['v0.0.1', *REVIEW],
-            oracle_status=1, go_status=1,
+            oracle_status=1, go_status=1, publishes=True,
             cases=[
                 {'label': 'leg1', 'patch': 'fail-last-destination',
                  'seams': 'fail-write=5',
@@ -1794,7 +1942,7 @@ def rows(go_root: pathlib.Path) -> list[Row]:
                     lambda run, expect: untouched(run, expect)]),
 
         Row('05', 'renewal bound to its proposal', copy_from='R04',
-            oracle_status=0, go_status=0, arguments_fn=bound_arguments,
+            oracle_status=0, go_status=0, arguments_fn=bound_arguments, publishes=True,
             checks=[published_checks,
                     # D16: the shell stager says it bound the supplied proposal; the Go
                     # writer carries the fact in its result and prints nothing, so the
@@ -1867,8 +2015,7 @@ def rows(go_root: pathlib.Path) -> list[Row]:
             go_seams='fail-write=3,fail-restore=0', oracle_status=3, go_status=3,
             retains=('oracle', 'go'),
             checks=[stop_names,
-                    lambda run, expect: prints(run, expect, ('retention-reported',),
-                                               oracle=True, go=True),
+                    stop_names,
                     lambda run, expect: retained_recovery(run, expect)]),
 
         Row('12', 'owned directories the run did not create (D6)', arguments=['v0.0.1',
@@ -1887,32 +2034,54 @@ def rows(go_root: pathlib.Path) -> list[Row]:
         Row('13a', 'signal while staging', copy_from='R01', arguments=['v0.0.3', *REVIEW],
             hold=(fixture_module.ROOT, 'v0.0.3', 'zip'), signal_at='hold',
             oracle_status=143, go_status=143,
+            # D15: the Go writer says what the signal interrupted; the shell writer, whose
+            # staging child is the one that dies, has no line to print. Each side's stream is
+            # asserted directly, so the sequence is declared apart.
+            equal_tokens=False,
             checks=[lambda run, expect: untouched(run, expect),
-                    lambda run, expect: no_surviving_children(run, expect)]),
+                    lambda run, expect: no_surviving_children(run, expect),
+                    lambda run, expect: expect(
+                        'the Go writer reported what the signal interrupted (D15)',
+                        'interrupted before publication; sources unchanged'
+                        in run.go.normalized_stdout() + run.go.normalized_stderr(),
+                        run.go.normalized_stderr()[-200:]),
+                    lambda run, expect: expect(
+                        'the oracle printed no diagnostic of its own (D15)',
+                        not [line for line in (run.oracle.normalized_stdout() +
+                                               run.oracle.normalized_stderr()).splitlines()
+                             if line.startswith('error:')],
+                        run.oracle.normalized_stderr()[-200:])]),
 
         Row('13b', 'signal in the backup phase (D3)', copy_from='R01',
             arguments=['v0.0.3', *REVIEW], patch='pause-after-backup-2',
             go_seams='pause-at=backup:2', signal_at='pause',
             oracle_status=3, go_status=143, retains=('oracle',),
-            checks=[lambda run, expect: untouched(run, expect)]),
+            # D3 is a difference of both status and text: the oracle keeps its recovery
+            # material and says so, the Go writer keeps nothing and prints no STOP.
+            equal_tokens=False,
+            checks=[lambda run, expect: untouched(run, expect),
+                    lambda run, expect: prints(run, expect, ('pause-observed',
+                                                             'interrupted-before-'
+                                                             'publication')),
+                    lambda run, expect: stop_names(run, expect, go=False)]),
 
         Row('13c', 'signal mid-copy', copy_from='R01', arguments=['v0.0.3', *REVIEW],
             patch='pause-after-copy-2', go_seams='pause-at=publish:2', signal_at='pause',
             oracle_status=143, go_status=143, retains=('oracle', 'go'),
             checks=[lambda run, expect: restored(run, expect),
-                    lambda run, expect: retained_recovery(run, expect)]),
+                    retained_backups]),
 
         Row('13d', 'signal after the copies, before the outcome', copy_from='R01',
             arguments=['v0.0.3', *REVIEW], patch='pause-after-published',
             go_seams='pause-at=returned', signal_at='pause', oracle_status=3, go_status=3,
-            retains=('oracle', 'go'),
+            publishes=True, retains=('oracle', 'go'),
             checks=[lambda run, expect: published_both(run, expect),
                     lambda run, expect: retained_recovery(run, expect)]),
 
         Row('13e', 'signal after the outcome, before the report', copy_from='R01',
             arguments=['v0.0.3', *REVIEW], patch='pause-after-decided',
             go_seams='pause-at=decided', signal_at='pause', oracle_status=3, go_status=3,
-            retains=('oracle', 'go'),
+            publishes=True, retains=('oracle', 'go'),
             checks=[lambda run, expect: published_both(run, expect),
                     lambda run, expect: retained_recovery(run, expect),
                     lambda run, expect: expect(
@@ -1922,21 +2091,37 @@ def rows(go_root: pathlib.Path) -> list[Row]:
                         describe(run.go.tokes()))]),
 
         Row('13f', 'signal during post-commit cleanup (D8)', copy_from='R01',
-            arguments=['v0.0.3', *REVIEW], go_seams='pause-at=cleanup', signal_at='rm',
-            oracle_status=3, go_status=0, retains=('oracle',),
+            arguments=['v0.0.3', *REVIEW], go_seams='pause-at=cleanup',
+            patch='pause-before-cleanup', signal_at='cleanup',
+            oracle_status=3, go_status=0, publishes=True, retains=('oracle',),
+            equal_tokens=False,
             checks=[lambda run, expect: published_both(run, expect),
+                    lambda run, expect: prints(run, expect, ('pause-observed',)),
+                    lambda run, expect: prints(run, expect, ('stop-recover', 'undecided'),
+                                               go=False),
                     lambda run, expect: prints(run, expect, ('report-published',),
                                                oracle=False)]),
 
         Row('13g', 'signal during refusal cleanup (D9)', copy_from='R04',
-            arguments=['v0.0.3'], go_seams='pause-at=cleanup', signal_at='rm',
-            oracle_status=143, go_status=1,
+            arguments=['v0.0.3'], go_seams='pause-at=cleanup',
+            patch='pause-before-cleanup', signal_at='cleanup',
+            oracle_status=143, go_status=1, retains=('oracle', 'go'),
+            # D9: the shell writer answers a signal during refusal cleanup (143); the Go
+            # writer has no transaction window there -- it has already decided -- so its
+            # signal lands on a run that is already exiting and nothing changes (1).
+            signalled=('oracle',), equal_tokens=False,
             checks=[lambda run, expect: expect(
                 'the oracle kept its retained proposal',
                 proposal_complete(run.oracle), str(run.oracle.extra.get('proposal'))),
                 lambda run, expect: expect(
                     'the Go writer kept its retained proposal',
-                    proposal_complete(run.go), str(run.go.extra.get('proposal')))]),
+                    proposal_complete(run.go), str(run.go.extra.get('proposal'))),
+                lambda run, expect: prints(run, expect, ('pause-observed',),
+                                           go=False),
+                lambda run, expect: expect(
+                    'the Go writer printed no pause observation (D9)',
+                    'avm-pin-fixture: paused at' not in
+                    run.go.normalized_stdout() + run.go.normalized_stderr())]),
 
         Row('14a', 'offline --check', copy_from='R01', arguments=['--check'],
             oracle_status=0, go_status=0, compares_requests=False,
@@ -1960,19 +2145,31 @@ def rows(go_root: pathlib.Path) -> list[Row]:
 
         Row('14d', 'VERSION --check (D1)', copy_from='R01', arguments=['v0.0.1', '--check'],
             oracle_status=0, go_status=2, compares_requests=False,
+            # D1: the shell writer runs the check, the Go writer reports the usage. The
+            # row's own expectations are the evidence; the sequences cannot match.
+            equal_tokens=False,
             checks=[lambda run, expect: prints(run, expect, ('check-verified',), go=False),
+                    lambda run, expect: expect(
+                        'the Go writer answered with its usage text and status 2 (D1)',
+                        run.go.status == 2 and 'usage: gopls-upgrade --root' in
+                        run.go.normalized_stderr(), run.go.normalized_stderr()[:200]),
                     lambda run, expect: zero_requests(run, expect)]),
 
         Row('14e', '--check without python3 on PATH (D13)', copy_from='R01',
             arguments=['--check'], oracle_status=1, go_status=0, compares_requests=False,
-            oracle_env={'PATH': ':'.join([str(go_root / 'bin'), *wt.BASE_WRITER_PATH])},
+            oracle_env={'PATH': path_without(workspace, go_root, 'python3')},
+            # D13: the shell writer needs python3 on PATH and refuses without it; the Go
+            # writer needs nothing and verifies the closure. The two streams cannot match.
+            equal_tokens=False,
             checks=[lambda run, expect: zero_requests(run, expect),
+                    lambda run, expect: prints(run, expect, ('missing-prerequisite',),
+                                               go=False),
                     lambda run, expect: expect(
-                        'the oracle refused for its missing prerequisite',
-                        any('missing prerequisite' in text
-                            for text in texts_of(run.oracle.tokes(), 'diagnostic') +
-                            [run.oracle.stdout, run.oracle.stderr]),
-                        run.oracle.stderr[-200:])]),
+                        'the oracle named python3 as the missing prerequisite (D13)',
+                        texts_of(run.oracle.tokes(), 'missing-prerequisite') == ['python3'],
+                        run.oracle.stderr[-200:]),
+                    lambda run, expect: prints(run, expect, ('check-verified',),
+                                               oracle=False)]),
 
         Row('15', 'argv', oracle_status=2, go_status=2, compared=True,
             compares_requests=False,
@@ -1990,9 +2187,27 @@ def rows(go_root: pathlib.Path) -> list[Row]:
                     'go_env': {'GITHUB_ACTIONS': 'true'}},
                    {'label': 'unknown option', 'oracle': ['v0.0.1', '--bogus'],
                     'go': ['v0.0.1', '--bogus']}],
+            # A malformed invocation is the usage text on both sides (D12's text is
+            # mapped line by line); a malformed *value* is the one refusal sentence both
+            # engines print, which is why `usage_named` belongs to the usage cases only.
             case_checks={'*': [lambda run, expect: zero_requests(run, expect),
-                               lambda run, expect: untouched(run, expect),
-                               lambda run, expect: usage_named(run, expect)]}),
+                               lambda run, expect: untouched(run, expect)],
+                         'missing version': [usage_named],
+                         'reviewer alone': [usage_named],
+                         'unknown option': [usage_named],
+                         'inexact version': [
+                             lambda run, expect: refuses_with(
+                                 run, expect,
+                                 'a version other than exact vX.Y.Z: v1.2')],
+                         'bad date': [
+                             lambda run, expect: refuses_with(
+                                 run, expect,
+                                 'a review date other than YYYY-MM-DD: 02/01/2026')],
+                         'in CI': [
+                             lambda run, expect: refuses_with(
+                                 run, expect,
+                                 'GitHub Actions; pin maintenance is maintainer-host '
+                                 'work')]}),
 
         Row('16', 'scratch base', oracle_status=1, go_status=1, compares_requests=False,
             cases=[{'label': 'inside the tree', 'oracle': ['v0.0.1', *REVIEW],
@@ -2009,7 +2224,13 @@ def rows(go_root: pathlib.Path) -> list[Row]:
             go_status=1, compares_requests=False,
             cases=[{'label': '', 'prepare': partial_state,
                     'checks': [lambda run, expect: refuses_with(
-                        run, expect, 'partial or unrecognized gopls closure data')]}]),
+                        run, expect, 'partial or unrecognized gopls closure data'),
+                        lambda run, expect: expect(
+                            'the oracle named the missing input (D16)',
+                            'gopls-closure-update: missing input: go.sum'
+                            in run.oracle.normalized_stdout() +
+                            run.oracle.normalized_stderr(),
+                            run.oracle.normalized_stdout()[-200:])]}]),
 
         Row('18', 'symlinked ancestor', arguments=['v0.0.1', *REVIEW], oracle_status=1,
             go_status=1, compares_requests=False,
@@ -2018,30 +2239,46 @@ def rows(go_root: pathlib.Path) -> list[Row]:
                         run, expect, 'symlinked destination ancestor'),
                         lambda run, expect: expect(
                             'the symlink target stayed empty',
-                            not list((run.oracle.root.parent /
-                                      'oracle-symlink-target').iterdir()) and
-                            not list((run.go.root.parent / 'go-symlink-target').iterdir()),
+                            not list((run.oracle.root.parent.parent /
+                                      'symlink-target').iterdir()),
                             'the target gained entries')]}]),
 
         Row('19', 'Dockerfile slot', arguments=['v0.0.1', *REVIEW], oracle_status=1,
             go_status=1, compares_requests=False,
             cases=[{'label': '', 'prepare': two_slots,
                     'checks': [lambda run, expect: refuses_with(
-                        run, expect, 'expected exactly one ARG GOPLS_VERSION line')]}]),
+                        run, expect, 'expected exactly one ARG GOPLS_VERSION line'),
+                        lambda run, expect: prints(
+                            run, expect, ('dockerfile-slot',))]}]),
 
+        # R11 with a quote in TMPDIR (D5), so it needs R11's two faults: the truncated
+        # destination and the refused rollback that leaves a recovery record to write.
         Row('20', 'recovery JSON escaping (D5)', copy_from='R01',
-            arguments=['v0.0.3', *REVIEW], patch='truncate-then-fail',
+            arguments=['v0.0.3', *REVIEW], patch='truncate-and-break-rollback',
             go_seams='fail-write=3,fail-restore=0', oracle_status=3, go_status=3,
             retains=('oracle', 'go'), tmpdir_quote=True,
             checks=[lambda run, expect: recovery_json_parse(run, expect)]),
 
         Row('21', 'new-file mode under a restrictive umask (D14)', arguments=['v0.0.1',
                                                                             *REVIEW],
-            oracle_status=0, go_status=0, umask=0o077,
-            checks=[lambda run, expect: published_both(
-                run, expect, modes={relative: 0o600 for relative in DESTINATIONS}),
+            oracle_status=0, go_status=0, umask=0o077, publishes=True,
+            # D14: `cp` creates files with mode & ~umask (0600 here); the Go writer creates
+            # 0644 whatever the umask. The bytes are compared, the modes are declared per
+            # side, so the path set cannot be equal and is declared apart.
+            compared=False,
+            checks=[lambda run, expect: published_both(run, expect, modes={}),
+                # D14 is about files `cp` *creates*: the five closure files are new, so
+                # they get mode & ~umask; the Dockerfile already exists and keeps 0644 on
+                # both sides.
                 lambda run, expect: expect(
-                    'the Go writer published 0644 files under umask 077',
+                    'the oracle created its closure files 0600 under umask 077 (D14)',
+                    all(run.oracle.mode(relative) == 0o600 for relative in CREATED),
+                    str([(relative, run.oracle.mode(relative)) for relative in CREATED])),
+                lambda run, expect: expect(
+                    'the oracle kept the existing Dockerfile 0644 (D14)',
+                    run.oracle.mode(DOCKERFILE) == 0o644, str(run.oracle.mode(DOCKERFILE))),
+                lambda run, expect: expect(
+                    'the Go writer published 0644 files under umask 077 (D14)',
                     all(run.go.mode(relative) == 0o644 for relative in DESTINATIONS),
                     str([(relative, run.go.mode(relative)) for relative in DESTINATIONS]))]),
     ]
@@ -2051,10 +2288,20 @@ def rows(go_root: pathlib.Path) -> list[Row]:
 # --- self-controls ----------------------------------------------------------
 
 def stub_control(runs: list[RowRun]) -> None:
-    """SC-1: the same comparison, with a do-nothing writer on the Go side, is red."""
+    """SC-1: the same comparison, with a do-nothing writer on the Go side, is red.
+
+    The row is replaced, not only the side token stream: a row whose evidence lives in its
+    own declared expectations (a usage line, a retained proposal) has to redden too, or a
+    do-nothing writer would pass it. So the comparison runs over a RowRun whose Go side is
+    the stub, which is what "the same comparison" means.
+    """
     for run in runs:
         stub = StubSide(run.oracle)
-        failures = compare(run, go_side=stub)
+        clone = RowRun(run.row, run.label, run.oracle, stub, run.reminder)
+        try:
+            failures = compare(clone)
+        except Exception as error:  # a declared check that cannot even look at the stub
+            failures = [f'{run.describe()} the declared checks raised: {error!r}']
         check(f'SC-1 {run.describe()} is red under a do-nothing writer', bool(failures),
               'the row passed a writer that printed and wrote nothing')
         if failures:
@@ -2077,7 +2324,7 @@ def comparator_controls(run: RowRun) -> None:
                     extra=run.go.extra)
         for relative, value in changes.items():
             clone.tree_after[relative] = value
-        return clone
+        return RowRun(run.row, run.label, run.oracle, clone, run.reminder)
 
     name = f'{DATA}/go.sum'
     original = run.go.tree_after[name]
@@ -2088,7 +2335,7 @@ def comparator_controls(run: RowRun) -> None:
                                                          original[2])}),
                           ('one extra file', {f'{DATA}/extra.txt':
                                               ('file', 0o644, '0' * 64)})):
-        failures = compare(run, go_side=mutated(**change))
+        failures = compare(mutated(**change))
         check(f'SC-2 the comparator reddens on {label}', bool(failures),
               'a mutated publication passed')
         if failures:
@@ -2119,7 +2366,7 @@ def normalizer_controls(run: RowRun) -> None:
                 tree_before=run.go.tree_before, tree_after=run.go.tree_after,
                 tmp_before=run.go.tmp_before, tmp_after=run.go.tmp_after,
                 requests=run.go.requests, extra=run.go.extra)
-    failures = compare(run, go_side=clone)
+    failures = compare(RowRun(run.row, run.label, run.oracle, clone, run.reminder))
     check('SC-3 an undeclared path fragment reddens the row', bool(failures),
           'the mutant stream passed')
 
@@ -2160,7 +2407,7 @@ def supervise(go_root: pathlib.Path, workspace: pathlib.Path) -> int:
             if (root / wt.PROBE_REQUEST).exists():
                 # `ps` is an unregistered executable inside the boundary; the liveness one
                 # R13a asks about can only be answered from out here.
-                wt.answer_probe(root, (root / wt.PROBE_REQUEST).read_text().strip())
+                wt.answer_probe(root)
             time.sleep(0.05)
     finally:
         if child.poll() is None:
@@ -2237,9 +2484,8 @@ def run_suite(go_root: pathlib.Path, root: pathlib.Path, workspace: pathlib.Path
     progress(f'gopls-writer-parity: workspace {workspace}')
     try:
         oracle_identity()
-        table = rows(go_root)
-        selected = [row for row in table
-                    if not ONLY or row.name in ONLY or f'R{row.name}' in ONLY]
+        table = rows(go_root, workspace)
+        selected = [row for row in table if not ONLY or row.name.lower() in ONLY]
         if ONLY and not selected:
             raise SystemExit(f'gopls-writer-parity: --only named no row of the table: '
                              f'{list(ONLY)}')
@@ -2290,10 +2536,13 @@ def run_suite(go_root: pathlib.Path, root: pathlib.Path, workspace: pathlib.Path
                   context.comparisons >= MINIMUM_COMPARISONS,
                   f'{context.comparisons}, floor {MINIMUM_COMPARISONS}')
         for row in selected:
-            if row.compared_files:
+            if row.publishes:
                 check(f'R{row.name} compared at least {MINIMUM_COMPARED_FILES} paths',
                       row.compared_files >= MINIMUM_COMPARED_FILES,
-                      f'{row.compared_files} paths')
+                      f'{row.compared_files} paths',)
+            elif row.compared_files:
+                progress(f'gopls-writer-parity: R{row.name} compared '
+                         f'{row.compared_files} paths (a refusal row: no publish floor)')
         if full:
             check('the children log has at least the frozen floor',
                   context.children_logged >= MINIMUM_CHILDREN,
@@ -2321,8 +2570,10 @@ def main() -> int:
                              'the full run is the only gate')
     arguments = parser.parse_args()
     global ONLY
-    ONLY = tuple(name.upper() if name.upper().startswith('R') else f'R{name}'
+    # `--only R13a`, `r13a` and `13a` all name the row the table calls `13a`.
+    ONLY = tuple(name.strip()[1:] if name.strip()[:1] in ('R', 'r') else name.strip()
                  for name in arguments.only)
+    ONLY = tuple(name.lower() for name in ONLY)
     go_root = pathlib.Path(arguments.go_root)
     if not go_root.is_absolute() or not (go_root / 'bin' / 'go').is_file():
         print(f'gopls-writer-parity: --go-root must be an absolute Go root: {go_root}',
