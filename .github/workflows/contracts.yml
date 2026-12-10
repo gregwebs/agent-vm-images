@@ -60,3 +60,55 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Hermetic and static gates
         run: bash script/test/contracts.sh
+  writer-parity:
+    # The gopls writer differential (#253 step 7) gets its own job and its own ceiling.
+    # It is one self-contained comparison -- 31 rows, two writers, one loopback proxy --
+    # and it must not share the contracts job's ceiling:
+    #
+    #   contracts / fast    43m21s, 44m31s, 45m16s measured on PR #342 against
+    #                       timeout-minutes: 45, and the slowest was cancelled at the
+    #                       ceiling (#276).
+    #   this suite          4m45s measured on darwin (31 rows, 38 comparisons, 275
+    #                       checks). CI Linux is its first Linux run; step 9 records it.
+    #
+    # Adding 4m45s to a job whose slowest run was already at its ceiling does not make a
+    # flake more likely, it makes the ceiling certain, so the differential is budgeted
+    # here instead: 20 minutes, roughly four times the only measurement there is. The
+    # suite stays wired into `script/test/contracts.sh` -- the local full gate includes
+    # it -- and this job runs it alone.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # No history is read: both writers' trees are built from the committed bytes this
+      # checkout already has, and nothing here regenerates them.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        timeout-minutes: 10
+        with:
+          # Same selection as the contracts job: go.mod's toolchain line, and no module
+          # cache because everything is vendored.
+          go-version-file: go.mod
+          cache: false
+      - name: Assert the go.mod toolchain
+        timeout-minutes: 10
+        run: bash script/ci/assert-go-toolchain.sh
+      - name: Fixture prerequisites
+        timeout-minutes: 10
+        run: |
+          # The same boundary the contracts job installs for the gopls fixtures:
+          # bubblewrap confines every writer child, and Ubuntu 24.04's unprivileged
+          # user-namespace restriction must be lifted or the isolation control refuses
+          # rather than weakening silently (#102). coreutils gives the shell writer its
+          # sha256sum and cmp; python3 runs the shell writer's two modules and the suite.
+          bash script/ci/apt-install.sh coreutils python3 bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: The gopls writer differential
+        timeout-minutes: 18
+        run: |
+          # `-u`: the suite prints `row N/M <name>` before each row, so a stall names its
+          # row; every row also has its own deadline. --go-root is the already selected
+          # toolchain root, so nothing downloads a compiler here.
+          selected_goroot=$(GOTOOLCHAIN=auto go env GOROOT)
+          python3 -u script/test/gopls-writer-parity.py --go-root "$selected_goroot"
