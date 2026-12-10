@@ -348,6 +348,38 @@ func TestCarriedRefusesADifferentSelection(t *testing.T) {
 	if Carried(&revisedRule, data.Pin.Gopls, candidate) {
 		t.Fatal("a revised signature policy did not stop the carry")
 	}
+	// The wrapper and the sums are part of what the review covered. A loaded record can
+	// carry the same selected modules at another wrapper `go` directive -- the modules do
+	// not name it -- and a go.sum may gain a row for a module the selection does not name
+	// without `requireSelectedSums` objecting, so these two digests are the only witness
+	// of either change.
+	for _, field := range []Filename{FileGoMod, FileGoSum} {
+		changedFile := *data
+		changedFile.Pin.Files = map[Filename]SHA256{}
+		for name, digest := range data.Pin.Files {
+			changedFile.Pin.Files[name] = digest
+		}
+		changedFile.Pin.Files[field] = SHA256("0" + string(data.Pin.Files[field])[1:])
+		if Carried(&changedFile, data.Pin.Gopls, candidate) {
+			t.Fatalf("a different %s digest did not stop the carry", field)
+		}
+	}
+	// The review's own rationale: the loader accepts any non-empty reason, reassess_when
+	// and evidence list, so only this predicate sees a revision of them.
+	revisedReassess := *data
+	revisedReassess.Pin.Review.ReassessWhen = data.Pin.Review.ReassessWhen + "; and on a new leaf"
+	if Carried(&revisedReassess, data.Pin.Gopls, candidate) {
+		t.Fatal("a revised reassess_when did not stop the carry")
+	}
+	revisedEvidence := *data
+	revisedEvidence.Pin.Review.Evidence = append([]string{}, data.Pin.Review.Evidence...)
+	if len(revisedEvidence.Pin.Review.Evidence) == 0 {
+		t.Fatal("the committed review carries no evidence, so the revision is not witnessed")
+	}
+	revisedEvidence.Pin.Review.Evidence[0] = "https://example.invalid/other"
+	if Carried(&revisedEvidence, data.Pin.Gopls, candidate) {
+		t.Fatal("a revised evidence list did not stop the carry")
+	}
 	// The pinned compiler is not reviewed module content: `Carried` takes no compiler
 	// input, so a bump of the record's own `go` slot alone still carries. That is held
 	// here rather than left as a comment, because deleting the field would be silent.

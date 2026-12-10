@@ -501,11 +501,17 @@ func RenewalReview(release ReleaseVersion, candidate *Candidate, reviewedOn Date
 
 // Carried reports whether a previous record's review still covers this candidate.
 //
-// The whole reviewed scope must be unchanged: the selected modules with their
-// content and go.mod identities, the notice identity of every module (and therefore
-// the transported notice bytes), the signature inventory, and every
-// determination/policy constant. A graph-only comparison would silently extend an
-// old review over new evidence.
+// The whole reviewed scope must be unchanged: the selected modules with their content
+// and go.mod identities, the wrapper and sums the record carries, the notice identity of
+// every module (and therefore the transported notice bytes), the signature inventory, and
+// the review's own rationale (reason, reassess_when, evidence, signature policy). A
+// graph-only comparison would silently extend an old review over new evidence.
+//
+// The determination, the notice policy and the follow-up are deliberately not compared
+// here: the loader refuses a record carrying any other value (`parseReview`, through
+// SupportedDeterminations, SupportedNoticePolicies and the follow-up rule), and every
+// previous record this function is given came through it. Comparing them again would be a
+// second authority for one security rule.
 func Carried(previous *Data, release ReleaseVersion, candidate *Candidate) bool {
 	if previous == nil {
 		return false
@@ -516,13 +522,10 @@ func Carried(previous *Data, release ReleaseVersion, candidate *Candidate) bool 
 		previous.Pin.Files[FileGoMod] == candidate.Files[FileGoMod] &&
 		previous.Pin.Files[FileGoSum] == candidate.Files[FileGoSum] &&
 		previous.Pin.Files[FileLicenses] == candidate.Files[FileLicenses] &&
-		review.Determination == Determination &&
 		review.Reason == DeterminationReason &&
 		review.ReassessWhen == DeterminationReassess &&
 		sameStrings(review.Evidence, ReviewEvidence(release)) &&
 		review.SignatureRule == VcsSignaturePolicy &&
-		review.NoticeRule == NoticePolicy &&
-		review.FollowUp == AuthenticationIssue &&
 		sameSignatures(review.Signatures, candidate.Signatures)
 }
 

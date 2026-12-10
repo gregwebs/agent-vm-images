@@ -176,6 +176,13 @@ func TestReviewScopeRefuses(t *testing.T) {
 			},
 		},
 		{
+			name:     "an unsupported notice policy",
+			fragment: "unsupported notice policy",
+			edit: func(document map[string]any) {
+				authentication(document)["notice_policy"] = "reviewed-root-notices-only-v1"
+			},
+		},
+		{
 			name:     "a follow-up that is not the filed issue",
 			fragment: "follow-up must be the filed #94 sub-issue",
 			edit: func(document map[string]any) {
