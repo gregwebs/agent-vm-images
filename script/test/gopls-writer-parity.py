@@ -834,7 +834,12 @@ def tree_difference(left: dict, right: dict, limit: int = 6) -> str:
 # --- one comparison ---------------------------------------------------------
 
 class RowRun:
-    """One comparison: the same row's two sides, and the row's declarations."""
+    """One comparison: the row's Go run and the row's declarations.
+
+    S5b-1: the oracle still runs (the row machinery executes it as before) and its run is
+    carried here for nothing but the patch name its own tree needs to be read with. Nothing
+    asserts it; S5b-2 deletes it.
+    """
 
     def __init__(self, row, label: str, oracle: Run, go: Run, reminder=None) -> None:
         self.row = row
@@ -847,6 +852,7 @@ class RowRun:
                                 list(row.case_checks.get('*', [])))
 
     def side(self, name: str) -> Run:
+        """The run of one side. The oracle's run is kept for its tree only (S5b-1)."""
         return self.oracle if name == 'oracle' else self.go
 
     def describe(self) -> str:
@@ -860,19 +866,18 @@ def compare(run: RowRun) -> list[str]:
     """The one comparison every row runs, including under the do-nothing control.
 
     It returns its failures instead of recording them, so SC-1 can ask the same question of
-    a stub and require a non-empty answer.
+    a stub and require a non-empty answer. Since S5b-1 every assertion here is about the Go
+    run: the oracle's status, stream, tree and requests are no longer compared, and the
+    frozen values from S1 are what hold the Go side's status, tokens and changed paths.
     """
     failures: list[str] = []
-    row, oracle = run.row, run.oracle
-    go = run.go
+    row, go = run.row, run.go
     label = run.describe()
 
     def expect(name: str, condition: bool, detail: str = '') -> None:
         if not condition:
             failures.append(f'{label} {name}' + (f' ({detail})' if detail else ''))
 
-    expect('the oracle exited with the declared status', oracle.status in row.oracle_statuses,
-           f'{oracle.status}, declared {sorted(row.oracle_statuses)}')
     expect('the Go writer exited with the declared status', go.status in row.go_statuses,
            f'{go.status}, declared {sorted(row.go_statuses)}')
     frozen = FROZEN_DOCUMENT.get(label)
@@ -898,41 +903,23 @@ def compare(run: RowRun) -> list[str]:
             expect('the Go stager asked for the frozen module objects',
                    observed == frozen['module_objects'],
                    f'{observed}, frozen {frozen["module_objects"]}')
-    for side, observed in (('oracle', oracle), ('Go', go)):
-        unknown = [token.line for token in observed.tokes() if isinstance(token, Unknown)]
-        expect(f'the {side} stream is classified', not unknown, f'unknown: {unknown[:3]}')
-    if row.equal_tokens:
-        expect('the two sides printed the same token sequence',
-               oracle.tokes() == go.tokes(),
-               f'oracle [{describe(oracle.tokes())}] Go [{describe(go.tokes())}] '
-               + token_difference(oracle.tokes(), go.tokes()))
-    if row.compared:
-        left = visible(oracle.tree_after, run.patch_name())
-        right = visible(go.tree_after, run.patch_name())
-        differences = tree_difference(left, right)
-        run.compared_files += sum(1 for name in set(left) & set(right)
-                                  if left[name][0] == 'file')
-        expect('the checkouts hold the same paths, bytes and modes', not differences,
-               differences)
-    for side, observed in (('oracle', oracle), ('Go', go)):
-        if side.lower() in [name.lower() for name in row.retains]:
-            expect(f'the {side} writer retained its recovery material',
-                   bool(observed.tmp_after), 'nothing under its TMPDIR')
-        else:
-            expect(f'the {side} writer removed its scratch material',
-                   not observed.tmp_after, str(sorted(observed.tmp_after)[:4]))
+    unknown = [token.line for token in go.tokes() if isinstance(token, Unknown)]
+    expect('the Go stream is classified', not unknown, f'unknown: {unknown[:3]}')
+    if row.compared and frozen is not None:
+        # The cross-side tree equality went with the oracle. The claim that replaces it is
+        # the frozen changed-path map, asserted above; what is counted here is every path
+        # (file or directory) that map compares, for SC-4's publish floor.
+        run.compared_files += len(frozen['changed'])
+    if 'go' in [name.lower() for name in row.retains]:
+        expect('the Go writer retained its recovery material', bool(go.tmp_after),
+               'nothing under its TMPDIR')
+    else:
+        expect('the Go writer removed its scratch material', not go.tmp_after,
+               str(sorted(go.tmp_after)[:4]))
     if row.compares_requests:
-        for side, observed in (('oracle', oracle), ('Go', go)):
-            objects = module_requests(observed.requests)
-            expect(f'the {side} stager asked the proxy for module objects',
-                   len(objects) >= MINIMUM_REQUESTS, f'{len(objects)} objects')
-        if row.same_requests:
-            expect('both sides requested the same module objects',
-                   module_requests(oracle.requests) == module_requests(go.requests),
-                   'oracle only ' + str(sorted(module_requests(oracle.requests) -
-                                               module_requests(go.requests))[:3]) +
-                   ' Go only ' + str(sorted(module_requests(go.requests) -
-                                            module_requests(oracle.requests))[:3]))
+        objects = module_requests(go.requests)
+        expect('the Go stager asked the proxy for module objects',
+               len(objects) >= MINIMUM_REQUESTS, f'{len(objects)} objects')
     for specific in run.declared_checks:
         specific(run, expect)
     return failures
@@ -1524,29 +1511,25 @@ def proposal_of(stream: str, tmpdir: pathlib.Path):
 # --- declared checks the rows share -----------------------------------------
 
 def published_both(run: RowRun, expect, *, modes=None) -> None:
-    """The six destinations: bytes identical across sides, and the declared modes."""
+    """The six destinations: Go published each one, with the declared mode.
+
+    S5b-1: the oracle still runs and nothing asserts it (S5b-2 deletes it), so the bytes
+    asserted here are the Go writer's own — the frozen changed-path map is what holds them.
+    """
     modes = PUBLISHED_MODES if modes is None else modes
     if not run.row.compared:
-        # A row that declares the tree comparison apart (D6, D14) still compares these six
-        # files here, and SC-4's publish floor counts what was compared, not how.
         run.compared_files += len(DESTINATIONS)
     for relative in DESTINATIONS:
-        oracle_raw, go_raw = run.oracle.file(relative), run.go.file(relative)
-        expect(f'the oracle published {relative}', oracle_raw is not None)
-        expect(f'the Go writer published {relative}', go_raw is not None)
-        expect(f'{relative} is byte-identical on both sides', oracle_raw == go_raw,
-               f'{len(oracle_raw or b"")}B vs {len(go_raw or b"")}B')
+        expect(f'the Go writer published {relative}', run.go.file(relative) is not None)
         if relative in modes:
-            for side, observed in (('oracle', run.oracle), ('Go', run.go)):
-                expect(f'the {side} writer gave {relative} mode {modes[relative]:04o}',
-                       observed.mode(relative) == modes[relative],
-                       f'{observed.mode(relative)}')
+            expect(f'the Go writer gave {relative} mode {modes[relative]:04o}',
+                   run.go.mode(relative) == modes[relative],
+                   f'{run.go.mode(relative)}')
 
 
 def published_no_scratch_paths(run: RowRun, expect) -> None:
     """Published bytes carry none of the strings the normalizer would have replaced."""
-    needles = [str(run.oracle.root), os.path.realpath(run.oracle.root),
-               str(run.oracle.tmpdir)]
+    needles = [str(run.go.root), os.path.realpath(run.go.root), str(run.go.tmpdir)]
     # The scratch *prefixes* are the mktemp shapes the normalizer matches, not the bare
     # names: THIRD_PARTY_LICENSES names ``script/dev/upgrade-gopls.sh`` in its header, and
     # that is the writer's committed path, not a scratch directory.
@@ -1554,7 +1537,7 @@ def published_no_scratch_paths(run: RowRun, expect) -> None:
                 re.compile(r'upgrade-gopls\.[A-Za-z0-9]{6,}(?![A-Za-z0-9-])'),
                 re.compile(r'gopls-closure-proposal\.[A-Za-z0-9]{6,}(?![A-Za-z0-9-])')]
     for relative in DESTINATIONS:
-        text = (run.oracle.file(relative) or b'').decode('utf-8', 'replace')
+        text = (run.go.file(relative) or b'').decode('utf-8', 'replace')
         for needle in needles:
             expect(f'{relative} carries no scratch path', needle not in text, needle)
         for prefix in prefixes:
@@ -1563,36 +1546,36 @@ def published_no_scratch_paths(run: RowRun, expect) -> None:
                    found.group(0) if found is not None else '')
 
 
-def directories(run: RowRun, expect, *, oracle: bool, go: bool) -> None:
+def directories(run: RowRun, expect, *, oracle: bool = False, go: bool = True) -> None:
+    """The Go writer's data-directory set is as the row declares."""
+    del oracle  # S5b-1: the oracle's declaration is no longer asserted.
     for name in ('examples/layers/go-dev/data', DATA):
-        expect(f'the oracle directory set is as declared for {name}',
-               run.oracle.kept(name) == oracle,
-               f'{run.oracle.kept(name)}, declared {oracle}')
         expect(f'the Go directory set is as declared for {name}',
                run.go.kept(name) == go, f'{run.go.kept(name)}, declared {go}')
 
 
-def untouched(run: RowRun, expect, names=DESTINATIONS) -> None:
+def untouched(run: RowRun, expect, names=DESTINATIONS, oracle=False, go=True) -> None:
+    del oracle
     for relative in names:
-        for side, observed in (('oracle', run.oracle), ('Go', run.go)):
-            expect(f'the {side} writer left {relative} untouched',
-                   run_unchanged(observed, relative),
-                   f'{observed.tree_before.get(relative)} -> '
-                   f'{observed.tree_after.get(relative)}')
+        if not go:
+            expect(f'the Go writer touched {relative}', not run_unchanged(run.go, relative),
+                   'the row declares a touch the writer did not make')
+            continue
+        expect(f'the Go writer left {relative} untouched', run_unchanged(run.go, relative),
+               f'{run.go.tree_before.get(relative)} -> {run.go.tree_after.get(relative)}')
 
 
-def restored(run: RowRun, expect, names=DESTINATIONS) -> None:
+def restored(run: RowRun, expect, names=DESTINATIONS, oracle=False, go=True) -> None:
+    del oracle, go
     for relative in names:
-        for side, observed in (('oracle', run.oracle), ('Go', run.go)):
-            before = observed.tree_before.get(relative)
-            after = observed.tree_after.get(relative)
-            if before is None:
-                expect(f'the {side} writer created nothing at {relative}', after is None,
-                       str(after))
-                continue
-            expect(f'the {side} writer restored {relative}',
-                   after is not None and after[1] == before[1] and after[2] == before[2],
-                   f'before {before} after {after}')
+        before = run.go.tree_before.get(relative)
+        after = run.go.tree_after.get(relative)
+        if before is None:
+            expect(f'the Go writer created nothing at {relative}', after is None, str(after))
+            continue
+        expect(f'the Go writer restored {relative}',
+               after is not None and after[1] == before[1] and after[2] == before[2],
+               f'before {before} after {after}')
 
 
 def run_unchanged(run: Run, relative: str) -> bool:
@@ -1600,29 +1583,38 @@ def run_unchanged(run: Run, relative: str) -> bool:
 
 
 def prints(run: RowRun, expect, kinds, *, oracle: bool = True, go: bool = True) -> None:
-    for side, observed, wanted in (('oracle', run.oracle, oracle), ('Go', run.go, go)):
-        if not wanted:
-            continue
-        for kind in kinds:
-            expect(f'the {side} side printed a {kind} token',
-                   bool(tokens_of_kind(observed.tokes(), kind)),
-                   describe(observed.tokes()))
+    """The Go side printed these tokens — or, with ``go=False``, printed none of them.
+
+    ``go=False`` used to mean "only the oracle printed this", which was D1/D8/D13's evidence.
+    One-sided it stays the same claim about the remaining writer: the Go side does not print
+    it. ``oracle=True`` is now inert and is deleted with the oracle in S5b-2.
+    """
+    del oracle
+    for kind in kinds:
+        printed = bool(tokens_of_kind(run.go.tokes(), kind))
+        if go:
+            expect(f'the Go side printed a {kind} token', printed,
+                   describe(run.go.tokes()))
+        else:
+            expect(f'the Go side printed no {kind} token (D1/D8/D13)', not printed,
+                   describe(run.go.tokes()))
 
 
 def refuses_with(run: RowRun, expect, text: str, *, oracle: bool = True,
                  go: bool = True) -> None:
-    """The side refused, and its own text says why.
+    """The Go writer refused, and its own text says why (or did not, with ``go=False``).
 
     Searched in the normalized streams rather than in one token kind: a refusal is a
-    printed sentence, and D15 declares which of the two engines' sentences means it, not
-    which token kind carries it.
+    printed sentence, and the row declares which sentence means it, not which token kind
+    carries it.
     """
-    for side, observed, wanted in (('oracle', run.oracle, oracle), ('Go', run.go, go)):
-        if not wanted:
-            continue
-        printed = observed.normalized_stdout() + observed.normalized_stderr()
-        expect(f'the {side} refusal names {text!r}', text in printed,
-               (observed.normalized_stderr() or observed.normalized_stdout())[-300:])
+    del oracle
+    printed = run.go.normalized_stdout() + run.go.normalized_stderr()
+    if go:
+        expect(f'the Go refusal names {text!r}', text in printed,
+               (run.go.normalized_stderr() or run.go.normalized_stdout())[-300:])
+    else:
+        expect(f'the Go refusal does not name {text!r}', text not in printed, printed[-300:])
 
 
 def children_are_the_compiler(run: RowRun, expect, go_root) -> None:
@@ -1636,107 +1628,71 @@ def children_are_the_compiler(run: RowRun, expect, go_root) -> None:
 
 
 def no_surviving_children(run: RowRun, expect) -> None:
-    """No child either writer started is still running: nothing names its scratch.
+    """No child the Go writer started is still running: nothing names its scratch.
 
     Asked through the supervisor: this suite runs inside the boundary, where `ps` is an
     unregistered executable the audit hook refuses.
     """
-    for side, observed in (('oracle', run.oracle), ('Go', run.go)):
-        if observed.supervisor_root is None:
-            # A side that never ran (SC-1's stub) has no process table to ask; the row's
-            # own expectations carry the red.
-            continue
-        survivors = wt.request_probe(observed.supervisor_root, str(observed.tmpdir))
-        expect(f'the {side} run left no child naming its scratch',
-               survivors is not None and not survivors,
-               'the supervisor did not answer' if survivors is None else str(survivors[:2]))
+    if run.go.supervisor_root is None:
+        return
+    survivors = wt.request_probe(run.go.supervisor_root, str(run.go.tmpdir))
+    expect('the Go run left no child naming its scratch',
+           survivors is not None and not survivors,
+           'the supervisor did not answer' if survivors is None else str(survivors[:2]))
 
 
 def zero_requests(run: RowRun, expect) -> None:
-    for side, observed in (('oracle', run.oracle), ('Go', run.go)):
-        expect(f'the {side} side asked the proxy for nothing', not observed.requests,
-               str(observed.requests[:3]))
+    expect('the Go side asked the proxy for nothing', not run.go.requests,
+           str(run.go.requests[:3]))
 
 
 def mtimes_unchanged(run: RowRun, expect, before: dict) -> None:
-    """The no-touch rows: neither writer rewrote a destination or its directories."""
+    """The no-touch rows: the writer rewrote neither a destination nor its directories."""
     names = DESTINATIONS + ('examples/layers/go-dev/data', DATA)
-    expect('the row captured the pre-run mtimes', all(side in before
-                                                      for side in ('oracle', 'go')),
-           str(sorted(before)))
-    for side in ('oracle', 'go'):
-        observed = run.side(side)
-        names_for_side = [name for name in names if (observed.root / name).exists()]
-        after = wt.mtimes(observed.root, names_for_side)
-        expected = before[side]
-        expect(f'the {side} writer changed no mtime',
-               {name: after[name] for name in after} ==
-               {name: expected[name] for name in after if name in expected},
-               f'before {expected} after {after}')
+    expect('the row captured the pre-run mtimes', 'go' in before, str(sorted(before)))
+    observed = run.go
+    names_for_side = [name for name in names if (observed.root / name).exists()]
+    after = wt.mtimes(observed.root, names_for_side)
+    expected = before['go']
+    expect('the Go writer changed no mtime',
+           {name: after[name] for name in after} ==
+           {name: expected[name] for name in after if name in expected},
+           f'before {expected} after {after}')
 
 
 def touched_by_neither(run: RowRun, expect) -> None:
-    """D2's row publishes nothing on either side, so both trees are as they were."""
+    """D2's row publishes nothing, so the tree is as it was."""
     for relative in DESTINATIONS:
-        for side, observed in (('oracle', run.oracle), ('Go', run.go)):
-            expect(f'the {side} writer left {relative} untouched',
-                   run_unchanged(observed, relative),
-                   f'{observed.tree_before.get(relative)} -> '
-                   f'{observed.tree_after.get(relative)}')
+        expect(f'the Go writer left {relative} untouched',
+               run_unchanged(run.go, relative),
+               f'{run.go.tree_before.get(relative)} -> {run.go.tree_after.get(relative)}')
 
 
 def restored_mtimes(run: RowRun, expect) -> None:
-    """D10, two-sided: the oracle keeps the original mtime, the Go writer's is the
-    restore time."""
+    """D10's Go half: the Go writer's mtime is the restore time, not the original."""
     before = run.reminder.get('mtimes', {})
     names = DESTINATIONS + ('examples/layers/go-dev/data', DATA)
-    expect('the row captured the pre-run mtimes', all(side in before
-                                                      for side in ('oracle', 'go')),
-           str(sorted(before)))
-    for side in ('oracle', 'go'):
-        observed = run.side(side)
-        after = wt.mtimes(observed.root, names)
-        expected = before.get(side, {})
-        if side == 'oracle':
-            differing = [name for name in names
-                         if name in expected and after.get(name) != expected[name]]
-            expect('the oracle restored every mtime with the file (cp -p)', not differing,
-                   str(differing[:3]))
-        else:
-            restored = [name for name in names
-                        if name in expected and expected[name] >= 0
-                        and after.get(name) != expected[name]]
-            expect('the Go writer’s restore time differs from the original mtime (D10)',
-                   restored, 'no destination changed its mtime')
+    expect('the row captured the pre-run mtimes', 'go' in before, str(sorted(before)))
+    after = wt.mtimes(run.go.root, names)
+    expected = before.get('go', {})
+    restored = [name for name in names
+                if name in expected and expected[name] >= 0
+                and after.get(name) != expected[name]]
+    expect('the Go writer\'s restore time differs from the original mtime (D10)',
+           restored, 'no destination changed its mtime')
 
 
 def retained_recovery(run: RowRun, expect) -> None:
-    """Both sides retained a recovery record, and their declared layouts are D4's."""
-    for side, observed, name in (('oracle', run.oracle, '<WORK>'),
-                                 ('Go', run.go, '<PUBWORK>')):
-        entries = sorted(observed.tmp_after)
-        expect(f'the {side} writer retained a recovery record',
-               any(entry.endswith('/recovery.json') for entry in entries),
-               str(entries[:6]))
-        if side == 'oracle':
-            expect('the oracle retained its backups under publish-backup',
-                   any(entry.startswith('upgrade-gopls.publish.') is False and
-                       '/publish-backup/' in entry for entry in entries),
-                   str(entries[:6]))
-            expect('the oracle recorded completed backups',
-                   any(entry.endswith('/publish-backup/.complete') for entry in entries),
-                   str(entries[:6]))
-            expect('the oracle retained its staged closure',
-                   any(entry.endswith('/stage/gopls-closure/go.mod') for entry in entries),
-                   str(entries[:6]))
-        else:
-            expect('the Go writer retained its backups under backup/',
-                   any('/backup/' in entry for entry in entries), str(entries[:6]))
-            expect('the Go writer recorded completed backups',
-                   any(entry.endswith('/backup/.complete') for entry in entries),
-                   str(entries[:6]))
-            expect('the Go writer retained its staged closure',
-                   any('/staged/' in entry for entry in entries), str(entries[:6]))
+    """The Go writer retained a recovery record, and its declared layout is D4's."""
+    entries = sorted(run.go.tmp_after)
+    expect('the Go writer retained a recovery record',
+           any(entry.endswith('/recovery.json') for entry in entries), str(entries[:6]))
+    expect('the Go writer retained its backups under backup/',
+           any('/backup/' in entry for entry in entries), str(entries[:6]))
+    expect('the Go writer recorded completed backups',
+           any(entry.endswith('/backup/.complete') for entry in entries), str(entries[:6]))
+    expect('the Go writer retained its staged closure',
+           any('/staged/' in entry for entry in entries), str(entries[:6]))
 
 
 def proposal_complete(run: Run):
@@ -1751,10 +1707,9 @@ def proposal_complete(run: Run):
 
 
 def recovery_json_parse(run: RowRun, expect) -> None:
-    """D5: the oracle writes a hand-built record, the Go writer a JSON-encoded one."""
+    """D5: the Go writer's recovery record is JSON-encoded, and it parses."""
     oracle_record = first_retained(run.oracle, 'recovery.json')
     go_record = first_retained(run.go, 'recovery.json')
-    expect('the oracle retained a recovery record', oracle_record is not None)
     expect('the Go writer retained a recovery record', go_record is not None)
     if oracle_record is not None:
         raw = oracle_record.read_text()
@@ -1802,44 +1757,36 @@ def first_retained(run: Run, name: str):
 
 
 def stop_names(run: RowRun, expect, *, oracle: bool = True, go: bool = True) -> None:
-    """The STOP sentence each engine prints, and the material each one tells you to recover.
+    """The STOP sentence the Go writer prints, and the material it tells you to recover.
 
-    D4: the shell writer keeps one work directory; the Go writer keeps its publication work
-    directory and the invocation scratch, and names both.
+    D4: the Go writer keeps its publication work directory and the invocation scratch, and
+    names both. ``go=False`` used to mean "only the oracle prints STOP"; one-sided it asserts
+    the Go writer prints none.
     """
-    expected = {
-        'oracle': ('STOP: recover <TMP>/<WORK> before further edits/builds/commits',),
-        'Go': ('STOP: recover <TMP>/<PUBWORK> together with <TMP>/<WORK> before further '
-               'edits/builds/commits',),
-    }
-    for side, observed, wanted in (('oracle', run.oracle, oracle), ('Go', run.go, go)):
-        if not wanted:
-            continue
-        printed = (observed.normalized_stdout() + observed.normalized_stderr()).splitlines()
-        found = [line for line in printed if line.startswith('STOP: ')]
-        expect(f'the {side} STOP sentence is its declared one', found == list(expected[side]),
+    del oracle
+    expected = ('STOP: recover <TMP>/<PUBWORK> together with <TMP>/<WORK> before further '
+                'edits/builds/commits',)
+    printed = (run.go.normalized_stdout() + run.go.normalized_stderr()).splitlines()
+    found = [line for line in printed if line.startswith('STOP: ')]
+    if go:
+        expect('the Go STOP sentence is its declared one', found == list(expected),
                str(found))
+    else:
+        expect('the Go writer printed no STOP sentence (D8)', not found, str(found))
 
 
 def rerun_hint(run: RowRun, expect) -> None:
-    """D16: each engine's retained-proposal hint is its own invocation grammar."""
-    oracle = run.oracle.normalized_stderr().splitlines()
+    """D16: the retained-proposal hint is the Go writer's own invocation grammar."""
     go = run.go.normalized_stderr().splitlines()
-    expect('the oracle rerun hint is a wrapped shell command (D16)',
-           any(line.startswith('    bash ') and line.endswith('\\') for line in oracle) and
-           any(line.startswith('      --proposal <TMP>/<PROPOSAL>') for line in oracle),
-           str(oracle[-2:]))
     expect('the Go rerun hint is one command line (D16)',
            any(line.startswith('    avm-pin gopls-upgrade --root') and
                '--proposal <TMP>/<PROPOSAL>' in line for line in go), str(go[-1:]))
 
 
 def usage_named(run: RowRun, expect) -> None:
-    """D12: each side's grammar line names its own entry point."""
-    for side, observed, name in (('oracle', run.oracle, 'upgrade-gopls.sh'),
-                                 ('Go', run.go, 'gopls-upgrade')):
-        text = observed.stdout + observed.stderr
-        expect(f'the {side} usage names {name}', name in text, text[:200])
+    """D12: the usage line names the Go writer's own entry point."""
+    text = run.go.stdout + run.go.stderr
+    expect('the Go usage names gopls-upgrade', 'gopls-upgrade' in text, text[:200])
 
 
 # D17: the next-gates hint, declared whole per side. The oracle's block names the Python
@@ -1882,11 +1829,10 @@ def gate_block(stdout: str) -> tuple[str, ...]:
 
 
 def declared_gates(run: RowRun, expect) -> None:
-    """D17, witnessed by R01: each side prints its own declared gate list, once."""
-    for side, observed in (('oracle', run.oracle), ('Go', run.go)):
-        found = gate_block(observed.stdout)
-        expect(f'the {side} next-gates hint is its declared one (D17)',
-               found == GATE_HINTS[side.lower()], f'{list(found)}')
+    """D17, witnessed by R01: the Go writer prints its declared gate list, once."""
+    found = gate_block(run.go.stdout)
+    expect('the Go next-gates hint is its declared one (D17)', found == GATE_HINTS['go'],
+           f'{list(found)}')
 
 
 # --- the row table ----------------------------------------------------------
@@ -1995,12 +1941,10 @@ def rows(go_root: pathlib.Path, workspace: pathlib.Path) -> list[Row]:
     def published_checks(run, expect):
         published_both(run, expect)
         published_no_scratch_paths(run, expect)
-        directories(run, expect, oracle=True, go=True)
+        directories(run, expect)
         prints(run, expect, ('report-published', 'proposal-intro'))
         expect('the report names the six destinations',
-               len(tokens_of_kind(run.oracle.tokes(), 'report-destination')) == 6 and
                len(tokens_of_kind(run.go.tokes(), 'report-destination')) == 6,
-               f'{len(tokens_of_kind(run.oracle.tokes(), "report-destination"))} / '
                f'{len(tokens_of_kind(run.go.tokes(), "report-destination"))}')
 
     def first_adoption_checks(run, expect):
@@ -2011,21 +1955,18 @@ def rows(go_root: pathlib.Path, workspace: pathlib.Path) -> list[Row]:
     def rollback_checks(run, expect):
         """R10: the checkout is byte-identical to the pre-run tree on both sides."""
         restored(run, expect)
-        directories(run, expect, oracle=True, go=True)
-        prints(run, expect, ('diagnostic', 'oracle-diagnostic'), oracle=True, go=True)
+        directories(run, expect)
+        prints(run, expect, ('diagnostic',))
 
     def retained_backups(run, expect, *, oracle=True, go=True) -> None:
-        """D4: both writers kept a numbered backup of every destination, under its own name."""
-        for side, observed, name, wanted in (('oracle', run.oracle, 'publish-backup',
-                                              oracle),
-                                             ('Go', run.go, 'backup', go)):
-            if not wanted:
-                continue
-            kept = sorted(entry.split('/', 1)[1] for entry in observed.tmp_after
-                          if '/' in entry and
-                          entry.split('/', 1)[1].startswith(name + '/'))
-            expect(f'the {side} writer retained its backups under {name} (D4)', bool(kept),
-                   str(sorted(observed.tmp_after)[:6]))
+        """D4: the Go writer kept a numbered backup of every destination."""
+        del oracle
+        kept = sorted(entry.split('/', 1)[1] for entry in run.go.tmp_after
+                      if '/' in entry and
+                      entry.split('/', 1)[1].startswith('backup/'))
+        if go:
+            expect('the Go writer retained its backups under backup/ (D4)', bool(kept),
+                   str(sorted(run.go.tmp_after)[:6]))
 
     table = [
         Row('01', 'first adoption', arguments=['v0.0.1', *REVIEW], oracle_status=0,
@@ -2070,13 +2011,8 @@ def rows(go_root: pathlib.Path, workspace: pathlib.Path) -> list[Row]:
         Row('05', 'renewal bound to its proposal', copy_from='R04',
             oracle_status=0, go_status=0, arguments_fn=bound_arguments, publishes=True,
             checks=[published_checks,
-                    # D16: the shell stager says it bound the supplied proposal; the Go
-                    # writer carries the fact in its result and prints nothing, so the
-                    # oracle's own line is asserted where the difference is declared.
-                    lambda run, expect: expect(
-                        'the oracle reported the proposal bind (D16)',
-                        'proposal bound: the staged bytes equal the retained proposal'
-                        in run.oracle.stdout, run.oracle.stdout[-200:]),
+                    # D16: the Go writer carries the bind in its result and prints
+                    # nothing.
                     lambda run, expect: expect(
                         'the Go writer reported no proposal bind (D16)',
                         'proposal bound' not in run.go.stdout + run.go.stderr)]),
@@ -2118,10 +2054,8 @@ def rows(go_root: pathlib.Path, workspace: pathlib.Path) -> list[Row]:
             checks=[lambda run, expect: refuses_with(
                 run, expect, 'a destination changed during staging; rerun the upgrade'),
                 lambda run, expect: expect(
-                    'the change made during staging survived on both sides',
-                    (run.oracle.file(DOCKERFILE) or b'').endswith(b'# changed while staging\n')
-                    and (run.go.file(DOCKERFILE) or b'').endswith(
-                        b'# changed while staging\n'),
+                    'the change made during staging survived',
+                    (run.go.file(DOCKERFILE) or b'').endswith(b'# changed while staging\n'),
                     'the Dockerfile lost the edit'),
                 # R09 starts from R01's result, so "nothing was published" means every
                 # destination is the byte it started as -- the Dockerfile's own edit
@@ -2153,8 +2087,7 @@ def rows(go_root: pathlib.Path, workspace: pathlib.Path) -> list[Row]:
             # `directories` check carries that, so the tree equality is declared apart.
             compared=False,
             cases=[{'label': '', 'prepare': empty_data_directory,
-                    'checks': [lambda run, expect: directories(run, expect, oracle=False,
-                                                               go=True),
+                    'checks': [lambda run, expect: directories(run, expect),
                                lambda run, expect: untouched(run, expect)]}]),
 
         Row('13a', 'signal while staging', copy_from='R01', arguments=['v0.0.3', *REVIEW],
@@ -2173,23 +2106,15 @@ def rows(go_root: pathlib.Path, workspace: pathlib.Path) -> list[Row]:
             checks=[lambda run, expect: untouched(run, expect),
                     lambda run, expect: no_surviving_children(run, expect),
                     lambda run, expect: expect(
-                        'both sides asked the proxy for the release this row held',
-                        all(f'/{fixture_module.ROOT}/@v/v0.0.3.zip'
-                            in module_requests(side.requests)
-                            for side in (run.oracle, run.go)),
-                        f'oracle {sorted(module_requests(run.oracle.requests))} '
+                        'the Go writer asked the proxy for the release this row held',
+                        f'/{fixture_module.ROOT}/@v/v0.0.3.zip'
+                        in module_requests(run.go.requests),
                         f'Go {sorted(module_requests(run.go.requests))}'),
                     lambda run, expect: expect(
                         'the Go writer reported what the signal interrupted (D15)',
                         'interrupted before publication; sources unchanged'
                         in run.go.normalized_stdout() + run.go.normalized_stderr(),
-                        run.go.normalized_stderr()[-200:]),
-                    lambda run, expect: expect(
-                        'the oracle printed no diagnostic of its own (D15)',
-                        not [line for line in (run.oracle.normalized_stdout() +
-                                               run.oracle.normalized_stderr()).splitlines()
-                             if line.startswith('error:')],
-                        run.oracle.normalized_stderr()[-200:])]),
+                        run.go.normalized_stderr()[-200:])]),
 
         Row('13b', 'signal in the backup phase (D3)', copy_from='R01',
             arguments=['v0.0.3', *REVIEW], patch='pause-after-backup-2',
@@ -2224,8 +2149,7 @@ def rows(go_root: pathlib.Path, workspace: pathlib.Path) -> list[Row]:
             checks=[lambda run, expect: published_both(run, expect),
                     lambda run, expect: retained_recovery(run, expect),
                     lambda run, expect: expect(
-                        'neither side claimed the publication succeeded',
-                        not tokens_of_kind(run.oracle.tokes(), 'report-published') and
+                        'the Go writer did not claim the publication succeeded',
                         not tokens_of_kind(run.go.tokes(), 'report-published'),
                         describe(run.go.tokes()))]),
 
@@ -2250,9 +2174,6 @@ def rows(go_root: pathlib.Path, workspace: pathlib.Path) -> list[Row]:
             # signal lands on a run that is already exiting and nothing changes (1).
             signalled=('oracle',), equal_tokens=False,
             checks=[lambda run, expect: expect(
-                'the oracle kept its retained proposal',
-                proposal_complete(run.oracle), str(run.oracle.extra.get('proposal'))),
-                lambda run, expect: expect(
                     'the Go writer kept its retained proposal',
                     proposal_complete(run.go), str(run.go.extra.get('proposal'))),
                 lambda run, expect: prints(run, expect, ('pause-observed',),
@@ -2301,14 +2222,12 @@ def rows(go_root: pathlib.Path, workspace: pathlib.Path) -> list[Row]:
             # writer needs nothing and verifies the closure. The two streams cannot match.
             equal_tokens=False,
             checks=[lambda run, expect: zero_requests(run, expect),
+                    # D13: the shell writer refuses without python3 on PATH; the Go
+                    # writer needs nothing and verifies the closure. One-sided, the second
+                    # fact is the claim, and the first is asserted as its absence.
                     lambda run, expect: prints(run, expect, ('missing-prerequisite',),
                                                go=False),
-                    lambda run, expect: expect(
-                        'the oracle named python3 as the missing prerequisite (D13)',
-                        texts_of(run.oracle.tokes(), 'missing-prerequisite') == ['python3'],
-                        run.oracle.stderr[-200:]),
-                    lambda run, expect: prints(run, expect, ('check-verified',),
-                                               oracle=False)]),
+                    lambda run, expect: prints(run, expect, ('check-verified',))]),
 
         Row('15', 'argv', oracle_status=2, go_status=2, compared=True,
             compares_requests=False,
@@ -2363,13 +2282,7 @@ def rows(go_root: pathlib.Path, workspace: pathlib.Path) -> list[Row]:
             go_status=1, compares_requests=False,
             cases=[{'label': '', 'prepare': partial_state,
                     'checks': [lambda run, expect: refuses_with(
-                        run, expect, 'partial or unrecognized gopls closure data'),
-                        lambda run, expect: expect(
-                            'the oracle named the missing input (D16)',
-                            'gopls-closure-update: missing input: go.sum'
-                            in run.oracle.normalized_stdout() +
-                            run.oracle.normalized_stderr(),
-                            run.oracle.normalized_stdout()[-200:])]}]),
+                        run, expect, 'partial or unrecognized gopls closure data')]}]),
 
         Row('18', 'symlinked ancestor', arguments=['v0.0.1', *REVIEW], oracle_status=1,
             go_status=1, compares_requests=False,
@@ -2378,7 +2291,7 @@ def rows(go_root: pathlib.Path, workspace: pathlib.Path) -> list[Row]:
                         run, expect, 'symlinked destination ancestor'),
                         lambda run, expect: expect(
                             'the symlink target stayed empty',
-                            not list((run.oracle.root.parent.parent /
+                            not list((run.go.root.parent /
                                       'symlink-target').iterdir()),
                             'the target gained entries')]}]),
 
@@ -2406,16 +2319,8 @@ def rows(go_root: pathlib.Path, workspace: pathlib.Path) -> list[Row]:
             # side, so the path set cannot be equal and is declared apart.
             compared=False,
             checks=[lambda run, expect: published_both(run, expect, modes={}),
-                # D14 is about files `cp` *creates*: the five closure files are new, so
-                # they get mode & ~umask; the Dockerfile already exists and keeps 0644 on
-                # both sides.
-                lambda run, expect: expect(
-                    'the oracle created its closure files 0600 under umask 077 (D14)',
-                    all(run.oracle.mode(relative) == 0o600 for relative in CREATED),
-                    str([(relative, run.oracle.mode(relative)) for relative in CREATED])),
-                lambda run, expect: expect(
-                    'the oracle kept the existing Dockerfile 0644 (D14)',
-                    run.oracle.mode(DOCKERFILE) == 0o644, str(run.oracle.mode(DOCKERFILE))),
+                # D14: the Go writer creates 0644 whatever the umask, and the Dockerfile
+                # it overwrites keeps its own mode.
                 lambda run, expect: expect(
                     'the Go writer published 0644 files under umask 077 (D14)',
                     all(run.go.mode(relative) == 0o644 for relative in DESTINATIONS),
@@ -2508,7 +2413,7 @@ def comparator_controls(run: RowRun) -> None:
 
 def normalizer_controls(run: RowRun) -> None:
     """SC-3: the normalizer replaces only declared fragments, and an undeclared one reddens."""
-    root, tmpdir, proxy = run.oracle.root, run.oracle.tmpdir, '<the origin>'
+    root, tmpdir, proxy = run.go.root, run.go.tmpdir, '<the origin>'
     declared = {
         'the checkout root': (str(root), '<ROOT>'),
         'TMPDIR': (str(tmpdir), '<TMP>'),
@@ -2553,8 +2458,15 @@ def normalizer_controls(run: RowRun) -> None:
 
 
 def mapping_control() -> None:
-    """Every declared text difference is witnessed by a line some row produced."""
+    """Every declared text difference of the writer is witnessed by a line it printed.
+
+    The oracle's entries are no longer witnessed: S5b-1 stopped classifying the oracle's
+    streams, and S5b-2 deletes both the entries and the oracle. Requiring them here would
+    be a claim over text nothing produces.
+    """
     for index, (side, pattern, token) in enumerate(MAPPING):
+        if side != 'go':
+            continue
         check(f'the mapping entry {side} {pattern.pattern!r} is witnessed by a row',
               MAPPING_USES.get(index, 0) > 0, 'no row produced this text')
 
