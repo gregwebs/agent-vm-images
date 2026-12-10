@@ -970,14 +970,11 @@ def test_exact_tree_predicate(root: Path, witnesses: 'Witnesses') -> None:
               '(the trees compared equal)')
     # The setuid bit: the suite already proved this host keeps one (prepare_witnesses
     # raised otherwise), so this dimension is real here, not hypothetical.
-    setuid = root / 'tree-control' / 'setuid'
-    shutil.copytree(first, setuid, symlinks=True)
-    # Hard-linked, not copied: this process runs inside the OS boundary, where a newly
-    # set setuid bit is stripped. The witness was made outside it, and a link keeps the
-    # mode of the inode it names -- which is what the predicate must see.
-    (setuid / 'bin' / 'gopls').unlink()
-    os.link(witnesses.setuid_binary, setuid / 'bin' / 'gopls')
-    findings = publication_findings(setuid, expected)
+    # Prepared outside the boundary: a setuid bit set inside it is stripped, and a
+    # hard link to the prepared file is refused across the boundary's mounts (EXDEV on
+    # Linux CI). The tree has the same shape as `first`, so the mode is the only
+    # dimension that can differ.
+    findings = publication_findings(witnesses.setuid_tree, expected)
     check('the exact-tree predicate reports a setuid bit',
           any('mode 4755 != 0755' in finding for finding in findings), f'({findings})')
 
@@ -1376,11 +1373,16 @@ class Witnesses:
     """
 
     def __init__(self, directory: Path, record_root: Path, document_root: Path,
-                 setuid_binary: Path, candidate: Path) -> None:
+                 setuid_binary: Path, setuid_tree: Path, candidate: Path) -> None:
         self.directory = directory
         self.record_root = record_root
         self.document_root = document_root
         self.setuid_binary = setuid_binary
+        # A whole published-tree variant whose binary carries a setuid bit. It is
+        # built outside the boundary, because inside it a new setuid bit is stripped
+        # and a hard link to a prepared file is refused across the boundary's mounts
+        # (`EXDEV`), which is what Linux CI found.
+        self.setuid_tree = setuid_tree
         self.candidate = candidate
 
     def executables(self) -> 'list[str]':
@@ -1533,7 +1535,22 @@ def prepare_witnesses(directory: Path, real_go: Path) -> Witnesses:
     if not os.lstat(setuid_binary).st_mode & 0o4000:
         raise SystemExit('gopls-closure-pins: the host will not keep a setuid bit, so '
                          'the special-bit witness cannot be produced')
-    return Witnesses(directory, record_root, document_root, setuid_binary, candidate)
+    # The published-tree predicate's setuid dimension, built here and compared as it
+    # is: the same shape as the control tree the row builds inside the boundary, with
+    # one binary at 04755. A copy inside the boundary would lose the bit; a hard link
+    # is refused across the boundary's mounts.
+    setuid_tree = directory / 'setuid-tree'
+    (setuid_tree / 'bin').mkdir(parents=True)
+    (setuid_tree / 'share' / 'gopls').mkdir(parents=True)
+    (setuid_tree / 'bin' / 'gopls').write_bytes(b'\x7fELF control\n')
+    (setuid_tree / 'share' / 'gopls' / LICENSE_FILE).write_bytes(b'notice\n')
+    for created in (setuid_tree, setuid_tree / 'bin', setuid_tree / 'share',
+                    setuid_tree / 'share' / 'gopls'):
+        os.chmod(created, directory_mode())
+    os.chmod(setuid_tree / 'bin' / 'gopls', 0o755 | 0o4000)
+    os.chmod(setuid_tree / 'share' / 'gopls' / LICENSE_FILE, 0o644)
+    return Witnesses(directory, record_root, document_root, setuid_binary, setuid_tree,
+                     candidate)
 
 
 def test_verify_installed(fixture, staged: Path, root: Path, fixture_helper: Path,
@@ -1953,12 +1970,13 @@ def main() -> int:
         fixture_helper = Path(os.environ['GO_DEV_HELPER_FIXTURE'])
         fixture_writer = Path(os.environ['GO_DEV_FIXTURE_WRITER'])
         root = Path(os.environ['GO_DEV_PINS_ROOT'])
-        directory, record, document, setuid, candidate = (
+        directory, record, document, setuid, setuid_tree, candidate = (
             Path(path) for path in os.environ['GO_DEV_WITNESSES'].split(os.pathsep))
-        witnesses = Witnesses(directory, record, document, setuid, candidate)
+        witnesses = Witnesses(directory, record, document, setuid, setuid_tree, candidate)
         if (not helper.is_file() or not fixture_helper.is_file()
                 or not fixture_writer.is_file()
-                or not witnesses.setuid_binary.is_file()):
+                or not witnesses.setuid_binary.is_file()
+                or not witnesses.setuid_tree.is_dir()):
             print('gopls-closure-pins: the sandboxed pass is missing a helper or the '
                   'witnesses the first pass prepared', file=sys.stderr)
             return 1
@@ -1980,7 +1998,7 @@ def main() -> int:
         os.environ['GO_DEV_WITNESSES'] = os.pathsep.join(
             str(path) for path in (witnesses.directory, witnesses.record_root,
                                    witnesses.document_root, witnesses.setuid_binary,
-                                   witnesses.candidate))
+                                   witnesses.setuid_tree, witnesses.candidate))
 
     # The installer's children are not the only tree that needs the boundary: this
     # suite's real Go builds run under it too.
