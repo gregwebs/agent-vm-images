@@ -32,13 +32,14 @@ import (
 	"testing"
 )
 
-// reviewedPublishEngineConsumers is the exact set. #253 and #191 shrink it; when they
-// do, this list changes in the same commit as the source line each one drops.
+// reviewedPublishEngineConsumers is the exact set. #191 shrinks it; when it does, this
+// list changes in the same commit as the source line it drops. #253 dropped the gopls
+// writer: `script/dev/upgrade-gopls.sh` is now a launcher whose only child is
+// `avm-pin gopls-upgrade`, so it sources nothing.
 var reviewedPublishEngineConsumers = []string{
 	"script/build/base-inputs.sh",
 	"script/dev/refresh-parent-pins.sh",
 	"script/dev/upgrade-chrome-devtools-mcp.sh",
-	"script/dev/upgrade-gopls.sh",
 	"script/dev/upgrade-rust-toolchain.sh",
 }
 

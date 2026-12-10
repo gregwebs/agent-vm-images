@@ -25,31 +25,40 @@ package publication
 //
 // # The exit path
 //
-// A commit is the one path that can race a signal at exit, and it does not snapshot a
-// "terminating" flag. Removal of the scratch happens with notifications live, so a
-// signal during it is answered by the losing handler (it kills the groups and changes no
-// status) rather than by the default action, and the removal completes. Then
-// FinishBeforeExit ends delivery with `signal.Stop`, joins the watch goroutine, and
-// drains one already-buffered signal synchronously; the decided status stands.
+// Every path out of the process runs one tail on one goroutine: child groups end
+// first, the registered directories are removed while notifications are live, the
+// watch goroutine is joined and one already-buffered signal is handled synchronously
+// (it loses the ownership comparison and changes nothing), and only then does the
+// process exit with the decided status.
 //
-// The signals channel has capacity one and `os/signal` sends to it without blocking, so a
-// second signal that arrives before the watch reads the first is dropped by the runtime,
-// not queued and not a sender stall. The drain at exit therefore reads at most one, and a
-// signal that arrives while notifications are live is either handled by the watch or is
-// the one the drain handles. This is why the exit path needs one drain rather than a
-// loop, and why it must not stop notifications before the removal.
+// The order is the guarantee. Removal before the watch leaves means a signal during it
+// is answered by the losing handler rather than by the default action, so the removal
+// completes. The one `signal.Notify` installed before the first child stays installed
+// through the exit: `signal.Stop` would restore the default action, and a signal after
+// it kills the process over an outcome already decided (probe D: "killed by signal 15"
+// over a decided 0 or 1, 5/5 on darwin and Linux), while `signal.Ignore` would set
+// SIG_IGN, which cannot be undone in this process and is inherited by a child forked
+// afterwards. A signal after the watch returns is delivered to a channel nothing reads,
+// capacity one and sent without blocking, so it is dropped and the decided status stands.
+//
+// A commit is the one path that can race a signal at exit, and it does not snapshot a
+// "terminating" flag. The commit's comparison in the tail's caller decides; a signal
+// that lost only ends groups. The signals channel has capacity one and `os/signal`
+// sends to it without blocking, so a second signal that arrives before the watch reads
+// the first is dropped by the runtime, not queued and not a sender stall. The drain at
+// exit therefore reads at most one.
 //
 // # Which owner decides is its own word
 //
 // The publication's outcome state adjudicates *what* the process reports; it cannot
 // also adjudicate *who* reports it, because the loser must not act at all. A second
-// word does that: a signal handler CompareAndSwaps `phaseChild → phaseSignalAccepted`
-// and a publication's adoption CompareAndSwaps `phaseChild → phaseTransaction`, so
-// exactly one wins. A handler that loses forwards the signal to the transaction's own
-// handler and returns; it removes nothing, kills nothing and never exits. An adoption
-// that loses waits for the handler's decision. Neither path reads the owner and then
-// acts on it later: the atomic word is the decision, and the mutex only guards the
-// owner slot and the child set.
+// word does that: a signal handler CompareAndSwaps `phaseChild → phaseSignalAccepted`,
+// a writer's own decision `phaseChild → phaseDecided`, and a publication's adoption
+// `phaseChild → phaseTransaction`, so exactly one wins. A handler that loses forwards
+// the signal to the transaction's own handler and returns; it removes nothing, kills
+// nothing and never exits. An adoption that loses waits for the handler's decision.
+// Neither path reads the owner and then acts on it later: the atomic word is the
+// decision, and the mutex only guards the owner slot and the child set.
 //
 // # Children
 //
@@ -72,6 +81,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -90,12 +100,16 @@ type GuardOptions struct {
 	Scratch string
 }
 
-// The ownership word: exactly one of the guard's accept and the publication's adoption
-// moves it out of phaseChild.
+// The ownership word: exactly one of the guard's accept, the writer's own decision and
+// the publication's adoption moves it out of phaseChild.
 const (
 	phaseChild int32 = iota
 	phaseSignalAccepted
 	phaseTransaction
+	// phaseDecided is the writer's own decision: it finished its work and chose a
+	// status. A signal from then on may end groups but cannot choose a status or remove
+	// a directory, because the writer's cleanup is already running on its goroutine.
+	phaseDecided
 )
 
 // Guard owns the process's one signal notification and, until a publication adopts
@@ -123,16 +137,24 @@ type Guard struct {
 	context context.Context
 	cancel  context.CancelFunc
 
-	mu      sync.Mutex
-	cond    *sync.Cond
-	owner   *Transaction
-	stopped bool
-	ending  bool
+	mu   sync.Mutex
+	cond *sync.Cond
+	// exitOnce closes `exited` once: the guard's decision closes it so a writer waiting
+	// in Await can run the tail, and the tail closes it for every other path.
+	exitOnce sync.Once
+	owner    *Transaction
+	stopped  bool
 	// terminating is set before the ownership word is adjudicated and cleared after
 	// the groups are ended. A committing transaction waits for the clear, so a KILL
 	// is never still pending when the process exits.
 	terminating     bool
 	terminationDone chan struct{}
+	// terminationSeen is closed by the first termination, before the ownership word is
+	// adjudicated. Production never reads it: it exists because a run whose outcome is
+	// already committed cannot see a signal in any word it owns, and the fixture build's
+	// decided-cleanup seam has to release on the signal's arrival rather than on a timer.
+	terminationSeen chan struct{}
+	terminationOnce sync.Once
 	// scratchDirs are directories this lifecycle must remove on a signal besides the
 	// invocation scratch: the publication's own work directory is created after the
 	// guard starts, so it is registered rather than assumed to be inside the owner.
@@ -165,17 +187,18 @@ func StartGuard(options GuardOptions) *Guard {
 // delivered signal.
 func newGuard(options GuardOptions) *Guard {
 	guard := &Guard{
-		options:     options,
-		signals:     make(chan os.Signal, 1),
-		done:        make(chan struct{}),
-		watchDone:   make(chan struct{}),
-		state:       new(atomic.Int32),
-		number:      new(atomic.Int32),
-		interrupted: make(chan struct{}),
-		exited:      make(chan struct{}),
-		children:    map[int]struct{}{},
-		removeAll:   os.RemoveAll,
-		exit:        os.Exit,
+		options:         options,
+		signals:         make(chan os.Signal, 1),
+		done:            make(chan struct{}),
+		watchDone:       make(chan struct{}),
+		state:           new(atomic.Int32),
+		number:          new(atomic.Int32),
+		interrupted:     make(chan struct{}),
+		exited:          make(chan struct{}),
+		terminationSeen: make(chan struct{}),
+		children:        map[int]struct{}{},
+		removeAll:       removeTree,
+		exit:            os.Exit,
 	}
 	guard.cond = sync.NewCond(&guard.mu)
 	guard.context, guard.cancel = context.WithCancel(context.Background())
@@ -198,23 +221,30 @@ func (g *Guard) Context() context.Context { return g.context }
 // not decide a status; it waits for Await.
 func (g *Guard) SignalAccepted() bool { return g.phase.Load() == phaseSignalAccepted }
 
-// Await waits for the owner's decision and returns its status. A guard that owns the
-// outcome sets it before it closes `exited`; a transaction that owns it never reaches
-// this call because its adoption succeeded.
+// Await waits for the guard's decision and then runs the tail with it. A guard that
+// owns the outcome records 128+N and closes `exited`; the writer goroutine, which is the
+// only one left with work to dispose of, is the one that runs the tail. In production the
+// tail ends the process; a test's substituted exit returns the status here.
 func (g *Guard) Await() int {
 	<-g.exited
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.decided
+	decided := g.decided
+	g.mu.Unlock()
+	return g.tail(g.exit, decided, nil, true)
 }
 
+// closeExited is the one close of the exit channel: a guard's decision and a tail both
+// reach it, and whichever runs first is the one a waiter sees.
+func (g *Guard) closeExited() { g.exitOnce.Do(func() { close(g.exited) }) }
+
 // Starting marks a child that is about to start. The returned function must be called
-// once it is tracked (or once the start failed). A guard that has already accepted a
-// signal refuses the start, so no child is created after the decision.
+// once it is tracked (or once the start failed). The ownership word is the only check: a
+// child cannot start after a signal accepted, a writer decided, or a publication adopted,
+// because none of those states has anything left for a new child to do.
 func (g *Guard) Starting() (func(), bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.phase.Load() != phaseChild || g.ending || g.owner != nil {
+	if g.phase.Load() != phaseChild {
 		return nil, false
 	}
 	g.starting++
@@ -236,10 +266,11 @@ func (g *Guard) Starting() (func(), bool) {
 func (g *Guard) NewScratch(parent, prefix string) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	// A signal owns the run and its removal pass has already snapshotted the scratch
-	// set; a directory created now would be orphaned. Refusing is the whole rule: there
-	// is no second removal pass to add.
-	if g.state.Load() != int32(stateRunning) {
+	// The ownership word is the rule, not the outcome state: a guard-owned accept moves
+	// the phase and leaves the state word at running (probe B), so a state check would
+	// create a directory a signal already owns an outcome for. Once a signal, a writer's
+	// decision or an adoption owns the run, there is no second removal pass to add.
+	if g.phase.Load() != phaseChild {
 		return "", fmt.Errorf("the run's signal already owns the outcome")
 	}
 	work, err := os.MkdirTemp(parent, prefix)
@@ -249,11 +280,36 @@ func (g *Guard) NewScratch(parent, prefix string) (string, error) {
 	if absolute, err := filepath.Abs(work); err == nil {
 		work = absolute
 	}
-	g.scratchDirs = append(g.scratchDirs, work)
+	g.registerScratchLocked(work)
 	return work, nil
 }
 
-// beginTermination marks a kill in progress; waitTermination waits for it to finish.
+// registerScratch adds a directory to the set the tail removes, once: a transaction
+// that adopts the guard registers its work directory here even when it was not created
+// through NewScratch, and a second registration of one path would make a failed removal
+// print twice.
+func (g *Guard) registerScratch(work string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.registerScratchLocked(work)
+}
+
+// registerScratchLocked is registerScratch for a caller already holding g.mu.
+func (g *Guard) registerScratchLocked(work string) {
+	if work == "" {
+		return
+	}
+	for _, existing := range g.scratchDirs {
+		if existing == work {
+			return
+		}
+	}
+	g.scratchDirs = append(g.scratchDirs, work)
+}
+
+// beginTermination marks a kill in progress. It is set before the ownership word is
+// adjudicated and cleared after the groups are ended, so a path that wins the word can
+// see that a termination is in flight.
 func (g *Guard) beginTermination() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -262,6 +318,9 @@ func (g *Guard) beginTermination() {
 	}
 	g.terminating = true
 	g.terminationDone = make(chan struct{})
+	if g.terminationSeen != nil {
+		g.terminationOnce.Do(func() { close(g.terminationSeen) })
+	}
 }
 
 // finishTermination releases a commit waiting on the kill.
@@ -276,16 +335,9 @@ func (g *Guard) finishTermination() {
 	g.terminationDone = nil
 }
 
-// waitTermination waits for a kill that is in progress. It returns at once when no
-// signal is being handled, so a normal commit does not wait for the writer's Stop.
-func (g *Guard) waitTermination() {
-	g.mu.Lock()
-	done := g.terminationDone
-	g.mu.Unlock()
-	if done != nil {
-		<-done
-	}
-}
+// endChildren and the tail's own endChildren take the same mutex, so a handler's
+// termination has finished or is waiting for the tail to release it before the tail's
+// removal begins: nothing can be left pending at the exit.
 
 // Track registers a child's process group so a signal ends it.
 func (g *Guard) Track(group int) {
@@ -309,11 +361,11 @@ func (g *Guard) Untrack(group int) {
 	}
 }
 
-// Stop releases the notification. The publication calls it after its commit; a
-// writer that ends without publishing calls it before it returns. It is idempotent:
-// the publication's own release and the writer's deferred stop both run on the paths
-// where the process is not exited by the transaction.
-func (g *Guard) Stop() {
+// Stop releases the notification without deciding anything. A writer that ends without
+// publishing calls it before it returns; the publication's own release and the writer's
+// deferred stop both run on the paths where the process is not exited by the
+// transaction, so it is idempotent and unexported.
+func (g *Guard) stop() {
 	if !g.stopNotifications() {
 		return
 	}
@@ -325,9 +377,18 @@ func (g *Guard) Stop() {
 	g.cancel()
 }
 
-// stopNotifications is the one place delivery ends: a stopped guard receives no more
-// signals and its watch goroutine is told to leave. It reports whether this call did
-// the work.
+// stopNotifications is the one place the guard stops listening: the watch goroutine is
+// told to leave and the guard is marked stopped. It reports whether this call did the
+// work.
+//
+// It does not call signal.Stop or signal.Ignore. Stop restores the default action, and a
+// signal that arrives after it kills the process over an outcome already decided (probe D:
+// "killed by signal 15" over a decided 0 or 1, 5/5 on darwin and Linux). Ignore would avoid
+// that, but it sets SIG_IGN, which cannot be undone in this process -- signal.Reset restores
+// the disposition Ignore replaced, i.e. SIG_IGN -- and a child forked afterwards inherits
+// it. Leaving the one Notify installed is enough: os/signal sends to the channel without
+// blocking, the channel has capacity one and nothing reads it after the watch returns, so a
+// later signal is dropped and the decided status stands.
 func (g *Guard) stopNotifications() bool {
 	g.mu.Lock()
 	if g.stopped {
@@ -336,20 +397,59 @@ func (g *Guard) stopNotifications() bool {
 	}
 	g.stopped = true
 	g.mu.Unlock()
-	signal.Stop(g.signals)
 	close(g.done)
 	return true
 }
 
-// FinishBeforeExit ends delivery and drains one already-buffered signal before the
-// process exits. There is no check that can be followed by a delivery: after
-// signal.Stop no send occurs, the watch goroutine is joined, and a signal that was
-// already buffered is handled synchronously here — it ends the groups and keeps the
-// decided status. This is the one exit path for a committed publication, so a signal
-// cannot slip into a snapshot and leave a group alive.
-func (g *Guard) FinishBeforeExit() {
+// Conclude is the writer's own decision. The ownership word moves to phaseDecided under
+// the mutex before any cleanup runs, so a signal that arrives during that cleanup keeps
+// the decided status (previously it reported 143 over a decided 1). The report callback
+// runs only when this call won the decision, so a writer that lost to a signal prints
+// nothing, and the tail disposes of everything except the directories named as kept.
+//
+// It returns only through a test's substituted exit: in production the tail ends the
+// process with `status`.
+func (g *Guard) Conclude(status int, keep []string, report func()) int {
+	g.mu.Lock()
+	won := g.phase.CompareAndSwap(phaseChild, phaseDecided)
+	if won {
+		g.decided = status
+	}
+	g.mu.Unlock()
+	if !won {
+		// A signal owns the outcome. In production it has already exited the process; a
+		// test's substituted exit returns its decision here.
+		return g.Await()
+	}
+	if report != nil {
+		report()
+	}
+	return g.tail(g.exit, status, keep, true)
+}
+
+// tail is the one exit path: it completes every side effect that must finish before
+// delivery ends, ends delivery, and exits the process. It never returns except through
+// a test's substituted exit.
+//
+//  1. Child groups end first (S1), so no child is still writing into a directory about
+//     to be removed.
+//  2. The registered directories are removed (S2) while notifications are live, so a
+//     signal during the removal is answered by the losing handler and the removal
+//     completes.
+//  3. The watch retires: `close(done)`, with the one Notify left installed (see
+//     stopNotifications for why neither Stop nor Ignore is called).
+//  4. The watch goroutine is joined, unless this is that goroutine, and one buffered
+//     signal is handled synchronously: it lost the ownership comparison, so it ends
+//     groups and changes nothing.
+//  5. The process exits with the decided status.
+//
+// `joined` is false on the watch goroutine's own path (a forwarded signal): the tail
+// runs there, so waiting for the watch to finish would wait for itself.
+func (g *Guard) tail(exit func(int), status int, keep []string, joined bool) int {
+	g.endChildren()
+	g.removeScratchExcept(keep)
 	g.stopNotifications()
-	if g.watching {
+	if joined && g.watching {
 		<-g.watchDone
 	}
 	select {
@@ -357,7 +457,15 @@ func (g *Guard) FinishBeforeExit() {
 		g.handle(received)
 	default:
 	}
-	g.waitTermination()
+	g.mu.Lock()
+	g.decided = status
+	g.mu.Unlock()
+	g.closeExited()
+	exit(status)
+	// Only a test's substituted exit returns here. The notification is still installed and
+	// a signal sent now is dropped, so a surviving process (a test binary running many
+	// lifecycles) inherits no SIG_IGN and a child forked later takes TERM normally.
+	return status
 }
 
 // watch reads the one notification channel. It is the only reader for the life of the
@@ -382,10 +490,17 @@ func (g *Guard) handle(received os.Signal) {
 	// the transaction's signal before the kill means its commit must lose even while
 	// the grace runs.
 	g.beginTermination()
-	if !g.phase.CompareAndSwap(phaseChild, phaseSignalAccepted) {
-		g.mu.Lock()
-		owner := g.owner
-		g.mu.Unlock()
+	// The accept is a comparison under the same mutex the adoption takes: exactly one of
+	// a signal, a writer's decision and a publication hands the ownership word on, and
+	// the loser reads the winner's slot rather than an empty one.
+	g.mu.Lock()
+	accepted := g.phase.Load() == phaseChild && !g.stopped
+	if accepted {
+		g.phase.Store(phaseSignalAccepted)
+	}
+	owner := g.owner
+	g.mu.Unlock()
+	if !accepted {
 		recorded := false
 		if owner != nil {
 			recorded = owner.recordSignal(int(number))
@@ -400,14 +515,11 @@ func (g *Guard) handle(received os.Signal) {
 		}
 		return
 	}
+	// Accept, record, stop work. This goroutine owns no directory and calls no exit: the
+	// writer goroutine is the only remover and the only exiter, so the handler cannot
+	// race a writer that is still inside an in-process segment (probe E2). It closes
+	// `exited` so the writer's next guard call, or its Await, wakes and runs the tail.
 	g.mu.Lock()
-	if g.stopped {
-		// The run committed and released the notification while this signal was in
-		// flight. The decided outcome is the answer; there is nothing left to claim.
-		g.mu.Unlock()
-		return
-	}
-	g.ending = true
 	for g.starting > 0 {
 		g.cond.Wait()
 	}
@@ -418,12 +530,10 @@ func (g *Guard) handle(received os.Signal) {
 	g.endChildren()
 	g.finishTermination()
 	g.diagnose("interrupted before publication; sources unchanged")
-	g.removeScratch()
 	g.mu.Lock()
 	g.decided = 128 + int(number)
 	g.mu.Unlock()
-	close(g.exited)
-	g.exit(128 + int(number))
+	g.closeExited()
 }
 
 // TerminationGrace is the room a group gets between TERM and KILL. It bounds the
@@ -490,28 +600,59 @@ func (g *Guard) endChildren() {
 	for _, group := range groups {
 		_ = syscall.Kill(-group, syscall.SIGTERM)
 	}
-	if g.terminationHook != nil {
+	// The hook is the start of the grace for a group that is actually being signalled: a
+	// call with nothing to end (a second exit path finding the set already cleared) is
+	// not a grace at all.
+	if len(groups) > 0 && g.terminationHook != nil {
 		g.terminationHook()
 	}
 	terminateGroupsAfterTerm(groups, terminationGrace)
 	g.children = map[int]struct{}{}
 }
 
-// removeScratch removes the invocation directory and names a removal that failed or
-// reported success while the directory survived: a cleanup believed done is worse
-// than one reported missing.
-func (g *Guard) removeScratch() {
+// removeScratchExcept removes every registered directory except the ones a retained
+// outcome keeps. A registered directory inside a kept one is kept with it: removing a
+// stage directory from under the owner that was just named as the way back would
+// destroy the material the retained lines promise.
+func (g *Guard) removeScratchExcept(keep []string) {
 	g.mu.Lock()
 	directories := []string{}
-	if g.options.Scratch != "" {
-		directories = append(directories, g.options.Scratch)
+	seen := map[string]bool{}
+	for _, directory := range append([]string{g.options.Scratch}, g.scratchDirs...) {
+		if directory == "" || seen[directory] {
+			continue
+		}
+		seen[directory] = true
+		directories = append(directories, directory)
 	}
-	directories = append(directories, g.scratchDirs...)
 	g.mu.Unlock()
 	for _, directory := range directories {
-		removeVerified(g.removeAll, directory, "invocation scratch", g.options.Prefix,
-			g.options.Stderr)
+		if keptDirectory(directory, keep) {
+			continue
+		}
+		// The labels are the publication's contract text: the writer's invocation
+		// scratch is the "owner scratch" and a registered work directory is the "work
+		// directory". The suites read those lines, and a removal that moved from the
+		// transaction to this tail must not rename what it is removing.
+		label := "work directory"
+		if directory == g.options.Scratch {
+			label = "owner scratch"
+		}
+		removeVerified(g.removeAll, directory, label, g.options.Prefix, g.options.Stderr)
 	}
+}
+
+// keptDirectory reports that a directory is a kept one or lies inside one.
+func keptDirectory(directory string, keep []string) bool {
+	for _, path := range keep {
+		if path == "" {
+			continue
+		}
+		if directory == path || strings.HasPrefix(directory, path+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (g *Guard) diagnose(format string, args ...any) {
@@ -541,5 +682,5 @@ func (g *Guard) adopt(transaction *Transaction) (func(), bool) {
 		return func() {}, false
 	}
 	g.owner = transaction
-	return g.Stop, true
+	return g.stop, true
 }

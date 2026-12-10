@@ -11,13 +11,13 @@
 // resolution the image may never perform — `go get -tool`, `mod download`, `mod
 // edit`, `mod tidy`, `mod verify` — plus the proposal that a human reviews.
 //
-// Publication is not in this slice: the stable shell writer
-// (`script/dev/upgrade-gopls.sh`) remains the only publisher of the checkout until
-// #253, and everything this package writes is under the caller's `--out` plus an
+// Publication is not in this package. Since #253 it is `avm-pin gopls-upgrade`
+// (internal/goplswriter), and `script/dev/upgrade-gopls.sh` is that verb's launcher;
+// everything this package writes is under the caller's `--out` plus an
 // invocation-owned scratch tree it removes. The Python stager
-// (`script/dev/gopls-closure-update.py`) stays live as the oracle; the differential
-// in script/test/gopls-stage-parity.py compares the two over the same fixture, and
-// script/test/gopls-closure-maintenance.py keeps driving the shell writer.
+// (`script/dev/gopls-closure-update.py`) is a host-only oracle for the differentials
+// (script/test/gopls-stage-parity.py, gopls-writer-parity.py) and is deleted by #254;
+// script/test/gopls-closure-maintenance.py drives the Go writer.
 //
 // # Rule table
 //
@@ -103,8 +103,9 @@ type Request struct {
 	// they are. They are given together or not at all.
 	ReviewedOn *closure.Date
 	Reviewer   string
-	// Go is the resolved host compiler. It runs the resolution with the pinned
-	// toolchain selected, so a different `go` on PATH cannot answer instead.
+	// Go is the resolved pinned compiler (goplsstage.ResolveToolchain): the program every
+	// child of this run is. A host `go` that is not the pin is used once, to name it, so no
+	// child here has to be a second program.
 	Go string
 }
 
@@ -151,7 +152,7 @@ func Stage(ctx context.Context, request Request, dependencies Dependencies) (*Pr
 			"maintainer-host work and CI only runs the offline check")
 	}
 	if request.Go == "" {
-		return nil, errors.New("no resolved host compiler: the caller names the `go` it ran")
+		return nil, errors.New("no resolved compiler: the caller names the `go` it runs")
 	}
 	if _, err := os.Lstat(request.Out); err == nil {
 		return nil, refusal("--out must be a new invocation-owned path: %s", request.Out)
@@ -442,19 +443,15 @@ const ProposalFile = "pin.proposal.json"
 
 // rewriteDockerfile replaces the single ARG assertion with the staged release. An
 // absent or duplicated line is a refusal: the writer may not choose which one is the
-// assertion.
+// assertion. The line is the one slotLine names, so the preflight and this rewrite read
+// the same line through the same parser (#253).
 func rewriteDockerfile(raw []byte, release closure.ReleaseVersion) ([]byte, error) {
 	lines := strings.Split(string(raw), "\n")
-	matches := []int{}
-	for index, line := range lines {
-		if strings.HasPrefix(line, "ARG GOPLS_VERSION=") {
-			matches = append(matches, index)
-		}
+	index, err := slotLine(lines, "GOPLS_VERSION")
+	if err != nil {
+		return nil, err
 	}
-	if len(matches) != 1 {
-		return nil, refusal("Dockerfile: expected exactly one ARG GOPLS_VERSION line")
-	}
-	lines[matches[0]] = "ARG GOPLS_VERSION=" + string(release)
+	lines[index] = "ARG GOPLS_VERSION=" + string(release)
 	return []byte(strings.Join(lines, "\n")), nil
 }
 

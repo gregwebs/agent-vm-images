@@ -11,6 +11,12 @@ OS sandbox the suites start inside; the recorder proves which paths a build aske
 for, so a happy path can assert that nothing outside the pinned identities was
 requested. ``/@v/list`` is served only when a test enables it, because an ordinary
 build must never ask for a version list.
+
+``hold(path)`` is the one synchronisation seam a writer suite needs: it blocks the
+*serving* of one named request until the suite releases it, after recording that
+the request arrived. Both writers' stagers pass through this proxy, so a signal or a
+committed-input change is delivered to a run that is provably still staging, on the
+same seam for both sides, without a timer and without a sleep.
 """
 from __future__ import annotations
 
@@ -21,6 +27,36 @@ import urllib.parse
 import threading
 
 INFO_TIME = '2024-01-01T00:00:00Z'
+# How long a held request waits for its release before it is served anyway. It bounds a
+# suite that died between the hold and the release; the row's own observation is the
+# ``reached`` event, never the expiry.
+HOLD_BOUND = 300.0
+
+
+class Hold:
+    """One withheld request: when it arrived, and whether it was released.
+
+    ``reached`` is set by the handler before it blocks, so a suite waits on the arrival
+    rather than polling the request log: a request that is only *logged* has not been
+    held, and a row that released nothing must be red.
+    """
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.reached = threading.Event()
+        self._released = threading.Event()
+        self.released = False
+
+    def wait(self, bound: float = HOLD_BOUND) -> bool:
+        """Block until the held request arrives; False if it never did."""
+        return self.reached.wait(bound)
+
+    def release(self) -> None:
+        self.released = True
+        self._released.set()
+
+    def await_release(self, bound: float = HOLD_BOUND) -> None:
+        self._released.wait(bound)
 
 
 class Proxy:
@@ -29,6 +65,8 @@ class Proxy:
         self.requests: list[str] = []
         self.faults: dict[str, bytes | None] = {}
         self.lists: dict[str, list[str]] = {}
+        self.holds: dict[str, Hold] = {}
+        self.holds_lock = threading.Lock()
         recorder = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -40,6 +78,12 @@ class Proxy:
                 # decoded proxy path so the fixture keys stay readable.
                 path = urllib.parse.unquote(self.path)
                 recorder.requests.append(path)
+                hold = recorder._take_hold(path)
+                if hold is not None:
+                    # Recorded before the block: a hold that never arrived is a row that
+                    # could not be synchronised, and the suite says so.
+                    hold.reached.set()
+                    hold.await_release()
                 if path in recorder.faults:
                     raw = recorder.faults[path]
                     if raw is None:
@@ -108,6 +152,22 @@ class Proxy:
 
     def withhold(self, path: str, version: str, kind: str) -> None:
         self.faults[f'/{path}/@v/{version}.{kind}'] = None
+
+    # --- synchronisation -----------------------------------------------------
+    def hold(self, path: str, version: str, kind: str) -> Hold:
+        """Withhold the serving of one module object until :meth:`Hold.release`.
+
+        The request is still recorded when it arrives, so the row can compare the request
+        set; only the bytes are withheld. One request per hold: a repeat is served.
+        """
+        key = f'/{path}/@v/{version}.{kind}'
+        with self.holds_lock:
+            self.holds[key] = Hold(key)
+            return self.holds[key]
+
+    def _take_hold(self, path: str):
+        with self.holds_lock:
+            return self.holds.pop(path, None)
 
     # --- observations --------------------------------------------------------
     def url(self) -> str:

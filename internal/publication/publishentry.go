@@ -208,7 +208,13 @@ func (request Request) publishWithGuard(guard *Guard, install func(*Transaction)
 		work, err = os.MkdirTemp(request.TempRoot, pattern)
 	}
 	if err != nil {
-		diagnoseRequest(request, "cannot create a work directory (%s); sources unchanged", err)
+		message := fmt.Sprintf("cannot create a work directory (%s); sources unchanged", err)
+		if guard != nil {
+			// The guard's decision, so a refusal caused by an accepted signal prints
+			// nothing and the guard's tail disposes of the owner.
+			return guard.Conclude(1, nil, func() { diagnoseRequest(request, "%s", message) })
+		}
+		diagnoseRequest(request, "%s", message)
 		discardOwner(request)
 		return 1
 	}
@@ -255,6 +261,11 @@ func (request Request) transaction(work string) *Transaction {
 // rather than a production window now that the slot is filled after preparation.
 func (t *Transaction) adopt(guard *Guard) {
 	t.guard = guard
+	if t.Work != "" {
+		// A transaction built directly in a test never went through NewScratch, and the
+		// tail removes the registered set rather than re-deriving it from the transaction.
+		guard.registerScratch(t.Work)
+	}
 	t.state = guard.state
 	t.number = guard.number
 	t.interrupted = guard.interrupted

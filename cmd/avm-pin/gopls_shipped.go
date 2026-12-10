@@ -13,8 +13,6 @@ package main
 // a flag would let a maintainer stage a pin from a test proxy by accident.
 
 import (
-	"encoding/json"
-
 	"github.com/gregwebs/agent-vm-images/examples/layers/go-dev/helper/gotool"
 )
 
@@ -42,9 +40,4 @@ func (goplsFixtureArguments) environment() (gotool.Environment, error) {
 // carries a route and a CA, never a content decision.
 func (goplsFixtureArguments) transport() map[string]string {
 	return gotool.ProductionTransport()
-}
-
-// decodeDocument decodes one retained record for the proposal comparison.
-func decodeDocument(raw []byte, document *map[string]any) error {
-	return json.Unmarshal(raw, document)
 }

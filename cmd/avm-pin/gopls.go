@@ -2,9 +2,9 @@ package main
 
 // `avm-pin gopls`: the maintainer writer for the go-dev example's committed gopls
 // closure (#252, slice 4a of #188). It resolves one exact release with the pinned Go,
-// cross-builds both Linux targets offline, and writes a candidate directory; the
-// publisher that copies it into the checkout is still script/dev/upgrade-gopls.sh
-// (slice 4b), so this verb publishes nothing.
+// cross-builds both Linux targets offline, and writes a candidate directory; it
+// publishes nothing itself. Since #253 the publisher is `avm-pin gopls-upgrade`, and
+// script/dev/upgrade-gopls.sh is that verb's launcher.
 //
 // The rules are not here. They are in the layer's own `closure` package, which the
 // image's helper compiles and this binary imports through the root go.mod replace, so
@@ -13,19 +13,18 @@ package main
 // internal/goplsstage.
 //
 // The diagnostic prefix is frozen at `gopls-closure-update: `, the prefix of the
-// Python stager this ports: the shell wrapper and both suites match it.
+// Python stager this ports: both writer suites match it.
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 
 	"github.com/gregwebs/agent-vm-images/examples/layers/go-dev/helper/closure"
 	"github.com/gregwebs/agent-vm-images/examples/layers/go-dev/helper/gotool"
 	"github.com/gregwebs/agent-vm-images/internal/goplsstage"
+	"github.com/gregwebs/agent-vm-images/internal/goplswriter"
 )
 
 type goplsCommand struct {
@@ -115,7 +114,9 @@ func runGopls(command *goplsCommand) int {
 		fmt.Printf("go=%s\n", data.Pin.Go)
 		return 0
 	case command.Compare != nil:
-		if err := compareProposal(command.Compare.Proposal, command.Compare.Staged); err != nil {
+		// The bind is goplswriter's, not a second copy: `gopls-upgrade --proposal`
+		// compares the candidate through the same function before its no-op decision.
+		if err := goplswriter.Bind(command.Compare.Proposal, command.Compare.Staged); err != nil {
 			return refuseGopls(1, err.Error())
 		}
 		fmt.Println("proposal bound: the staged bytes equal the retained proposal")
@@ -190,108 +191,6 @@ func runGoplsStage(command *goplsStageCommand, seams goplsFixtureArguments,
 	}
 	fmt.Println(proposal.Summary)
 	return 0
-}
-
-// compareProposal binds an approved run to the proposal a human actually reviewed.
-//
-// The four data files *and* the Dockerfile are compared byte for byte; the two pin
-// documents are compared as decoded documents with the review date and reviewer
-// cleared, because those are the two fields a renewal is allowed to add. It is
-// therefore four byte comparisons, one byte comparison of the recipe and a semantic
-// comparison of the record — not six raw byte comparisons, and not a re-validation of
-// either document.
-func compareProposal(proposalRoot, stagedRoot string) error {
-	proposal, staged := filepath.Join(proposalRoot, "gopls-closure"),
-		filepath.Join(stagedRoot, "gopls-closure")
-	info, err := os.Stat(proposalRoot)
-	if err != nil || !info.IsDir() {
-		return fmt.Errorf("--proposal is not a directory: %s", proposalRoot)
-	}
-	if _, err := os.Stat(filepath.Join(proposal, goplsstage.ProposalFile)); err != nil {
-		return fmt.Errorf("--proposal does not look like a retained proposal: missing %s",
-			goplsstage.ProposalFile)
-	}
-	for _, name := range []closure.Filename{closure.FileGoMod, closure.FileGoSum,
-		closure.FileRootGoMod, closure.FileLicenses} {
-		if !sameBytes(filepath.Join(proposal, string(name)),
-			filepath.Join(staged, string(name))) {
-			return fmt.Errorf("the reviewed proposal changed since it was retained: %s", name)
-		}
-	}
-	proposalDockerfile := filepath.Join(proposalRoot, "Dockerfile")
-	if _, err := os.Stat(proposalDockerfile); err != nil {
-		return errors.New("--proposal does not look like a retained proposal: missing Dockerfile")
-	}
-	if !sameBytes(proposalDockerfile, filepath.Join(stagedRoot, "Dockerfile")) {
-		return errors.New("the reviewed proposal changed since it was retained: Dockerfile")
-	}
-	proposalDocument, err := readDocument(filepath.Join(proposal, goplsstage.ProposalFile))
-	if err != nil {
-		return err
-	}
-	stagedDocument, err := readDocument(filepath.Join(staged, string(closure.FilePin)))
-	if err != nil {
-		return err
-	}
-	for _, document := range []map[string]any{proposalDocument, stagedDocument} {
-		authentication, ok := document["authentication"].(map[string]any)
-		if !ok {
-			return errors.New("the reviewed proposal changed since it was retained: no " +
-				"authentication record to compare")
-		}
-		authentication["reviewed_on"] = nil
-		authentication["reviewer"] = nil
-	}
-	if !reflect.DeepEqual(proposalDocument, stagedDocument) {
-		return errors.New("the reviewed proposal changed since it was retained: " +
-			differingKeys(proposalDocument, stagedDocument))
-	}
-	return nil
-}
-
-// readDocument decodes one retained record. The proposal is not a readable pin (its
-// review fields are null), so it is compared as a document rather than loaded.
-func readDocument(path string) (map[string]any, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("the reviewed proposal changed since it was retained: %v", err)
-	}
-	var document map[string]any
-	if err := decodeDocument(raw, &document); err != nil {
-		return nil, fmt.Errorf("the reviewed proposal changed since it was retained: %v", err)
-	}
-	return document, nil
-}
-
-// differingKeys names the members two decoded records disagree on.
-func differingKeys(left, right map[string]any) string {
-	names := []string{}
-	for key := range left {
-		if !reflect.DeepEqual(left[key], right[key]) {
-			names = append(names, key)
-		}
-	}
-	for key := range right {
-		if _, present := left[key]; present {
-			continue
-		}
-		names = append(names, key)
-	}
-	if len(names) == 0 {
-		return "the documents differ"
-	}
-	joined := names[0]
-	for _, name := range names[1:] {
-		joined += ", " + name
-	}
-	return joined
-}
-
-// sameBytes compares two files' bytes, treating an unreadable side as a difference.
-func sameBytes(left, right string) bool {
-	leftRaw, leftErr := os.ReadFile(left)
-	rightRaw, rightErr := os.ReadFile(right)
-	return leftErr == nil && rightErr == nil && string(leftRaw) == string(rightRaw)
 }
 
 // refuseGopls writes one contract line under the verb's frozen prefix.

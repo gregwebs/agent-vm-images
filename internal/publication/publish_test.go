@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -532,4 +533,167 @@ func exportedFields(subject reflect.Type) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// firstAdoption is a transaction over destinations whose parent directories do not exist:
+// the run creates them, which is what first adoption means.
+func firstAdoption(t *testing.T, relatives ...string) *Transaction {
+	t.Helper()
+	root := t.TempDir()
+	transaction := &Transaction{
+		Prefix: "pin-artifact: ",
+		Root:   root,
+		Work:   t.TempDir(),
+		Stderr: os.Stderr,
+		exit:   func(int) {},
+	}
+	for _, relative := range relatives {
+		transaction.Destinations = append(transaction.Destinations,
+			filepath.Join(root, relative))
+		transaction.Staged = append(transaction.Staged,
+			[]byte("staged "+filepath.Base(relative)+"\n"))
+	}
+	return transaction
+}
+
+// TestAFirstAdoptionFaultRemovesTheCreatedDirectories: a copy that fails after the
+// directories were created restores the destination and then removes the empty
+// directories, so the next preflight does not refuse a partial pinned state.
+func TestAFirstAdoptionFaultRemovesTheCreatedDirectories(t *testing.T) {
+	transaction := firstAdoption(t, "data/gopls-closure/go.mod")
+	transaction.copyFile = func(string, string, os.FileMode) error { return os.ErrInvalid }
+	status := transaction.Run("")
+	if status != 1 {
+		t.Fatalf("the failed first adoption returned %d", status)
+	}
+	if _, err := os.Lstat(filepath.Join(transaction.Root, "data")); err == nil {
+		t.Fatal("the failed first adoption left data/ behind")
+	}
+}
+
+// TestAMidCopySignalRemovesTheCreatedDirectoriesAfterTheRestore: P1's window on a first
+// adoption. The restore succeeds, so the directories the run created are removed; the
+// backup material is still retained and the record says which directories were the run's.
+func TestAMidCopySignalRemovesTheCreatedDirectoriesAfterTheRestore(t *testing.T) {
+	transaction := firstAdoption(t, "data/gopls-closure/go.mod")
+	transaction.hook = func(at window, index int) {
+		if at == windowCopy && index == 0 {
+			go transaction.onSignal(syscall.SIGTERM)
+			<-transaction.interrupted
+		}
+	}
+	status := transaction.Run("")
+	if status != 128+int(syscall.SIGTERM) {
+		t.Fatalf("the mid-copy signal returned %d", status)
+	}
+	for _, directory := range []string{"data", filepath.Join("data", "gopls-closure")} {
+		if _, err := os.Lstat(filepath.Join(transaction.Root, directory)); err == nil {
+			t.Fatalf("a successful restore kept the directory it created: %s", directory)
+		}
+	}
+	// The complete backup set is still the way back (R1 = A), and it holds the created
+	// directory's destination.
+	if _, err := os.Stat(filepath.Join(transaction.Work, "backup", ".complete")); err != nil {
+		t.Fatalf("a restored mid-copy signal retained no complete backup: %v", err)
+	}
+}
+
+// TestAnUndecidedOutcomeKeepsAndListsTheCreatedDirectories: P4's shape on a first
+// adoption. Nothing was restored, so the created directories stay and the retained record
+// lists them.
+func TestAnUndecidedOutcomeKeepsAndListsTheCreatedDirectories(t *testing.T) {
+	transaction := firstAdoption(t, "data/gopls-closure/go.mod")
+	transaction.hook = func(at window, index int) {
+		if at == windowEnd {
+			go transaction.onSignal(syscall.SIGTERM)
+			<-transaction.interrupted
+		}
+	}
+	status := transaction.Run("")
+	if status != 3 {
+		t.Fatalf("the undecided outcome returned %d", status)
+	}
+	for _, directory := range []string{"data", filepath.Join("data", "gopls-closure")} {
+		if info, err := os.Stat(filepath.Join(transaction.Root, directory)); err != nil || !info.IsDir() {
+			t.Fatalf("the retained first adoption kept %s: %v", directory, err)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(transaction.Work, "recovery.json"))
+	if err != nil {
+		t.Fatalf("the retained record is missing: %v", err)
+	}
+	var record struct {
+		CreatedDirectories []string `json:"created_directories"`
+	}
+	if err := json.Unmarshal(raw, &record); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"data", filepath.Join("data", "gopls-closure")}
+	if len(record.CreatedDirectories) != len(want) {
+		t.Fatalf("the record does not list the created directories: %s", raw)
+	}
+	for index := range want {
+		if record.CreatedDirectories[index] != want[index] {
+			t.Fatalf("created_directories = %v, want %v", record.CreatedDirectories, want)
+		}
+	}
+}
+
+// TestANonEmptyCreatedDirectoryIsNamedAndKept: a directory the run created but did not
+// fill cannot be removed without taking someone else's file with it. The restore still
+// succeeds, and the directory is kept and named once.
+func TestANonEmptyCreatedDirectoryIsNamedAndKept(t *testing.T) {
+	transaction := firstAdoption(t, "data/gopls-closure/go.mod")
+	stderrPath := filepath.Join(t.TempDir(), "stderr")
+	stderr, err := os.Create(stderrPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transaction.Stderr = stderr
+	transaction.copyFile = func(_ string, destination string, _ os.FileMode) error {
+		// A file that is not this publication's appears in the directory it created.
+		if err := os.WriteFile(filepath.Join(filepath.Dir(destination), "foreign"), []byte("x\n"), 0o644); err != nil {
+			return err
+		}
+		return os.ErrInvalid
+	}
+	status := transaction.Run("")
+	if status != 1 {
+		t.Fatalf("the restore succeeded, so the status is %d", status)
+	}
+	if err := stderr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(stderrPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(transaction.Root, "data", "gopls-closure")
+	if !strings.Contains(string(raw), "created directory "+directory+" could not be removed") {
+		t.Fatalf("the non-empty created directory was not named: %s", raw)
+	}
+	if _, err := os.Stat(directory); err != nil {
+		t.Fatalf("the non-empty created directory was removed: %v", err)
+	}
+}
+
+// TestAnExistingDestinationDirectoryIsNotRemoved (D6): data/ was in the checkout before
+// the run, so it is not this run's to remove; only data/gopls-closure was created, and a
+// failed first adoption removes exactly that.
+func TestAnExistingDestinationDirectoryIsNotRemoved(t *testing.T) {
+	transaction := firstAdoption(t, "data/gopls-closure/go.mod")
+	existing := filepath.Join(transaction.Root, "data")
+	if err := os.Mkdir(existing, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	transaction.copyFile = func(string, string, os.FileMode) error { return os.ErrInvalid }
+	if status := transaction.Run(""); status != 1 {
+		t.Fatalf("the failed first adoption returned %d", status)
+	}
+	if info, err := os.Stat(existing); err != nil || !info.IsDir() {
+		t.Fatalf("a directory the run did not create was removed: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(existing, "gopls-closure")); err == nil {
+		t.Fatal("the directory the run created survived the restore")
+	}
 }

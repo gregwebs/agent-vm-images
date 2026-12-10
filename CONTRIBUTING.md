@@ -152,9 +152,9 @@ not this suite.
 
 ## Go example gopls maintenance
 
-Only `script/dev/upgrade-gopls.sh` writes
-`examples/layers/go-dev/data/gopls-closure/` and the example's
-`ARG GOPLS_VERSION` assertion, on a maintainer host (it refuses
+Only the gopls writer -- `avm-pin gopls-upgrade`, reached through
+`script/dev/upgrade-gopls.sh` -- writes `examples/layers/go-dev/data/gopls-closure/`
+and the example's `ARG GOPLS_VERSION` assertion, on a maintainer host (it refuses
 `GITHUB_ACTIONS=true`; `--check` stays usable offline):
 
 ```bash
@@ -170,8 +170,11 @@ bash script/test/example-layers.sh --self-test       # 180 cases
 bash script/test/go-example.sh --self-test           # harness controls, no daemon
 ```
 
-Staging is `avm-pin gopls stage` since #252 (`script/dev/upgrade-gopls.sh` still
-publishes the checkout until #253, and calls the Python stager meanwhile):
+Staging is `avm-pin gopls stage` since #252 and publication is
+`avm-pin gopls-upgrade` since #253: `script/dev/upgrade-gopls.sh` locates that
+writer and hands the run to it, and the shell engine it used to source is no longer
+on this path. The staging verb alone (it writes a candidate directory and publishes
+nothing):
 
 ```bash
 go build -o target/avm-pin-bin/avm-pin ./cmd/avm-pin
@@ -183,12 +186,13 @@ target/avm-pin-bin/avm-pin gopls current examples/layers/go-dev/data/gopls-closu
 target/avm-pin-bin/avm-pin gopls compare PROPOSAL_DIR STAGED_DIR
 ```
 
-Prerequisites: host `go` >= 1.24, `python3` >= 3.11 and network access; the
-writer re-runs the staging with the layer's pinned Go (`GOTOOLCHAIN=go<GO_VERSION>`,
-asserted), so `--go` is never a free choice. The staging rules are the layer's own
-`closure` package, which the image compiles too, so the maintainer's writer and the
-image's installer cannot disagree; `script/test/gopls-stage-parity.py` compares the
-Go staging verb with the Python stager over the synthetic fixture, and
+Prerequisites: host `go` >= 1.24 and network access; the writer re-runs the staging
+with the layer's pinned Go (`GOTOOLCHAIN=go<GO_VERSION>`, asserted), so `--go` is
+never a free choice. No Python is involved in a writer run. The staging rules are
+the layer's own `closure` package, which the image compiles too, so the maintainer's
+writer and the image's installer cannot disagree; `script/test/gopls-stage-parity.py`
+compares the Go staging verb with the Python stager (kept as a host-only oracle until
+#254) over the synthetic fixture, and
 `--same-release` repeats the comparison on the reviewed release with the real proxy. The run regenerates the module graph
 and sums through the checksum database, cross-builds both Linux targets from the
 staged files with `GOPROXY=off`, and publishes the five closure files plus the

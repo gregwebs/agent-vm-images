@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -55,6 +56,11 @@ type Transaction struct {
 	Staged       [][]byte
 
 	existed []bool
+	// created are the destination directories this run made (absolute, in creation
+	// order). A restore removes the ones that are empty again, in reverse, so a failed
+	// first adoption does not leave an empty `data/gopls-closure` that the next
+	// preflight refuses as partial. The recovery record lists them.
+	created []string
 	phase   phase
 	// touched counts destinations publication may have written. It is set before
 	// each copy, so the file being written is included in a rollback.
@@ -72,9 +78,13 @@ type Transaction struct {
 	// is an unexported field of a type whose window is unexported, so no caller and no
 	// exported API can set it: only a test in this package can
 	// (frozen by TestNoExportedFieldReachesTheWindowSeam).
-	hook  func(at window, index int)
-	owner string
-	exit  func(status int)
+	hook func(at window, index int)
+	// cleanupHook is a test's seam in the one place a signal cannot change the outcome:
+	// the outcome is committed and the registered directories have not been removed yet.
+	// It is nil in every production run and unexported, like the window hook.
+	cleanupHook func()
+	owner       string
+	exit        func(status int)
 
 	// mu is held from the first stage write to the process exit. It is what makes
 	// the copies, the outcome and `settled` one critical section: a signal handler
@@ -291,7 +301,7 @@ func (t *Transaction) publishFile() error {
 		if err != nil {
 			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
+		if err := t.makeDirectories(filepath.Dir(destination)); err != nil {
 			return err
 		}
 		t.touched = index + 1
@@ -320,6 +330,57 @@ func (t *Transaction) publishFile() error {
 	return nil
 }
 
+// makeDirectories creates the destination's parent directories and records the ones this
+// run created. A directory that already exists is not ours: an EEXIST is dropped as such,
+// because removing it after a restore would take away a directory the checkout had before
+// the run (D6).
+func (t *Transaction) makeDirectories(directory string) error {
+	missing := []string{}
+	for path := directory; ; path = filepath.Dir(path) {
+		info, err := os.Stat(path)
+		if err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("%s is not a directory", path)
+			}
+			break
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		missing = append(missing, path)
+		if parent := filepath.Dir(path); parent == path {
+			break
+		}
+	}
+	for index := len(missing) - 1; index >= 0; index-- {
+		if err := os.Mkdir(missing[index], 0o755); err != nil {
+			if os.IsExist(err) {
+				// Another creator won the race; the directory is not ours to remove.
+				continue
+			}
+			return err
+		}
+		t.created = append(t.created, missing[index])
+	}
+	return nil
+}
+
+// removeCreatedDirectories removes the directories this run created, in reverse creation
+// order, when the restore left them empty. A directory that is not empty is kept and
+// named: something else wrote into it during the run, and taking it away would take that
+// with it.
+func (t *Transaction) removeCreatedDirectories() {
+	for index := len(t.created) - 1; index >= 0; index-- {
+		directory := t.created[index]
+		if err := os.Remove(directory); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			t.diagnose("created directory %s could not be removed (%s); kept", directory, err)
+		}
+	}
+}
+
 // restore walks back over what publication could have touched.
 //
 // Nothing to do before publication, and nothing to trust without a complete
@@ -332,6 +393,9 @@ func (t *Transaction) publishFile() error {
 // than "not attempted".
 func (t *Transaction) restore() error {
 	if t.touched == 0 {
+		// Directories can have been created for a destination whose copy never started;
+		// those are this run's too.
+		t.removeCreatedDirectories()
 		return nil
 	}
 	if !t.backupComplete() {
@@ -342,6 +406,9 @@ func (t *Transaction) restore() error {
 		if err := t.restoreOne(index); err != nil && failure == nil {
 			failure = err
 		}
+	}
+	if failure == nil {
+		t.removeCreatedDirectories()
 	}
 	return failure
 }
@@ -389,10 +456,21 @@ func (t *Transaction) recoveryRecord(message string) error {
 		}
 		destinations = append(destinations, entry)
 	}
+	created := make([]string, 0, len(t.created))
+	for _, directory := range t.created {
+		if relative, ok := localRelative(t.Root, directory); ok {
+			created = append(created, relative)
+			continue
+		}
+		created = append(created, directory)
+	}
 	record := map[string]any{
 		"error":        message,
 		"phase":        t.phase,
 		"destinations": destinations,
+		// Additive key (the declared G7 migration): the directories this run created, so a
+		// retained outcome says which empty-on-restore directories are its own.
+		"created_directories": created,
 	}
 	raw, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
@@ -435,20 +513,17 @@ func (t *Transaction) recordRecoveryBestEffort(message string) (string, bool) {
 // outcome that was already taken.
 func (t *Transaction) Run(owner string) int {
 	if err := t.prepare(owner); err != nil {
-		t.diagnose("%s failed (%s); no destination was touched, sources unchanged", t.phase, err)
-		t.removeScratch()
-		return 1
+		return t.refuseBeforePublication(t.guard,
+			fmt.Sprintf("%s failed (%s); no destination was touched, sources unchanged", t.phase, err))
 	}
 	if err := t.resolveRoot(); err != nil {
-		t.diagnose("cannot resolve the repository root (%s); sources unchanged", err)
-		t.removeScratch()
-		return 1
+		return t.refuseBeforePublication(t.guard,
+			fmt.Sprintf("cannot resolve the repository root (%s); sources unchanged", err))
 	}
 	refused := refusedSymlinks(t.Root, t.Destinations)
 	if len(refused) > 0 {
-		t.diagnose("refusing a path reached through a symlink: [%s]", strings.Join(refused, " "))
-		t.removeScratch()
-		return 1
+		return t.refuseBeforePublication(t.guard,
+			fmt.Sprintf("refusing a path reached through a symlink: [%s]", strings.Join(refused, " ")))
 	}
 	stop := t.watchSignals()
 	if t.preempted {
@@ -501,6 +576,20 @@ func (t *Transaction) Run(owner string) int {
 	// outcome nobody reported. There is no check of its own here — the commit's
 	// comparison in `end` is that check, and it cannot be followed by a commit.
 	return t.end(0, discard)
+}
+
+// refuseBeforePublication is a failure before the watch exists: nothing was staged, so
+// nothing is restored and nothing is retained. With a guard, the decision is the guard's:
+// the line is printed only if no signal owns the outcome, and the guard's tail disposes of
+// the scratch and exits. Without one, this transaction disposes of its own scratch and
+// returns the status.
+func (t *Transaction) refuseBeforePublication(guard *Guard, message string) int {
+	if guard != nil {
+		return guard.Conclude(1, nil, func() { t.diagnose("%s", message) })
+	}
+	t.diagnose("%s", message)
+	t.removeScratch()
+	return 1
 }
 
 // resolveRoot canonicalises the repository root once, and re-bases the destinations the
@@ -614,15 +703,28 @@ func (t *Transaction) end(status int, f fate) int {
 	// blocked behind it: the outcome is committed, and the handler's answer is the
 	// decided status rather than a retention claim it could not honour.
 	t.mu.Unlock()
-	// Notifications stay live through every side effect that has to be cleaned up: a
-	// signal during removal is answered by the losing handler (it kills the groups and
-	// changes no status), and the removal it did not stop completes. Only then does the
-	// exit end delivery, join the watch and drain a buffered signal.
+	if t.cleanupHook != nil {
+		// The fixture build's decided-cleanup window: the outcome is committed and the
+		// removal has not run, so a signal here can only be answered by the losing
+		// handler. The seam is before the tail's removal for exactly that reason.
+		t.cleanupHook()
+	}
+	if t.guard != nil {
+		// The guard's tail: groups first, then the registered directories with
+		// notifications live, then Ignore + Stop, the join and the exit. A retained
+		// outcome keeps the work directory and the owner, which are the way back the
+		// retained lines just named. `handling` means this runs on the watch goroutine,
+		// which must not join itself.
+		kept := []string{}
+		if f == retain {
+			kept = append(kept, t.Work, t.owner)
+		}
+		return t.guard.tail(t.exit, status, kept, !t.handling)
+	}
+	// No guard: this transaction installed the notification itself (watchSignals), so
+	// it stops it here. A test's substituted exit returns to this call.
 	if f == discard {
 		t.removeScratch()
-	}
-	if t.guard != nil && !t.handling {
-		t.guard.FinishBeforeExit()
 	}
 	// `exited` is closed only after the removal: the path waiting on it returns the
 	// decided status, and a process that reported "discarded" must have discarded.
@@ -652,17 +754,67 @@ func (t *Transaction) removeAndVerify(path, label string) {
 }
 
 // removeVerified is the one removal check: a failed removal is named, and so is a
-// removal that reported success while the directory survived. The pre-publication
-// guard and the transaction both dispose of directories, and a cleanup believed done
-// is worse than one reported missing.
+// removal that reported success while the directory survived or cannot be shown to be
+// gone. The pre-publication guard and the transaction both dispose of directories, and a
+// cleanup believed done is worse than one reported missing.
+//
+// A directory that survives is one `Lstat` shows. An `Lstat` that fails with anything
+// but "does not exist" is not evidence that it is gone -- EACCES under an unreadable
+// parent used to read as a removed directory -- so it is named too.
 func removeVerified(removeAll func(string) error, path, label, prefix string, stderr *os.File) {
 	if err := removeAll(path); err != nil {
 		diagnoseFile(stderr, prefix, "%s cleanup failed (%s); %s left behind", label, err, path)
 		return
 	}
-	if _, err := os.Lstat(path); err == nil {
+	_, err := os.Lstat(path)
+	switch {
+	case err == nil:
 		diagnoseFile(stderr, prefix, "%s cleanup reported success, but %s still exists", label, path)
+	case !errors.Is(err, fs.ErrNotExist):
+		diagnoseFile(stderr, prefix, "%s cleanup could not be verified (%s); %s may be left behind",
+			label, err, path)
 	}
+}
+
+// removeTree removes a directory tree, opening directories whose mode does not allow
+// their entries to be removed first. The staging module cache is a 0555 tree (the Go
+// module cache's own mode), and `os.RemoveAll` reports permission denied on it: a signal
+// during staging would leave the owner behind (rmcheck). A symlink is removed, never
+// followed.
+func removeTree(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if !info.IsDir() {
+		return os.Remove(path)
+	}
+	// Removing an entry needs write and search permission on the directory that holds it.
+	// A 0555 directory is the mode the Go module cache gives every directory it extracts
+	// (it makes the tree read-only after extraction), so that mode is opened before its
+	// entries are walked; a stage's module cache under the owner is otherwise unremovable
+	// (rmcheck: "unlinkat .../go.mod: permission denied; root still exists=true"). Any
+	// other unremovable directory keeps the cleanup failure #138 reports, which P6
+	// witnesses with a 0500 directory. The mode is not restored: the directory is being
+	// removed, and a removal that stopped halfway is named by removeVerified.
+	if info.Mode().Perm() == 0o555 {
+		if err := os.Chmod(path, 0o700); err != nil {
+			return err
+		}
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := removeTree(filepath.Join(path, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return os.Remove(path)
 }
 
 // retained names the complete way back: this invocation's work directory with its

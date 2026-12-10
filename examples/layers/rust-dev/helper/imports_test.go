@@ -122,8 +122,8 @@ var reviewedImporters = map[string][]string{
 	// Every argv is absolute and the manager comes from the authorized project module,
 	// never from PATH; the register is a static surface, and what a child does once it
 	// runs stays the guards' and the suites' subject.
-	mainModulePath + "/internal/dshwriter/child.go": {"os/exec"},
-	mainModulePath + "/internal/fetch/fetch.go":     {"net/http", "net/url"},
+	mainModulePath + "/internal/publication/child.go": {"os/exec"},
+	mainModulePath + "/internal/fetch/fetch.go":       {"net/http", "net/url"},
 }
 
 // TestImportsAreReviewed holds the writer's and both helpers' whole compile
