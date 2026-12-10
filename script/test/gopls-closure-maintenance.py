@@ -1702,6 +1702,13 @@ def main() -> int:
             expected_total += 0
         else:
             expected_total += FAMILIES[name]
+        if name in NOT_RUN_FAMILIES:
+            # A conditional family whose prerequisite is absent: the floor is 0, so the
+            # "a family at zero is a deleted rule" clause must not fire on it. Linux CI has
+            # no second compiler, which is where this line was first printed.
+            line = f"family '{name}': NOT RUN, floor 0"
+            print(line)
+            continue
         line = f"family '{name}': {FAMILY_COUNTS[name]} checks, floor {floor}"
         print(line)
         if FAMILY_COUNTS[name] < floor or FAMILY_COUNTS[name] == 0:
