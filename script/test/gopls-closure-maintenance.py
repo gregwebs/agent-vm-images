@@ -333,7 +333,7 @@ def supervise(go_root: Path) -> int:
     # The fixture writer is built here, outside the boundary, exactly as a maintainer's
     # binary would be; the tree's PATH resolves `avm-pin` to it.
     pin_dir = root / 'pin'
-    writer_tree.write_pin_directory(pin_dir, build_fixture_binary(root))
+    writer_tree.write_pin_directory(pin_dir, writer_tree.build_fixture_writer(go_root))
     # Before any child exists: this is the witness a Linux second pass is judged
     # by, and a child started before it can only be refused.
     confinement.record_supervisor(root)
@@ -413,25 +413,6 @@ def supervise(go_root: Path) -> int:
             child.kill()
         child.wait(timeout=60)
     return child.returncode
-
-
-def build_fixture_binary(root: Path) -> Path:
-    """The `example_fixture` writer, built outside the boundary by its own entry point."""
-    workspace = root / 'build-writer'
-    workspace.mkdir(parents=True, exist_ok=True)
-    result = subprocess.run(['/bin/bash', str(REPOSITORY_ROOT / 'script/build/avm-pin.sh'),
-                             '--fixture'], cwd=str(REPOSITORY_ROOT), capture_output=True,
-                            text=True, timeout=1800,
-                            env={**os.environ, 'GOFLAGS': '-mod=vendor',
-                                 'GOTOOLCHAIN': f'go{fixture_module.PINNED_GO}'})
-    if result.returncode != 0:
-        raise SystemExit('gopls-closure-maintenance: cannot build the fixture writer: '
-                         + (result.stderr or result.stdout).strip())
-    binary = Path(result.stdout.strip())
-    if not binary.is_file():
-        raise SystemExit(
-            f'gopls-closure-maintenance: the fixture writer is not a file: {binary}')
-    return binary
 
 
 def signal_window_check(root: Path) -> dict:
@@ -893,7 +874,8 @@ def main() -> int:
     data_relative = DATA_RELATIVE
     dockerfile_relative = DOCKERFILE_RELATIVE
     proposals_before = retained_proposals()
-    fixture_root = fixture_module.build(root / 'fixture', go_root)
+    fixture_root = fixture_module.build(root / 'fixture', go_root,
+                                         writer=pin_dir / 'avm-pin')
     try:
         # --- first adoption ---------------------------------------------------
         print('first adoption')

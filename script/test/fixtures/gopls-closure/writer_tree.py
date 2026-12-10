@@ -154,6 +154,36 @@ def pinned_data(data: Path, *, dockerfile_source: Path) -> Path:
     return destination
 
 
+def build_fixture_writer(go_root: Path) -> Path:
+    """The `example_fixture` build of `avm-pin`, from the one builder that makes it.
+
+    Built outside the OS boundary and outside any writer tree: a tree without
+    `cmd/avm-pin` resolves the binary its PATH names, which is how every suite hands a
+    writer to a synthetic closure. The environment is stated rather than inherited -- a
+    `GITHUB_ACTIONS` an out-of-band runner left behind makes the shipped stager refuse
+    before it does anything (#345 lost two runs to exactly that) -- and `GOTOOLCHAIN=local`
+    keeps the build on the compiler this root names instead of fetching one.
+    """
+    environment = {'PATH': f'{go_root / "bin"}:/usr/bin:/bin',
+                   'HOME': os.environ.get('HOME', '/tmp'),
+                   'LANG': 'C',
+                   'TMPDIR': os.environ.get('TMPDIR', '/tmp'),
+                   'GOFLAGS': '-mod=vendor',
+                   'GOTOOLCHAIN': 'local',
+                   'GOPROXY': 'off'}
+    result = subprocess.run(
+        ['/bin/bash', str(REPOSITORY_ROOT / 'script/build/avm-pin.sh'), '--fixture'],
+        cwd=str(REPOSITORY_ROOT), capture_output=True, text=True, timeout=1800,
+        env=environment)
+    if result.returncode != 0:
+        raise SystemExit('the fixture writer did not build: '
+                         + (result.stderr or result.stdout).strip())
+    binary = Path(result.stdout.strip())
+    if not binary.is_file():
+        raise SystemExit(f'the fixture writer is not a file: {binary}')
+    return binary
+
+
 def write_launcher(launcher_dir: Path) -> None:
     """The test-owned ``python3`` the *oracle*'s PATH resolves, and its launcher.
 

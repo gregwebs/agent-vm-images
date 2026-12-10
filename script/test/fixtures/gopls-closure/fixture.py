@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import os
+import subprocess
 import sys
 import zipfile
 from dataclasses import dataclass
@@ -206,6 +208,9 @@ class Fixture:
     go_root: Path
     proxy: proxy_module.Proxy
     dockerfile: Path
+    # The fixture `avm-pin` this fixture's stager runs. A field rather than a module
+    # global: the suite that builds it is the suite that allowlists it.
+    writer: Path
 
     def environment(self) -> 'updater.MaintenanceEnvironment':
         return updater.MaintenanceEnvironment(
@@ -218,18 +223,34 @@ class Fixture:
     def stage(self, gopls: str = 'v0.0.1', *, name: str | None = None,
               current: Path | None = None, reviewed_on: str | None = REVIEWED_ON,
               reviewer: str | None = REVIEWER) -> Path:
-        """Stage a candidate through the real stager; return its data directory."""
+        """Stage a candidate with the shipped stager; return its data directory.
+
+        The environment is stated, not inherited: the shipped binary is spawned in a
+        test, so `GITHUB_ACTIONS` must be absent on purpose rather than by luck, and the
+        pinned `go` is the first PATH entry.
+        """
         out = self.workspace / (name or f'stage-{gopls}')
-        request = updater.StageRequest(
-            gopls=model.ReleaseVersion(gopls), go=model.GoVersion(PINNED_GO),
-            current=current or (self.workspace / 'no-current'), out=out,
-            reviewed_on=(model.IsoDate(reviewed_on) if reviewed_on else None),
-            reviewer=reviewer)
-        updater.stage(request, self.environment(), dockerfile=self.dockerfile)
+        arguments = [str(self.writer), 'gopls', 'stage', '--gopls', gopls,
+                     '--go', PINNED_GO,
+                     '--current', str(current or (self.workspace / 'no-current')),
+                     '--out', str(out), '--dockerfile', str(self.dockerfile),
+                     '--fixture-proxy', self.proxy.url(), '--fixture-sumdb', 'off']
+        if reviewed_on is not None:
+            arguments.extend(['--review-determination', reviewed_on,
+                              '--reviewer', reviewer])
+        environment = {'PATH': f'{self.go_root / "bin"}:/usr/bin:/bin',
+                       'HOME': os.environ.get('HOME', '/tmp'),
+                       'LANG': 'C',
+                       'TMPDIR': os.environ.get('TMPDIR', '/tmp')}
+        result = subprocess.run(arguments, cwd=str(REPOSITORY_ROOT), env=environment,
+                                capture_output=True, text=True, timeout=1800)
+        if result.returncode != 0:
+            raise SystemExit(f'the fixture stager refused {gopls}: '
+                             f'{result.stderr.strip() or result.stdout.strip()}')
         return out / 'gopls-closure'
 
 
-def build(workspace: Path, go_root: Path) -> Fixture:
+def build(workspace: Path, go_root: Path, *, writer: Path | None = None) -> Fixture:
     workspace.mkdir(parents=True, exist_ok=True)
     proxy = proxy_module.Proxy()
     for (path, version), files in modules().items():
@@ -242,7 +263,10 @@ def build(workspace: Path, go_root: Path) -> Fixture:
     dockerfile = workspace / 'Dockerfile'
     dockerfile.write_text(f'ARG GO_VERSION={PINNED_GO}\nARG GOPLS_VERSION=v0.0.1\n'
                           'FROM fixture\n')
-    return Fixture(workspace=workspace, go_root=go_root, proxy=proxy, dockerfile=dockerfile)
+    if writer is None:
+        raise SystemExit('the fixture needs the writer it stages with')
+    return Fixture(workspace=workspace, go_root=go_root, proxy=proxy, dockerfile=dockerfile,
+                   writer=writer)
 
 
 def digest_tree(directory: Path) -> dict[str, str]:

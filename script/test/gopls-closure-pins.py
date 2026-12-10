@@ -61,6 +61,9 @@ sys.path.insert(0, str(MODEL_DIRECTORY))
 # The test-side scratch remover: Go writes its module and build caches read-only,
 # so a plain rmtree cannot unlink them and leaves the whole tree behind.
 from scratch import remove_tree  # noqa: E402
+# The one fixture-writer builder (#254 S4), imported before the boundary with the other
+# programs this suite allowlists: it carries no model and no implementation under test.
+import writer_tree  # noqa: E402
 
 Failures: list[str] = []
 Passed = 0
@@ -2838,11 +2841,13 @@ def main() -> int:
     if os.environ.get(sandbox.SANDBOXED_ENV) == '1':
         helper = Path(os.environ['GO_DEV_HELPER'])
         fixture_helper = Path(os.environ['GO_DEV_HELPER_FIXTURE'])
+        fixture_writer = Path(os.environ['GO_DEV_FIXTURE_WRITER'])
         root = Path(os.environ['GO_DEV_PINS_ROOT'])
         directory, record, document, setuid, candidate = (
             Path(path) for path in os.environ['GO_DEV_WITNESSES'].split(os.pathsep))
         witnesses = Witnesses(directory, record, document, setuid, candidate)
         if (not helper.is_file() or not fixture_helper.is_file()
+                or not fixture_writer.is_file()
                 or not witnesses.setuid_binary.is_file()):
             print('gopls-closure-pins: the sandboxed pass is missing a helper or the '
                   'witnesses the first pass prepared', file=sys.stderr)
@@ -2850,6 +2855,9 @@ def main() -> int:
     else:
         helper = build_go_dev_helper()
         fixture_helper = build_go_dev_helper(fixture=True)
+        # The fixture stager this suite now drives (#254 S4) is a shipped binary too, so
+        # it is built and allowlisted here, with the other two, before the boundary.
+        fixture_writer = writer_tree.build_fixture_writer(go_root)
         # The scratch root is created here, before the boundary, because the re-exec
         # runs this function again: a second mkdtemp would strand the witnesses under
         # the first one and the fixture would write into a tree no check names.
@@ -2857,6 +2865,7 @@ def main() -> int:
         witnesses = prepare_witnesses(root / 'witnesses', go_root / 'bin' / 'go')
         os.environ['GO_DEV_HELPER'] = str(helper)
         os.environ['GO_DEV_HELPER_FIXTURE'] = str(fixture_helper)
+        os.environ['GO_DEV_FIXTURE_WRITER'] = str(fixture_writer)
         os.environ['GO_DEV_PINS_ROOT'] = str(root)
         os.environ['GO_DEV_WITNESSES'] = os.pathsep.join(
             str(path) for path in (witnesses.directory, witnesses.record_root,
@@ -2866,7 +2875,7 @@ def main() -> int:
     # The writer's children are not the only tree that needs the boundary: this
     # suite's real Go builds run under it too.
     executables = go_executables(go_root) + [str(helper), str(fixture_helper),
-                                             *witnesses.executables()]
+                                             str(fixture_writer), *witnesses.executables()]
     try:
         sandbox.reexec_into_sandbox(
             executables,
@@ -2895,7 +2904,7 @@ def main() -> int:
         test_scratch_removal()
         test_check_positive(root)
         test_license_layout(root)
-        fixture = fixture_module.build(root / 'fixture', go_root)
+        fixture = fixture_module.build(root / 'fixture', go_root, writer=fixture_writer)
         candidate = test_fixture_stage(fixture)
         import gopls_closure as model
 

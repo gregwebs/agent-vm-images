@@ -2573,7 +2573,7 @@ def supervise(go_root: pathlib.Path, workspace: pathlib.Path) -> int:
     (root / wt.WRITER_TOOLS_FILE).write_text(json.dumps(tools) + '\n')
     (root / wt.UNLISTED_BINARY_FILE).write_text(
         json.dumps({'path': wt.resolve_unlisted_binary(tools)}) + '\n')
-    binary = build_fixture_binary(workspace)
+    binary = wt.build_fixture_writer(go_root)
     environment = {key: value for key, value in os.environ.items()
                    if key not in ('FIXTURE_SANDBOXED', 'FIXTURE_EXEC_RESTRICTED')}
     child = subprocess.Popen(
@@ -2596,22 +2596,6 @@ def supervise(go_root: pathlib.Path, workspace: pathlib.Path) -> int:
             child.kill()
         child.wait(timeout=120)
     return child.returncode
-
-
-def build_fixture_binary(workspace: pathlib.Path) -> pathlib.Path:
-    """The `example_fixture` writer, built outside the boundary by its own entry point."""
-    result = subprocess.run(['/bin/bash', str(REPOSITORY_ROOT / 'script/build/avm-pin.sh'),
-                             '--fixture'], cwd=str(REPOSITORY_ROOT), capture_output=True,
-                            text=True, timeout=1800,
-                            env={**os.environ, 'GOFLAGS': '-mod=vendor',
-                                 'GOTOOLCHAIN': 'go1.27.3'})
-    if result.returncode != 0:
-        raise SystemExit('gopls-writer-parity: cannot build the fixture writer: '
-                         + (result.stderr or result.stdout).strip())
-    binary = pathlib.Path(result.stdout.strip())
-    if not binary.is_file():
-        raise SystemExit(f'gopls-writer-parity: the fixture writer is not a file: {binary}')
-    return binary
 
 
 def run_inside(go_root: pathlib.Path, root: pathlib.Path, workspace: pathlib.Path,
@@ -2656,7 +2640,7 @@ def run_suite(go_root: pathlib.Path, root: pathlib.Path, workspace: pathlib.Path
               binary: pathlib.Path) -> int:
     pin_dir = workspace / 'pin'
     wt.write_pin_directory(pin_dir, binary)
-    fixture = fixture_module.build(workspace / 'fixture', go_root)
+    fixture = fixture_module.build(workspace / 'fixture', go_root, writer=binary)
     context = Context(go_root=go_root, workspace=workspace, proxy=fixture.proxy,
                       binary=binary, supervisor_root=root, launcher=root / 'bin')
     progress(f'gopls-writer-parity: workspace {workspace}')
