@@ -2,7 +2,6 @@ package dshupgrade
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/eventlog"
@@ -220,27 +219,10 @@ func TestRules(t *testing.T) {
 	run(t, "duplicate-label", func(t *testing.T) {
 		fixture := fx.New(t, "duplicate-label")
 		fixture.FastGate()
-		body := string(fixture.Read(t, fx.Dockerfile))
-		var labelled []string
-		for _, line := range strings.Split(body, "\n") {
-			if strings.Contains(line, "org.agent-vm.version.dsh=") {
-				labelled = append(labelled, line)
-			}
-		}
-		// The premise of the row: the case's own Dockerfile carries exactly one dsh
-		// label, so "exactly one" is a rule the duplicate can break. The Python suite
-		// took `next(...)` and would have passed over any number.
-		if len(labelled) != 1 {
-			t.Fatalf("the fixture Dockerfile carries %d dsh labels, want exactly one", len(labelled))
-		}
-		lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
-		for index, line := range lines {
-			if line == labelled[0] {
-				lines = append(lines[:index], append([]string{line}, lines[index:]...)...)
-				break
-			}
-		}
-		fixture.Write(t, fx.Dockerfile, []byte(strings.Join(lines, "\n")+"\n"))
+		// The premise the row needs is inside the helper: the case's own Dockerfile
+		// carries exactly one dsh label, so "exactly one" is a rule the duplicate can
+		// break.
+		duplicateDshLabel(t, fixture)
 		fixture.Snapshot(t)
 		out := fixture.Run(fixture.Call())
 		if out.Status() != 1 {

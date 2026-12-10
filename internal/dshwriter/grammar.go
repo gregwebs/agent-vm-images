@@ -59,6 +59,8 @@
 //	record before kill: a commit cannot win in the grace      publication: TestRecordBeforeKillStopsACommit
 //	the work directory is created and registered in one step  publication: TestGuardRemovesRegisteredScratch
 //	the commit removes with delivery live, then drains        publication: TestCommitRemovalSurvivesASignal, TestFinishBeforeExitDrainsAPendingSignal
+//	a failure before publication removes nothing here; the     pinsuite/dshupgrade TestAbandonRemovesNothing (#347); what it
+//	guard's tail is the one remover, after the decision        cannot distinguish is stated at abandon
 //	a scratch is refused once the signal owns the run         publication: TestNewScratchRefusesAfterTheSignal
 //	(these three are the lifecycle's own subject; #278 designs it as one)
 //	a child group includes its descendants                    publication: TestGuardEndsADescendantInTheChildGroup
@@ -81,8 +83,10 @@
 // handover marker is involved: the marker in `script/build/publication-handover.sh`
 // exists for a scratch a shell made and can no longer dispose of. The directory is
 // handed to the publication as its owner, which removes it on a decided outcome and
-// retains and prints it otherwise; a failure before publication removes it here,
-// verified, and names a directory that would not go.
+// retains and prints it otherwise. A failure before publication leaves the removal to
+// the guard's tail, which runs it after the ownership word is decided, verifies it, and
+// names a directory that would not go; this package removes nothing itself, and
+// `abandon` states why that ordering is the rule rather than a tidy-up.
 package dshwriter
 
 import (

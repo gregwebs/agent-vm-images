@@ -63,14 +63,16 @@ const partialRunAcknowledgement = "AGENT_VM_DSHUPGRADE_ALLOW_PARTIAL_RUN"
 
 // caseFloor is the number of cases one rotation of this package grades: the
 // Python suite's 80 case directories, one Go case each (it printed 49 PASS lines
-// because several directories shared one line), and six harness controls -- the
+// because several directories shared one line), six harness controls -- the
 // skip scan, its control, the event-log control, the owner-lines control, the
-// offline scan and the confinement control. Stated twice, as here and as the
-// roster: a rotation must complete exactly the roster *and* reach this number.
+// offline scan and the confinement control -- and one row that ported nothing because
+// no row reached its subject (#347's TestAbandonRemovesNothing): 87. Stated twice, as
+// here and as the roster: a rotation must complete exactly the roster *and* reach
+// this number.
 //
 // A control that moved into the fixture package did not move this number: it is
 // still one case, invoked from the row that keeps its name.
-const caseFloor = 86
+const caseFloor = 87
 
 // matrixCells is the inclusive rollback matrix: a forward failure at each of the
 // five destinations and a restore failure at each destination up to and including
@@ -80,6 +82,7 @@ const matrixCells = 20
 
 // roster is every case this package runs, alphabetical.
 var roster = []string{
+	"TestAbandonRemovesNothing",
 	"TestConfinementControl",
 	"TestCordis/duplicate-map",
 	"TestCordis/extra",
