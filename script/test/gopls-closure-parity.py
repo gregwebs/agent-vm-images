@@ -1261,39 +1261,36 @@ def test_deleted_oracle_is_absent() -> list[tuple[str, bool, str]]:
     """
     print('deleted oracle: absent, and unnamed anywhere in the tree')
     results: list[tuple[str, bool, str]] = []
+
+    def paths_of(rule: str, findings: dict) -> str:
+        """The finding's file list only.
+
+        The rule sentence is the row's *name*; repeating it in the detail made every
+        red print the sentence twice, which is what a `--log-failed` reader sees first.
+        """
+        finding = findings.get(rule)
+        return f'({list(finding.paths)})' if finding is not None else ''
+
     for relative in DELETED_FILES:
-        results.append((f'{relative} is absent', not (ROOT / relative).exists(), ''))
+        # The path half of the absence rule is decided here, the listing half by the
+        # scan below; both name the same file.
+        results.append((f'{relative} is absent', not (ROOT / relative).exists(),
+                        f'([{relative!r}])' if (ROOT / relative).exists() else ''))
     results.extend(reintroduction_controls())
 
     bodies = tracked_bodies()
     findings = {finding.rule: finding for finding in
                 deletion_guard.scan(bodies, DELETION_TABLE)}
-    for relative in DELETED_FILES:
-        rule = f'{relative} is absent'
-        results.append((rule, rule not in findings, f'({findings[rule]})'
-                        if rule in findings else ''))
-    for name in DELETED_NAMES:
-        rule = f"no tracked file names {name!r}"
-        results.append((rule, rule not in findings,
-                        f'({findings[rule]})' if rule in findings else ''))
-    for name in DELETED_MODULES:
-        rule = f"no tracked Python file imports {name!r}"
-        results.append((rule, rule not in findings,
-                        f'({findings[rule]})' if rule in findings else ''))
-    for name in DELETED_DEFINITIONS:
-        rule = f"no tracked Python file defines {name!r}"
-        results.append((rule, rule not in findings,
-                        f'({findings[rule]})' if rule in findings else ''))
-    rule = 'no tracked file is a byte copy of a deleted file'
-    results.append((rule, rule not in findings,
-                    f'({findings[rule]})' if rule in findings else ''))
-    rule = 'every tracked Python file parses, so the import scan covers it'
-    results.append((rule, rule not in findings,
-                    f'({findings[rule]})' if rule in findings else ''))
-    for name in DELETED_MACHINERY:
-        rule = f'{MACHINERY_LABEL} do not name {name!r}'
-        results.append((rule, rule not in findings,
-                        f'({findings[rule]})' if rule in findings else ''))
+    rules = [f'{relative} is absent' for relative in DELETED_FILES]
+    rules += [f"no tracked file names {name!r}" for name in DELETED_NAMES]
+    rules += [f"no tracked Python file imports {name!r}" for name in DELETED_MODULES]
+    rules += [f"no tracked Python file defines {name!r}"
+              for name in DELETED_DEFINITIONS]
+    rules += ['no tracked file is a byte copy of a deleted file',
+              'every tracked Python file parses, so the import scan covers it']
+    rules += [f'{MACHINERY_LABEL} do not name {name!r}' for name in DELETED_MACHINERY]
+    for rule in rules:
+        results.append((rule, rule not in findings, paths_of(rule, findings)))
     python_files = [relative for relative, _body in bodies if relative.endswith('.py')]
     results.append((f'the scan covered at least {MINIMUM_TRACKED_FILES} tracked files',
                     len(bodies) >= MINIMUM_TRACKED_FILES, f'({len(bodies)})'))

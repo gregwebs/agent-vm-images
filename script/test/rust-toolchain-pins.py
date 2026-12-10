@@ -1222,21 +1222,24 @@ def test_deleted_oracle_is_absent() -> None:
     print('deleted oracle: absent, and unnamed anywhere in the tree')
     findings = {finding.rule: finding for finding in
                 deletion_guard.scan(tracked_bodies(), DELETED_TABLE)}
-    for relative in DELETED_FILES:
-        rule = f'{relative} is absent'
-        check(rule, not (REPOSITORY_ROOT / relative).exists() and rule not in findings,
-              str(findings.get(rule, '')))
-    for name in DELETED_NAMES:
-        rule = f"no tracked file names {name!r}"
-        check(rule, rule not in findings, str(findings.get(rule, '')))
-    for name in DELETED_MODULES:
-        rule = f"no tracked Python file imports {name!r}"
-        check(rule, rule not in findings, str(findings.get(rule, '')))
-    rule = 'every tracked Python file parses, so the import scan covers it'
-    check(rule, rule not in findings, str(findings.get(rule, '')))
-    for name in DELETED_MACHINERY:
-        rule = f'the Rust suites and fixtures do not name {name!r}'
-        check(rule, rule not in findings, str(findings.get(rule, '')))
+
+    def paths_of(rule: str) -> str:
+        """The finding's file list only: the rule sentence is already the row's name."""
+        finding = findings.get(rule)
+        return f'({list(finding.paths)})' if finding is not None else ''
+
+    rules = [f'{relative} is absent' for relative in DELETED_FILES]
+    rules += [f"no tracked file names {name!r}" for name in DELETED_NAMES]
+    rules += [f"no tracked Python file imports {name!r}" for name in DELETED_MODULES]
+    rules += ['every tracked Python file parses, so the import scan covers it']
+    rules += [f'the Rust suites and fixtures do not name {name!r}'
+              for name in DELETED_MACHINERY]
+    for rule in rules:
+        # The six paths must also be absent from disk, not only from the listing.
+        on_disk = any(rule == f'{relative} is absent'
+                      and (REPOSITORY_ROOT / relative).exists()
+                      for relative in DELETED_FILES)
+        check(rule, rule not in findings and not on_disk, paths_of(rule))
 
 
 # --- main --------------------------------------------------------------------
