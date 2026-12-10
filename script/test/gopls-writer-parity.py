@@ -190,10 +190,19 @@ def replace_once(source: str, old: str, new: str, label: str) -> str:
     return source.replace(old, new, 1)
 
 
-# How a pause blocks: it writes the marker, then reads one line from a FIFO the suite holds
-# open read-write. No timer decides when the run continues -- the release does -- and the
-# read cannot be lost to the signal, because it is the shell, not the suite, that waits.
+# How a pause blocks: it writes the marker, says on stderr that it is paused, then reads
+# one line from a FIFO the suite holds open read-write. No timer decides when the run
+# continues -- the release does -- and the read cannot be lost to the signal, because it is
+# the shell, not the suite, that waits.
+#
+# The pause line is the patch's own, not bash's: the same signal interrupts the oracle's
+# `read` and the Go seam, but only bash 3.2 (macOS) reports the interrupted builtin
+# (`line 39: …/pause.fifo: Interrupted system call`) while bash 5 (Linux) restarts the read
+# and says nothing. A pause observed in one shell's vocabulary would make these rows a
+# statement about the shell, so the observation is printed by the patch, and the shell's own
+# diagnostic joins NOISE below.
 PAUSE_BODY = (': > "${FIXTURE_PAUSE_MARKER:?}"\n'
+              '            printf \'pause observed: %s\\n\' "${FIXTURE_PAUSE_FIFO:?}" >&2\n'
               '            read -r _ < "${FIXTURE_PAUSE_FIFO:?}"\n')
 
 
@@ -268,8 +277,7 @@ def patch_pause_before_cleanup(source: str) -> str:
            '            rm -rf "$work"\n'
            '        fi')
     new = ('        if [ -n "$work" ] && [ -f "$work/.upgrade-gopls" ]; then\n'
-           '            : > "${FIXTURE_PAUSE_MARKER:?}"\n'
-           '            read -r _ < "${FIXTURE_PAUSE_FIFO:?}"\n'
+           '            ' + PAUSE_BODY +
            '            rm -rf "$work"\n'
            '        fi')
     return replace_once(source, old, new, 'pause-before-cleanup')
@@ -381,6 +389,7 @@ CLASSIFIER = [
     ('proposal-intro', re.compile(r'^Publishing does not approve anything; review the '
                                   r'diff before committing:$')),
     ('proposal-diff', re.compile(r'^  git diff -- (\S+) ?(\S*)$')),
+    ('pause-observed', re.compile(r'^pause observed: \S+$')),
     ('fixture-seam', re.compile(r'^avm-pin-fixture: (.*)$')),
     ('gates-intro', re.compile(r'^Next gates for this change:$')),
     ('gates-command', re.compile(r'^  (\S.*)$')),
@@ -495,11 +504,8 @@ MAPPING = [
     ('go', re.compile(r'^STOP: recover <TMP>/<PUBWORK> together with <TMP>/<WORK> before '
                       r'further edits/builds/commits$'), 'stop-recover'),
     # D15, the interrupted-run texts: a pause seam is one observed event in two vocabularies
-    # (the shell's interrupted `read` on the FIFO, the Go seam's own line), and the three
-    # outcomes a signal can land in are one sentence each per engine.
-    ('oracle', re.compile(r'^<ROOT>/script/(?:dev/upgrade-gopls\.sh|build/'
-                          r'transactional-publish\.sh): line \d+: <TMP>/pause\.fifo: '
-                          r'Interrupted system call$'), 'pause-observed'),
+    # (the oracle patch's `pause observed:` line, classified above, and the Go seam's own), and
+    # the three outcomes a signal can land in are one sentence each per engine.
     ('go', re.compile(r'^avm-pin-fixture: paused at .*$'), 'pause-observed'),
     ('oracle', re.compile(r'^error: interrupted while taking backups; sources unchanged; '
                           r'recovery material retained at <TMP>/<WORK>$'),
@@ -531,8 +537,22 @@ MAPPING = [
 
 MAPPING_USES: dict[int, int] = {}
 
+# Lines neither engine decided: the shell's own diagnostics, dropped on both platforms. bash
+# 3.2 (macOS) reports the builtin `read` its signal interrupted; bash 5 (Linux) restarts that
+# read and reports nothing. The class is therefore not in MAPPING, which requires every entry
+# to be witnessed by a row: a line one platform never prints cannot be a declaration about
+# both. The pause it interrupted is observed by the patch's own line (PAUSE_BODY).
+NOISE = [
+    ('oracle', re.compile(r'^<ROOT>/script/(?:dev/upgrade-gopls\.sh|build/'
+                          r'transactional-publish\.sh): line \d+: <TMP>/pause\.fifo: '
+                          r'Interrupted system call$')),
+]
+
 
 def classify_line(line: str, side: str):
+    for entry_side, pattern in NOISE:
+        if entry_side == side and pattern.match(line) is not None:
+            return None
     for index, (entry_side, pattern, token) in enumerate(MAPPING):
         if entry_side != side:
             continue
@@ -825,12 +845,13 @@ def compare(run: RowRun) -> list[str]:
             objects = module_requests(observed.requests)
             expect(f'the {side} stager asked the proxy for module objects',
                    len(objects) >= MINIMUM_REQUESTS, f'{len(objects)} objects')
-        expect('both sides requested the same module objects',
-               module_requests(oracle.requests) == module_requests(go.requests),
-               'oracle only ' + str(sorted(module_requests(oracle.requests) -
-                                           module_requests(go.requests))[:3]) +
-               ' Go only ' + str(sorted(module_requests(go.requests) -
-                                        module_requests(oracle.requests))[:3]))
+        if row.same_requests:
+            expect('both sides requested the same module objects',
+                   module_requests(oracle.requests) == module_requests(go.requests),
+                   'oracle only ' + str(sorted(module_requests(oracle.requests) -
+                                               module_requests(go.requests))[:3]) +
+                   ' Go only ' + str(sorted(module_requests(go.requests) -
+                                            module_requests(oracle.requests))[:3]))
     for specific in run.declared_checks:
         specific(run, expect)
     return failures
@@ -856,8 +877,8 @@ class Row:
                  arguments_fn=None, oracle_env=None, go_env=None, patch: str | None = None,
                  go_seams: str = '', hold=None, signal_at=None, mutate=None,
                  compared: bool = True, equal_tokens: bool = True,
-                 retains=(), compares_requests: bool = True, checks=(),
-                 cases=None, case_checks=None, copy_from: str | None = None,
+                 retains=(), compares_requests: bool = True, same_requests: bool = True,
+                 checks=(), cases=None, case_checks=None, copy_from: str | None = None,
                  umask: int | None = None, tmpdir_quote: bool = False,
                  signalled: tuple[str, ...] = ('oracle', 'go'),
                  publishes: bool = False) -> None:
@@ -880,6 +901,12 @@ class Row:
         self.equal_tokens = equal_tokens
         self.retains = tuple(retains)
         self.compares_requests = compares_requests
+        # `same_requests` is the set equality that follows the two floors. It is declared
+        # apart because one row cannot have it: a row whose signal is delivered the moment a
+        # held request arrives compares the objects each stager had asked for *by then*, and
+        # that set is whichever order that engine asks in -- a scheduling fact, not a rule.
+        # Such a row keeps the per-side floors and asserts the request it held instead.
+        self.same_requests = same_requests
         self.checks = list(checks)
         # `cases` makes a row of several invocations of the same rule (R02's two legs, R15's
         # six argv shapes). A case may override the statuses, the argv, the environment, the
@@ -2056,8 +2083,21 @@ def rows(go_root: pathlib.Path, workspace: pathlib.Path) -> list[Row]:
             # staging child is the one that dies, has no line to print. Each side's stream is
             # asserted directly, so the sequence is declared apart.
             equal_tokens=False,
+            # The signal is delivered the instant the held request arrives, so the *set* of
+            # objects each stager had asked for by then is its own order, not a rule: on
+            # Linux the Go stager had asked for the held release and nothing else, on darwin
+            # for three more. The per-side floors stay and the held request is asserted
+            # below; the full set is R01's subject, where both sides run to completion.
+            same_requests=False,
             checks=[lambda run, expect: untouched(run, expect),
                     lambda run, expect: no_surviving_children(run, expect),
+                    lambda run, expect: expect(
+                        'both sides asked the proxy for the release this row held',
+                        all(f'/{fixture_module.ROOT}/@v/v0.0.3.zip'
+                            in module_requests(side.requests)
+                            for side in (run.oracle, run.go)),
+                        f'oracle {sorted(module_requests(run.oracle.requests))} '
+                        f'Go {sorted(module_requests(run.go.requests))}'),
                     lambda run, expect: expect(
                         'the Go writer reported what the signal interrupted (D15)',
                         'interrupted before publication; sources unchanged'
