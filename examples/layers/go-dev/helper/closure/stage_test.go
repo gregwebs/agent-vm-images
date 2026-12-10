@@ -303,6 +303,91 @@ func TestCarriedRefusesADifferentSelection(t *testing.T) {
 	if Carried(nil, data.Pin.Gopls, candidate) {
 		t.Fatal("a first adoption carried a review")
 	}
+	// The remaining conjuncts the deleted Python carry matrix witnessed, moved here in
+	// #254 so each rule still names the test that fails when it is deleted.
+	//
+	// The transported notice bytes are reviewed evidence: a record whose notice file
+	// digest changed describes bytes no reviewer has seen.
+	changedLicences := *data
+	changedLicences.Pin.Files = map[Filename]SHA256{}
+	for name, digest := range data.Pin.Files {
+		changedLicences.Pin.Files[name] = digest
+	}
+	changedLicences.Pin.Files[FileLicenses] = SHA256("0" +
+		string(data.Pin.Files[FileLicenses])[1:])
+	if Carried(&changedLicences, data.Pin.Gopls, candidate) {
+		t.Fatal("a different notice file digest did not stop the carry")
+	}
+	// The signature inventory is part of the reviewed scope in both directions: a
+	// candidate carrying a record the review does not is new evidence, and a review
+	// carrying a record the candidate dropped no longer describes this selection.
+	addedSignature := *candidate
+	addedSignature.Signatures = append([]SignatureEvidence{}, candidate.Signatures...)
+	addedSignature.Signatures = append(addedSignature.Signatures, SignatureEvidence{
+		ID: ModuleID{Path: "example.test/dep", Version: "v1.0.0"}})
+	if Carried(data, data.Pin.Gopls, &addedSignature) {
+		t.Fatal("an added signature record did not stop the carry")
+	}
+	droppedSignature := *data
+	droppedSignature.Pin.Review.Signatures = nil
+	if len(data.Pin.Review.Signatures) == 0 {
+		t.Fatal("the committed review carries no signature record, so the drop is not witnessed")
+	}
+	if Carried(&droppedSignature, data.Pin.Gopls, candidate) {
+		t.Fatal("a dropped signature record did not stop the carry")
+	}
+	// The determination's own sentence and the signature policy are reviewed
+	// constants: a record that changed either was not taken under this rule.
+	revisedReason := *data
+	revisedReason.Pin.Review.Reason = data.Pin.Review.Reason + " (revised)"
+	if Carried(&revisedReason, data.Pin.Gopls, candidate) {
+		t.Fatal("a revised determination reason did not stop the carry")
+	}
+	revisedRule := *data
+	revisedRule.Pin.Review.SignatureRule = VcsSignaturePolicy + "-other"
+	if Carried(&revisedRule, data.Pin.Gopls, candidate) {
+		t.Fatal("a revised signature policy did not stop the carry")
+	}
+	// The wrapper and the sums are part of what the review covered. A loaded record can
+	// carry the same selected modules at another wrapper `go` directive -- the modules do
+	// not name it -- and a go.sum may gain a row for a module the selection does not name
+	// without `requireSelectedSums` objecting, so these two digests are the only witness
+	// of either change.
+	for _, field := range []Filename{FileGoMod, FileGoSum} {
+		changedFile := *data
+		changedFile.Pin.Files = map[Filename]SHA256{}
+		for name, digest := range data.Pin.Files {
+			changedFile.Pin.Files[name] = digest
+		}
+		changedFile.Pin.Files[field] = SHA256("0" + string(data.Pin.Files[field])[1:])
+		if Carried(&changedFile, data.Pin.Gopls, candidate) {
+			t.Fatalf("a different %s digest did not stop the carry", field)
+		}
+	}
+	// The review's own rationale: the loader accepts any non-empty reason, reassess_when
+	// and evidence list, so only this predicate sees a revision of them.
+	revisedReassess := *data
+	revisedReassess.Pin.Review.ReassessWhen = data.Pin.Review.ReassessWhen + "; and on a new leaf"
+	if Carried(&revisedReassess, data.Pin.Gopls, candidate) {
+		t.Fatal("a revised reassess_when did not stop the carry")
+	}
+	revisedEvidence := *data
+	revisedEvidence.Pin.Review.Evidence = append([]string{}, data.Pin.Review.Evidence...)
+	if len(revisedEvidence.Pin.Review.Evidence) == 0 {
+		t.Fatal("the committed review carries no evidence, so the revision is not witnessed")
+	}
+	revisedEvidence.Pin.Review.Evidence[0] = "https://example.invalid/other"
+	if Carried(&revisedEvidence, data.Pin.Gopls, candidate) {
+		t.Fatal("a revised evidence list did not stop the carry")
+	}
+	// The pinned compiler is not reviewed module content: `Carried` takes no compiler
+	// input, so a bump of the record's own `go` slot alone still carries. That is held
+	// here rather than left as a comment, because deleting the field would be silent.
+	bumpedCompiler := *data
+	bumpedCompiler.Pin.Go = GoVersion("1.26.5")
+	if !Carried(&bumpedCompiler, data.Pin.Gopls, candidate) {
+		t.Fatal("a pinned compiler bump alone stopped the carry")
+	}
 }
 
 // TestProjectSignaturesRefusesAVersionTheInventoryHasNotSeen: a selected path at

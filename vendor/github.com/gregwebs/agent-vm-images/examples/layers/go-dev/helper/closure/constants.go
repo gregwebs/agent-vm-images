@@ -1,10 +1,9 @@
 package closure
 
-// The reviewed constants of the gopls closure. They are copied from
-// examples/layers/go-dev/gopls_closure.py (the Python oracle, live until #254)
-// and are the reviewed record of what this closure means: the module the layer
-// installs, the wrapper that selects it, the checksum-database key that
-// authenticates module content and the policy strings a pin may name.
+// The reviewed constants of the gopls closure. They were copied from the Python
+// reader #254 deleted, and are the reviewed record of what this closure means: the
+// module the layer installs, the wrapper that selects it, the checksum-database key
+// that authenticates module content and the policy strings a pin may name.
 
 // Filename is one of the five committed inputs.
 type Filename string
@@ -110,8 +109,8 @@ var KnownSignatures = []SignatureRecord{
 // NoticeNamePattern is the reviewed notice-file name set, anchored whole. It is an
 // evidence transport, never a claim of legal completeness: the installer matches the
 // module cache with it to find the files the committed evidence should describe.
-// Python spells the same set as NOTICE_NAME_RE (gopls_closure.py:137) and scans the
-// cache with re.fullmatch.
+// The deleted Python reader spelled the same set (`NOTICE_NAME_RE`) and scanned the
+// cache with `re.fullmatch`; this is the one copy that survives.
 const NoticeNamePattern = `(?i)^(LICEN[CS]E|COPYING|NOTICE|PATENTS)([.-].*)?$`
 
 // ReviewedNestedNotices are the notice files the adoption review inspected

@@ -1,8 +1,8 @@
 package main
 
-// The command's contract: status, stdout and stderr. The Python reader's table is
-// the authority until #254, and both readers print the same release on stdout and
-// the same `gopls-closure: ` line on stderr.
+// The command's contract: status, stdout and stderr. The deleted Python reader's
+// table was the authority until #254; both programs print the same release on stdout
+// and the same `gopls-closure: ` line on stderr, and #254 froze those values.
 
 import (
 	"bytes"

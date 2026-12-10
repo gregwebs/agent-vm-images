@@ -5,9 +5,9 @@ Go writes its module cache and its build cache with directories at mode 0555 and
 files at 0444, so a plain ``shutil.rmtree`` cannot unlink them and
 ``ignore_errors=True`` then reports success while the tree stays on disk. Every
 gopls suite here runs a real ``go``, so every one of them leaked its scratch tree
-until this helper existed (the product's own ``gopls_closure._remove_scratch``
-already made paths writable before removing; this is the test-side counterpart,
-kept in one place instead of copied three times).
+until this helper existed (the Go installer already makes its own paths writable
+before removing them; this is the test-side counterpart, kept in one place instead
+of copied into every suite).
 
 A retained tree is a leak, not a failing assertion, so nothing raises: the paths
 that could not be removed are returned and named on stderr. ``ignore_errors`` is

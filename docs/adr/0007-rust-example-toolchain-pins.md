@@ -144,7 +144,7 @@ a harness-owned loopback listener) and `script/test/rust-toolchain-maintenance.p
 (staging, publication and signal faults of the real writer). Neither compares two
 implementations since #245 and neither runs inside an OS boundary any more: each
 suite's header states what it now claims. Static: `script/test/example-layers.sh`
-(163 self-test cases). The native harness
+(its own count is the gate's to print). The native harness
 `script/test/rust-example.sh` bounds every command, supervises the suite, owns its
 cleanup and has `--self-test` controls that need no daemon. Real adoption of
 channel 1.98.1 /

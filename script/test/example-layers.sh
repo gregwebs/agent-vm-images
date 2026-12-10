@@ -22,7 +22,10 @@ REVIEWED_ARGS_FILE=${CHECKER%/*}/reviewed-args.txt
 HELPER_BUILD=${CHECKER%/*}/../build/example-helper.sh
 # Known space-free paths, explicitly moved from agent-vm's ci-contracts.sh:
 # deletion/rename must fail rather than silently leave lint coverage.
-GUARDED='chrome-devtools/agent-vm-chrome-mcp chrome-devtools/chrome-devtools-mcp.sh go-dev/gopls_closure.py go-dev/install-go.sh go-dev/install-golangci-lint.sh go-dev/install-gopls.sh go-dev/verify-toolchain.sh roc-dev/install-roc.sh roc-dev/verify-toolchain.sh rust-dev/install-kache.sh rust-dev/install-rust.sh rust-dev/install-verus.sh rust-dev/verify-toolchain.sh'
+GUARDED='chrome-devtools/agent-vm-chrome-mcp chrome-devtools/chrome-devtools-mcp.sh go-dev/install-go.sh go-dev/install-golangci-lint.sh go-dev/install-gopls.sh go-dev/verify-toolchain.sh roc-dev/install-roc.sh roc-dev/verify-toolchain.sh rust-dev/install-kache.sh rust-dev/install-rust.sh rust-dev/install-verus.sh rust-dev/verify-toolchain.sh'
+# #254 deleted the go-dev layer's Python reader from this list with the file: a Python
+# file reintroduced at a layer root fails the sweep as `unguarded example script`
+# (self-test case 101 plants one), which is why no Python file is guarded here.
 # A layer may also carry its own Go module under `helper/` (ADR 0017, example
 # layers stay self-contained). Both layers that do are listed below; rust-dev's is
 # linked into the root module (#232) and go-dev's is not (#249, owner ruling G1),
@@ -740,27 +743,17 @@ installer_runs=$(printf '%s\n' "$instructions" | grep -cF 'install-rust.sh' || t
     done
     # --- go-dev: the reviewed gopls closure (#103) ---------------------------
     # The committed data directory is the reviewed module selection (graph, sums,
-    # notices and the record binding them); gopls_closure.py is the only program
-    # that verifies or installs it. A whole missing directory is reported here;
-    # the missing files inside it are the helper's own `missing input: ...`.
+    # notices and the record binding them); the layer's own Go reader is the only
+    # program that verifies or installs it (#254 deleted the Python one). A whole
+    # missing directory is reported here; the missing files inside it are the
+    # reader's own `missing input: ...`.
     godir=$LAYERS/go-dev
-    helper=$godir/gopls_closure.py
     datadir=$godir/data/gopls-closure
     [ -d "$datadir" ] || fail 'go-dev: missing the gopls closure input directory'
     gopls_arg=$(sed -nE 's/^ARG GOPLS_VERSION=(.*)$/\1/p' "$godir/Dockerfile")
     go_arg=$(sed -nE 's/^ARG GO_VERSION=(.*)$/\1/p' "$godir/Dockerfile")
     [ "$(printf '%s\n' "$gopls_arg" | grep -c .)" -eq 1 ] || fail 'go-dev pins: ARG GOPLS_VERSION'
     [ "$(printf '%s\n' "$go_arg" | grep -c .)" -eq 1 ] || fail 'go-dev pins: ARG GO_VERSION'
-    # The committed closure is checked offline here by both readers, and both
-    # Dockerfile pins are assertions on them: a version bumped without a
-    # regenerated closure fails. The Go binary is the layer's own reader, built
-    # from this checkout with the same flags the stage uses; the Python reader stays
-    # live as the oracle (#188 G5), so the two answers are compared on the same
-    # bytes. Deleting either invocation leaves this gate unable to say which reader
-    # it measured.
-    selected=$(PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/$helper" check "$ROOT/$datadir" \
-        --expect-gopls "$gopls_arg" --expect-go "$go_arg" 2>&1) || fail "go-dev pins: $selected"
-    [ "$selected" = "$gopls_arg" ] || fail 'go-dev pins: the closure and ARG GOPLS_VERSION disagree'
     instructions=$(logical_instructions "$godir/Dockerfile" go-dev) || exit 1
     # --- go-dev: the helper module and the compiler guard chain (#249) -------
     # The same chain the rust-dev stage carries (check_helper_stage), over this
@@ -770,15 +763,22 @@ installer_runs=$(printf '%s\n' "$instructions" | grep -cF 'install-rust.sh' || t
     # compile one library.
     check_helper_stage go-dev go-dev-helper "$instructions"
     check_helper_link go-dev github.com/gregwebs/agent-vm-images/examples/layers/go-dev/helper
+    # The committed closure is checked offline here by the layer's own reader, and
+    # both Dockerfile pins are assertions on it: a version bumped without a
+    # regenerated closure fails. The binary is built from this checkout with the
+    # same flags the stage uses, and it is the only reader (#254 deleted the Python
+    # one), so deleting this invocation leaves the gate with no reader at all
+    # rather than with a quieter pass. The build comes after the helper module's own
+    # assertions, because a mutated toolchain must be reported by them rather than
+    # dying in a compiler download.
     host_os=$(uname -s | tr '[:upper:]' '[:lower:]')
     go_helper=$(bash "$HELPER_BUILD" go-dev --root "$ROOT" --os "$host_os") ||
         fail 'go-dev pins: cannot build the host helper'
-    go_selected='' go_status=0
-    go_selected=$("$go_helper" check "$ROOT/$datadir" --expect-gopls "$gopls_arg" \
+    go_status=0
+    selected=$("$go_helper" check "$ROOT/$datadir" --expect-gopls "$gopls_arg" \
         --expect-go "$go_arg" 2>&1) || go_status=$?
-    [ "$go_status" -eq 0 ] || fail "go-dev pins: $go_selected"
-    [ "$go_selected" = "$selected" ] ||
-        fail "go-dev pins: the two readers disagree: Go $go_selected, Python $selected"
+    [ "$go_status" -eq 0 ] || fail "go-dev pins: $selected"
+    [ "$selected" = "$gopls_arg" ] || fail 'go-dev pins: the closure and ARG GOPLS_VERSION disagree'
     reviewed_gopls_installer='RUN --mount=type=bind,source=install-gopls.sh,target=/tmp/install-gopls.sh,ro --mount=type=bind,from=go-dev-helper,source=/out/go-dev-helper,target=/tmp/go-dev-helper,ro --mount=type=bind,source=data/gopls-closure,target=/tmp/gopls-closure,ro bash /tmp/install-gopls.sh'
     reviewed_go_verifier='RUN --network=none --mount=type=bind,source=verify-toolchain.sh,target=/run/go-verify/verify-toolchain.sh,ro --mount=type=bind,from=go-dev-helper,source=/out/go-dev-helper,target=/run/go-verify/go-dev-helper,ro --mount=type=bind,source=data/gopls-closure,target=/run/go-verify/gopls-closure,ro /bin/bash /run/go-verify/verify-toolchain.sh'
     gopls_installer_runs=$(printf '%s\n' "$instructions" | grep -cF 'install-gopls.sh' || true)
@@ -1017,10 +1017,11 @@ installer_runs=$(printf '%s\n' "$instructions" | grep -cF 'install-rust.sh' || t
         esac
         case " $GUARDED_DATA " in *" $rel "*) ;; *) fail "unreviewed layer input: $rel" ;; esac
     done < <(find "$LAYERS" -type f -print0)
-    # Lint by interpreter: the Python helper's single `check` invocation above is
-    # its parser, so there is no bash -n, no ShellCheck and no second `check`
-    # masquerading as a syntax lint; contracts-python.py adds independent AST
-    # coverage for every repository Python file.
+    # Lint by interpreter: a guarded file that is Python is parsed by
+    # contracts-python.py's AST coverage; every other guarded file is shell, so it
+    # gets bash -n and ShellCheck. No Python program is invoked by this gate any
+    # more (#254), and a `.py` that tries to come back at a layer root is caught by
+    # the sweep above as an unguarded example script.
     for rel in $GUARDED; do
         case "$(head -n 1 "$LAYERS/$rel")" in
             '#!'*python*) ;;
@@ -1147,7 +1148,7 @@ self_test() {
     SCRATCH=$(mktemp -d)
     trap 'rm -rf "$SCRATCH"' EXIT
     local n tree chrome go rust wrapper expected rc telemetry file pnpmdir bundle lock
-    local godir godocker goplsdir goplshelper rusttool rustdocker rustverify
+    local godir godocker goplsdir rusttool rustdocker rustverify
     local rocdir rocdocker rocinstall rocverify
     check_self_test_table "$CHECKER" "$SELF_TEST_CASES" "$SCRATCH"
     self_test_label_controls "$SCRATCH"
@@ -1172,7 +1173,6 @@ self_test() {
         godir="$tree/$LAYERS/go-dev"
         godocker="$godir/Dockerfile"
         goplsdir="$godir/data/gopls-closure"
-        goplshelper="$godir/gopls_closure.py"
         rocdir="$tree/$LAYERS/roc-dev"
         rocdocker="$rocdir/Dockerfile"
         rocinstall="$rocdir/install-roc.sh"
@@ -1529,7 +1529,9 @@ self_test() {
                 rm "$goplsdir/go.sum"
                 ln -s go.mod "$goplsdir/go.sum"
                 expected='symlink go.sum' ;;
-            101) rm "$goplshelper"; expected='guarded script missing: go-dev/gopls_closure.py' ;;
+            101)
+                printf '#!/usr/bin/env python3\n' > "$tree/$LAYERS/go-dev/legacy-reader.py"
+                expected='unguarded example script: go-dev/legacy-reader.py' ;;
             102)
                 jq '.authentication.method = "assumed-signed"' "$goplsdir/pin.json" > "$SCRATCH/rewrite"
                 cat "$SCRATCH/rewrite" > "$goplsdir/pin.json"

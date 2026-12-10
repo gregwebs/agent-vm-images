@@ -214,7 +214,9 @@ if [ "$guard_only" = false ]; then
     # Both are hermetic and drive built Go programs; the real updater and the
     # native installer are never run here. Since #245 each is a frozen table of
     # claims about one implementation -- see each suite's header for what that
-    # costs -- and the pins suite refuses a reference to a deleted reader.
+    # costs -- and the pins suite refuses a reference to a deleted reader. Each one
+    # still scans its fixtures for the names of the machinery that ran the deleted
+    # programs (`guards.install`, the OS re-exec and its program list).
     python3 script/test/rust-toolchain-pins.py
     python3 script/test/rust-toolchain-maintenance.py
     # The Go example's gopls closure (#103): the real-go pin/install table and the
@@ -223,24 +225,25 @@ if [ "$guard_only" = false ]; then
     # compiler; both suites refuse any other toolchain.
     python3 script/test/gopls-closure-pins.py --go-root "$selected_goroot"
     python3 script/test/gopls-closure-maintenance.py --go-root "$selected_goroot"
-    # The one Go/Python comparison of the gopls closure reader (#249): the layer's
-    # own `check` against the live Python oracle over the committed bytes and a
-    # mutant corpus, with a per-side floor and a case counter. It builds the host
-    # helper with the same flags the layer's stage uses, so it needs no daemon.
+    # The gopls closure reader (#249, one-sided since #254): the layer's own `check`
+    # over the committed bytes and a mutant corpus, in 13 families with their own floors,
+    # plus the deletion guard that holds no copy of the deleted implementations returns.
+    # It builds the host helper with the same flags the layer's stage uses, so it needs no
+    # daemon.
     python3 script/test/gopls-closure-parity.py
-    # The one Go/Python comparison of the gopls *staging* writer (#252): `avm-pin gopls
-    # stage` against the live Python stager over the synthetic fixture closure, with a
-    # per-side floor, a case counter, status/stdout/stderr and every written file's bytes
-    # and mode compared. The real-release leg of the same suite needs the reviewed proxy,
+    # The gopls *staging* writer (#252, one-sided since #254): `avm-pin gopls stage` over
+    # the synthetic fixture closure, held to the values frozen while the comparison was
+    # still live (status, refusal line, every written file's digest and mode, the module
+    # objects asked for). The real-release leg of the same suite needs the reviewed proxy,
     # so it is `--same-release` and never part of this gate.
     python3 script/test/gopls-stage-parity.py --go-root "$selected_goroot"
-    # The one Go/shell comparison of the gopls *writer* (#253 step 7, plan §5): every row
-    # of §5.3 runs both writers over the same scratch checkout and compares status,
-    # streams, the whole path set with modes and digests, the declared TMPDIR entries and
-    # the module objects each stager asked the loopback proxy for. The shell side is the
-    # frozen oracle copy, and #254 deletes this adapter with it. `-u`: the suite prints
-    # `row N/M` before each row, so a stall names its row instead of hanging silently, and
-    # the row census and the SC-4 floors are printed on every run.
+    # The gopls *writer* (#253 step 7, one-sided since #254): every row of the plan's table
+    # runs `avm-pin gopls-upgrade` through its launcher over a scratch checkout and holds it
+    # to the values frozen while the comparison was still live -- status, classified stream,
+    # every changed path with its mode and digest, the declared TMPDIR entries and R01's
+    # module objects. The shell writer it was compared against is deleted. `-u`: the suite
+    # prints `row N/M` before each row, so a stall names its row instead of hanging
+    # silently, and the row census and the floors are printed on every run.
     python3 -u script/test/gopls-writer-parity.py --go-root "$selected_goroot"
     for suite in agent-versions apt-sources agy-installer claude-installer codex-installer copilot-installer copilot-verify \
         opencode-installer opencode-pnpm-prepare-lock opencode-pnpm-install opencode-pnpm-upgrade \

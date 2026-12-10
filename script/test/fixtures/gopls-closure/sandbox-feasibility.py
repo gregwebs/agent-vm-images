@@ -15,8 +15,10 @@ needs, without touching the model or the stager:
   a host with no route, so that leg is supplementary and the executable-denial
   controls below are the Linux proof,
 * the fail-closed paths still refuse: an unavailable sandbox exits nonzero before
-  anything runs, a direct exec of an allowed binary copied into writable scratch
-  is denied, and an off-host Python socket is refused by the audit hook.
+  anything runs, and a direct exec of an allowed binary copied into writable
+  scratch is denied. The two rows that observed the Python audit hook are gone
+  (#254): no Python program under test runs in a fixture child any more, so the
+  hook had nothing left to guard.
 
 Run it with the absolute root of the same Go the layer pins:
 
@@ -288,35 +290,6 @@ def test_fail_closed(root: Path, work: Path, allowed: list[str]) -> None:
     check('a direct exec of an allowed binary copied into writable scratch is denied',
           sandbox.exec_of_copy_denied(allowed) == 'denied')
 
-    import guards
-
-    guards_installed = getattr(guards.install, 'installed', False)
-    if not guards_installed:
-        guards.install(allowed)
-        guards.install.installed = True  # type: ignore[attr-defined]
-    import socket
-
-    def refused() -> bool:
-        try:
-            socket.create_connection(OFF_HOST, timeout=5)
-        except RuntimeError:
-            return True
-        except OSError:
-            return False
-        return False
-
-    check('an off-host Python socket is refused by the audit hook', refused())
-
-    def wrong_tool() -> bool:
-        try:
-            subprocess.run(['/usr/bin/true'], capture_output=True)
-        except RuntimeError:
-            return True
-        except OSError:
-            return False
-        return False
-
-    check('an unregistered program cannot run', wrong_tool())
 
 
 def main() -> int:

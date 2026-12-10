@@ -1,31 +1,49 @@
 #!/usr/bin/env python3
-"""Fault table for the gopls example's maintenance writer.
+"""One-sided claims about the gopls maintenance *writer*: `avm-pin gopls-upgrade` through
+its launcher, over the fixture closure.
 
-Since #253 the writer is `avm-pin gopls-upgrade`, and this suite drives it the way a
-maintainer does: through ``script/dev/upgrade-gopls.sh``, whose only child is that verb.
-The writer's program is the fixture build (``-tags example_fixture``), built outside the
-boundary and placed first on the tree's PATH as ``avm-pin``; a tree has no
-``cmd/avm-pin``, so ``script/build/avm-pin.sh`` answers with it. Everything the run
-decides -- the preflight, the staging, the review determination, the publication
-transaction and its rollback, the refusal rules and the signal states -- is the shipped
-code. The faults are the ones the Go writer itself reads: ``AVM_PIN_FIXTURE_SEAMS``
-(``pause-at=``, ``fail-write=``, ``fail-restore=``) and the loopback proxy's ``hold()``.
-Nothing patches a script.
+The second implementation is gone. #254 deleted the Python reader, stager and the shell
+writer; every check here is a claim about one program, frozen on `VERIFIED_ON` at
+`VERIFIED_AT`. This suite never compared two writers itself: its rows are claims whose
+shell-writer counterpart was last compared by `gopls-writer-parity.py` on the same date.
 
-The whole tree runs inside the same OS boundary as the pins suite: the suite re-execs
-itself with an explicit inventory of the executables the writer's children need (the
-launcher's shell, the fixture ``avm-pin``, the pinned Go and its own tools), and the
-guard then refuses anything outside it. A native grandchild is not covered by the Python
-hook, so the operating system makes the network and exec calls; losing that prerequisite
-exits 3 before any case runs.
+What runs is the shipped code: the preflight, the staging, the review determination, the
+publication transaction and its rollback, the refusal rules and the signal states. The faults
+are the ones the Go writer itself reads: ``AVM_PIN_FIXTURE_SEAMS`` (``pause-at=``,
+``fail-write=``, ``fail-restore=``) and the loopback proxy's ``hold()``. Nothing patches a
+script, and no Python code under test runs in this process -- so the Python audit hook that
+used to guard it is gone (#254); the OS boundary is what confines the children.
 
-The signal channel the supervisor and this suite exchange is two single-line files
-(request, result). Its *reader* owns the atomicity, not its writer: ``write_text``
-creates the path before the document lands, so a reader that trusts its first
-observation reads an empty or truncated prefix -- a refusal for a malformed request,
-which is #248. Every reader here therefore treats an empty or newline-less document as
-"not written yet" and polls it under a bound (:func:`await_line`), keeping the
-completeness rule in one place. Both sides write plainly and depend on that.
+Two harness pieces used to read the deleted Python reader and no longer do: the settings
+probe builds its own stdlib module in a stated environment and compares against a literal
+frozen on `VERIFIED_ON` (`REVIEWED_SETTINGS`, copied from the product's `ExpectedSettings`),
+and the notice-evidence edit frames its bytes with the fixture's own framer
+(`fixture.frame_notices`). Both are harness code: no product behaviour is added.
+
+Thirty families, each printing `family '<name>': <n> checks, floor <f>`; every floor is the
+count this step's own green run printed, and a family below it or at zero is a deleted rule.
+`second compiler` is the one conditional family: when it prints `NOT RUN` its floor is 0 and
+the total floor is 135 instead of 138.
+
+What no longer fails: nothing that was compared -- this suite compared nothing -- and no
+in-process control decides which programs a *Python* child starts, because none is under
+test. On Linux, Landlock refuses a direct `exec` outside the inventory, and the in-process
+hook that used to cover the loader gap is gone; #114 tracks that gap and the header of
+`fixtures/rust-toolchain/sandbox.py` states it.
+
+The whole tree runs inside the same OS boundary as the pins suite: the suite re-execs itself
+with an explicit inventory of the executables the writer's children need (the launcher's
+shell, the fixture ``avm-pin``, the pinned Go and its own tools), and the boundary refuses
+anything outside it. A native grandchild is not covered by a Python hook, so the operating
+system makes the network and exec calls; losing that prerequisite exits 3 before any case
+runs.
+
+The signal channel the supervisor and this suite exchange is two single-line files (request,
+result). Its *reader* owns the atomicity, not its writer: ``write_text`` creates the path
+before the document lands, so a reader that trusts its first observation reads an empty or
+truncated prefix -- a refusal for a malformed request, which is #248. Every reader here
+therefore treats an empty or newline-less document as "not written yet" and polls it under a
+bound (:func:`await_line`), keeping the completeness rule in one place.
 """
 from __future__ import annotations
 
@@ -86,6 +104,12 @@ SETTINGS_PROBE_MODULE = 'agent-vm.invalid/gopls-settings-probe'
 # it -- and it is a path the exec boundary can name literally.
 BASH = '/bin/bash'
 DOCKERFILE_RELATIVE = 'examples/layers/go-dev/Dockerfile'
+# The last run in which a second implementation still existed. Both constants are fixed on
+# purpose: moving them would claim a comparison that can no longer happen.
+VERIFIED_ON = '2026-12-10'
+VERIFIED_AT = '26c0950'
+FROZEN_SUMMARY = (f'frozen: claims about the Go programs, last compared with a second '
+                  f'implementation on {VERIFIED_ON} ({VERIFIED_AT})')
 
 
 @dataclass(frozen=True)
@@ -208,43 +232,81 @@ class SettingsVerdict(enum.Enum):
     UNPROBED = 'unprobed'
 
 
+# The reviewed build settings, frozen on `VERIFIED_ON` from
+# `examples/layers/go-dev/helper/buildinfo/buildinfo.go:297-311` (`ExpectedSettings`). A
+# literal, not a call into the deleted Python reader: the product's Go test is the
+# authority for the map, and the row `the probe reproduces the reviewed settings for the
+# pinned compiler` is what holds this copy to it.
+REVIEWED_SETTINGS = {
+    'amd64': {
+        '-buildmode': 'exe', '-compiler': 'gc', '-trimpath': 'true',
+        'DefaultGODEBUG': 'tracebacklabels=0,x509sslcertoverrideplatform=0',
+        'CGO_ENABLED': '0', 'GOOS': 'linux', 'GOARCH': 'amd64', 'GOAMD64': 'v1',
+    },
+    'arm64': {
+        '-buildmode': 'exe', '-compiler': 'gc', '-trimpath': 'true',
+        'DefaultGODEBUG': 'tracebacklabels=0,x509sslcertoverrideplatform=0',
+        'CGO_ENABLED': '0', 'GOOS': 'linux', 'GOARCH': 'arm64', 'GOARM64': 'v8.0',
+    },
+}
+ARCHITECTURES = ('amd64', 'arm64')
+
+
+def probe_environment(go_root: Path, arch: str, directory: Path) -> dict[str, str]:
+    """The environment the settings probe builds in -- stated, not inherited.
+
+    This is the harness's environment, not the product's: the probe answers "what does this
+    compiler record for a Linux cross-build", so it states the target and nothing else. The
+    row `the probe reproduces the reviewed settings for the pinned compiler` is what holds
+    the probe to the settings the product's own map declares.
+    """
+    for name in ('home', 'gopath', 'gomodcache', 'gocache', 'tmp'):
+        (directory / name).mkdir(parents=True, exist_ok=True)
+    return {'PATH': f'{go_root / "bin"}:/usr/bin:/bin',
+            'HOME': str(directory / 'home'),
+            'GOPATH': str(directory / 'gopath'),
+            'GOMODCACHE': str(directory / 'gomodcache'),
+            'GOCACHE': str(directory / 'gocache'),
+            'TMPDIR': str(directory / 'tmp'),
+            'LANG': 'C',
+            'GOENV': 'off', 'GOWORK': 'off', 'GOFLAGS': '', 'GOTOOLCHAIN': 'local',
+            'GOPROXY': 'off', 'CGO_ENABLED': '0', 'GOOS': 'linux', 'GOARCH': arch}
+
+
 def measured_settings(go_root: Path) -> dict[str, dict[str, str]] | None:
     """The build settings one compiler records for every image target, or None.
 
-    Measured, not assumed from a version: whether a compiler's settings *are* the
-    reviewed ones is a fact about that toolchain, and version ordering is not a
-    proxy (a patch bump may keep ``DefaultGODEBUG`` identical while a minor bump
-    cannot). The probe is a stdlib-only module so it needs no module cache; the
-    build runs in the product's own child environment, over the product's own
-    architecture set, so the recorded keys are the ones a real build would show --
-    including ``DefaultGODEBUG``, which follows the module's ``go`` line rather than
-    the compiler alone.
+    Measured, not assumed from a version: whether a compiler's settings *are* the reviewed
+    ones is a fact about that toolchain, and version ordering is not a proxy (a patch bump
+    may keep ``DefaultGODEBUG`` identical while a minor bump cannot). The probe is a
+    stdlib-only module, so it needs no module cache, and its ``go`` line is the one the
+    fixture closure declares -- ``DefaultGODEBUG`` follows the module's ``go`` line rather
+    than the compiler alone.
     """
-    model = fixture_module.model
     directory = Path(tempfile.mkdtemp(prefix='settings-probe-'))
     try:
-        paths = model.BuildPaths(directory / 'build')
-        paths.prepare()
         module = directory / 'module'
         module.mkdir()
         (module / 'go.mod').write_text(
             f'module {SETTINGS_PROBE_MODULE}\n\ngo {fixture_module.ROOT_GO_LANGUAGE}\n')
         (module / 'main.go').write_text('package main\n\nfunc main() {}\n')
+        go = str(go_root / 'bin' / 'go')
         measured: dict[str, dict[str, str]] = {}
-        for arch in model.Architecture:
-            target = model.Target(go_root=go_root, bin_dir=directory / 'bin',
-                                  share_dir=directory / 'share', arch=arch)
-            env = model.GoEnvironment.offline().child_env(target, paths, {})
-            binary = directory / f'probe-{arch.value}'
-            built = model.run_go(model.GoCommand.BUILD,
-                                 ('-mod=readonly', '-trimpath', '-buildvcs=false',
-                                  '-o', str(binary), '.'), env, module)
+        for arch in ARCHITECTURES:
+            env = probe_environment(go_root, arch, directory / arch)
+            binary = directory / f'probe-{arch}'
+            built = subprocess.run(
+                [go, 'build', '-mod=readonly', '-trimpath', '-buildvcs=false',
+                 '-o', str(binary), '.'], cwd=str(module), env=env, capture_output=True,
+                text=True, timeout=600)
             if built.returncode != 0:
                 return None
-            reported = model.run_go(model.GoCommand.BUILD_INFO, (str(binary),), env, module)
+            reported = subprocess.run(
+                [go, 'version', '-m', '-json', str(binary)], cwd=str(module), env=env,
+                capture_output=True, text=True, timeout=600)
             if reported.returncode != 0:
                 return None
-            measured[arch.value] = _settings_of(reported.stdout)
+            measured[arch] = _settings_of(reported.stdout)
         return measured
     except (OSError, subprocess.TimeoutExpired, TypeError, ValueError, KeyError):
         return None
@@ -255,9 +317,8 @@ def measured_settings(go_root: Path) -> dict[str, dict[str, str]] | None:
 def _settings_of(raw: str) -> dict[str, str]:
     """The key/value pairs of `go version -m -json`'s ``Settings``.
 
-    Deliberately not ``model.parse_build_info``: that parser is the product's, and
-    it refuses a ``main`` module that is not a reviewed selection. What the
-    classifier needs is the map it would compare, and nothing else.
+    Deliberately not the product's build-info parser, which refuses a ``main`` module that
+    is not a reviewed selection: what the classifier needs is the map it would compare.
     """
     document = json.loads(raw)
     return {item['Key']: item['Value'] for item in document['Settings']}
@@ -267,9 +328,8 @@ def settings_verdict(measured: dict[str, dict[str, str]] | None) -> SettingsVerd
     """Whether a measured map is the reviewed one the writer compares against."""
     if measured is None:
         return SettingsVerdict.UNPROBED
-    model = fixture_module.model
-    reviewed = {arch.value: model.expected_settings(arch) for arch in model.Architecture}
-    return SettingsVerdict.REVIEWED if measured == reviewed else SettingsVerdict.DIFFERENT
+    return (SettingsVerdict.REVIEWED if measured == REVIEWED_SETTINGS
+            else SettingsVerdict.DIFFERENT)
 
 
 def boundary_readable(go_root: Path, alternate: Path | None) -> list[str]:
@@ -289,8 +349,92 @@ def boundary_readable(go_root: Path, alternate: Path | None) -> list[str]:
     return readable
 
 
+# The families: one per block this suite prints, in the order it prints them, each with the
+# count this step's own green run printed (#254 S6, plan §6.2). A block below its floor, or
+# at zero, is a deleted rule rather than a shorter run; the total is floored at the sum.
+FAMILIES = {
+    'the boundary proof': 17,
+    'first adoption': 5,
+    '--check': 4,
+    'mutated pin': 3,
+    'repeat': 4,
+    'usage': 8,
+    'partial': 2,
+    'scope w/o review': 6,
+    'with review': 4,
+    'staging failure': 4,
+    'adoption': 3,
+    'licence layouts': 4,
+    'signature': 2,
+    'compiler mismatch': 3,
+    'destination changed': 2,
+    'publication failure': 6,
+    'undecided': 4,
+    'signal staging': 5,
+    'mid-copy': 6,
+    'after copies': 6,
+    'retained proposal': 9,
+    'renewal bound': 2,
+    'real proposal': 3,
+    'proposal changed': 3,
+    'Dockerfile changed': 3,
+    'notice identity': 6,
+    'inventory': 5,
+    'policy': 2,
+    'settings classifier': 4,
+    'second compiler': 3,
+}
+# The block headers this suite prints, mapped to their family. One table: a block cannot be
+# renamed out of its floor without an edit here.
+BLOCK_FAMILY = {
+    'first adoption': 'first adoption',
+    '--check touches nothing (G6)': '--check',
+    '--check against a mutated pin (G6 control)': 'mutated pin',
+    'idempotent repeat': 'repeat',
+    'usage, CI and review refusals': 'usage',
+    'partial state': 'partial',
+    'scope change without review': 'scope w/o review',
+    'scope change with review': 'with review',
+    'staging failure': 'staging failure',
+    'adoption restriction': 'adoption',
+    'licence layouts': 'licence layouts',
+    'signature inventory': 'signature',
+    'compiler mismatch': 'compiler mismatch',
+    'destination changed during staging': 'destination changed',
+    'publication failure': 'publication failure',
+    'undecided recovery': 'undecided',
+    'signal during staging': 'signal staging',
+    'signal mid-copy (R13c)': 'mid-copy',
+    'signal after the copies, before the outcome (R13d)': 'after copies',
+    'retained proposal': 'retained proposal',
+    'renewal bound to the retained proposal': 'renewal bound',
+    'a proposal must be a real retained proposal': 'real proposal',
+    'renewal refused when the proposal changed': 'proposal changed',
+    'a changed Dockerfile in the proposal': 'Dockerfile changed',
+    'same sums: notice identity change': 'notice identity',
+    'same sums: signature inventory change': 'inventory',
+    'same sums: policy change': 'policy',
+    'settings classifier': 'settings classifier',
+    'second compiler': 'second compiler',
+}
+# The one conditional block: its prerequisite is a second real compiler, so `NOT RUN` is a
+# recorded outcome and the family's floor is 0 while it holds, and the total's is 135.
+CONDITIONAL = ('second compiler',)
+CURRENT_FAMILY = 'the boundary proof'
+FAMILY_COUNTS: dict[str, int] = {family: 0 for family in FAMILIES}
+NOT_RUN_FAMILIES: set[str] = set()
+
+
+def block(name: str) -> None:
+    """Start a block: it is both the printed header and the family its checks count into."""
+    global CURRENT_FAMILY
+    CURRENT_FAMILY = BLOCK_FAMILY[name]
+    print(name)
+
+
 def check(name: str, condition: bool, detail: str = '') -> None:
     global Passed
+    FAMILY_COUNTS[CURRENT_FAMILY] += 1
     if condition:
         Passed += 1
         print(f'  ok   {name}')
@@ -327,7 +471,7 @@ def supervise(go_root: Path) -> int:
     # The fixture writer is built here, outside the boundary, exactly as a maintainer's
     # binary would be; the tree's PATH resolves `avm-pin` to it.
     pin_dir = root / 'pin'
-    writer_tree.write_pin_directory(pin_dir, build_fixture_binary(root))
+    writer_tree.write_pin_directory(pin_dir, writer_tree.build_fixture_writer(go_root))
     # Before any child exists: this is the witness a Linux second pass is judged
     # by, and a child started before it can only be refused.
     confinement.record_supervisor(root)
@@ -409,25 +553,6 @@ def supervise(go_root: Path) -> int:
     return child.returncode
 
 
-def build_fixture_binary(root: Path) -> Path:
-    """The `example_fixture` writer, built outside the boundary by its own entry point."""
-    workspace = root / 'build-writer'
-    workspace.mkdir(parents=True, exist_ok=True)
-    result = subprocess.run(['/bin/bash', str(REPOSITORY_ROOT / 'script/build/avm-pin.sh'),
-                             '--fixture'], cwd=str(REPOSITORY_ROOT), capture_output=True,
-                            text=True, timeout=1800,
-                            env={**os.environ, 'GOFLAGS': '-mod=vendor',
-                                 'GOTOOLCHAIN': f'go{fixture_module.PINNED_GO}'})
-    if result.returncode != 0:
-        raise SystemExit('gopls-closure-maintenance: cannot build the fixture writer: '
-                         + (result.stderr or result.stdout).strip())
-    binary = Path(result.stdout.strip())
-    if not binary.is_file():
-        raise SystemExit(
-            f'gopls-closure-maintenance: the fixture writer is not a file: {binary}')
-    return binary
-
-
 def signal_window_check(root: Path) -> dict:
     """Drive the supervisor's own readers against a write observed mid-document.
 
@@ -497,21 +622,23 @@ def retained_proposal(result: subprocess.CompletedProcess) -> Path | None:
 
 
 def re_notice(directory: Path) -> None:
-    """Change one reviewed notice body and re-pin, keeping the sums identical."""
-    model = fixture_module.model
-    closure = model.load_closure(directory)
-    sections = []
+    """Change one reviewed notice body and re-pin, keeping the sums identical.
+
+    Framed by the fixture's own framer (#254 S6): the suite no longer renders evidence with
+    the deleted Python reader, and one framer is what keeps this edit's output to the
+    grammar the Go loader reads.
+    """
+    raw = (directory / 'THIRD_PARTY_LICENSES').read_bytes()
+    header, notices = fixture_module.read_notices(raw)
     replaced = None
-    for section in closure.licenses:
-        if section.id.path.value == 'example.test/dep' and section.name.value == 'LICENSE':
-            raw = section.raw + b'An additional notice reviewed by the fixture.\n'
-            replaced = raw
-            section = model.LicenseSection(
-                id=section.id, name=section.name,
-                sha256=model.Sha256(hashlib.sha256(raw).hexdigest()), raw=raw)
-        sections.append(section)
+    updated = []
+    for path, version, name, body in notices:
+        if path == 'example.test/dep' and name == 'LICENSE':
+            body = body + b'An additional notice reviewed by the fixture.\n'
+            replaced = body
+        updated.append((path, version, name, body))
     assert replaced is not None, 'the fixture notice to change was not found'
-    rendered = model.render_licenses(sections, closure.pin.gopls)
+    rendered = fixture_module.frame_notices(header, updated)
     (directory / 'THIRD_PARTY_LICENSES').write_bytes(rendered)
     document = json.loads((directory / 'pin.json').read_text())
     document['files']['THIRD_PARTY_LICENSES'] = hashlib.sha256(rendered).hexdigest()
@@ -776,6 +903,7 @@ def main() -> int:
         return 2
     if not arguments.inside:
         return supervise(go_root)
+    print(FROZEN_SUMMARY)
     root = Path(arguments.root).resolve() if arguments.root else None
     if root is None or not (root / 'pin').is_dir():
         print('gopls-closure-maintenance: --inside needs the supervisor scratch root',
@@ -822,9 +950,6 @@ def main() -> int:
         print(f'ISOLATION-UNAVAILABLE: {error}', file=sys.stderr)
         return 3
     proof = proofs[-1]
-    import guards
-
-    guards.install(inventory)
 
     data_relative = DATA_RELATIVE
     dockerfile_relative = DOCKERFILE_RELATIVE
@@ -886,10 +1011,11 @@ def main() -> int:
     data_relative = DATA_RELATIVE
     dockerfile_relative = DOCKERFILE_RELATIVE
     proposals_before = retained_proposals()
-    fixture_root = fixture_module.build(root / 'fixture', go_root)
+    fixture_root = fixture_module.build(root / 'fixture', go_root,
+                                         writer=pin_dir / 'avm-pin')
     try:
         # --- first adoption ---------------------------------------------------
-        print('first adoption')
+        block('first adoption')
         work = tree(root / 'repo-first')
         data = work / data_relative
         result = run_writer(fixture_root, work, pin_dir,
@@ -913,7 +1039,7 @@ def main() -> int:
         check('the writer staged the release itself through the fixture proxy',
               'gopls: (none) -> v0.0.1' in result.stdout, result.stdout[-600:])
         # --- G6: `--check` writes nothing, and is not vacuous -------------------
-        print('--check touches nothing (G6)')
+        block('--check touches nothing (G6)')
         destinations = ([data / name for name in
                          ('go.mod', 'go.sum', 'gopls.go.mod', 'THIRD_PARTY_LICENSES',
                           'pin.json')] + [work / dockerfile_relative])
@@ -937,7 +1063,7 @@ def main() -> int:
         # mtimes above are the check refusing to write, not a check that reads nothing.
         # The record is written back by the same round-trip ``re_notice`` uses and the
         # notice row proves ``--check`` accepts, so only the gopls release differs.
-        print('--check against a mutated pin (G6 control)')
+        block('--check against a mutated pin (G6 control)')
         mutated = tree(root / 'repo-mutated-pin')
         shutil.copytree(data, mutated / data_relative)
         record = json.loads((mutated / data_relative / 'pin.json').read_text())
@@ -957,7 +1083,7 @@ def main() -> int:
         remove_tree(mutated)
 
         # --- idempotent repeat ------------------------------------------------
-        print('idempotent repeat')
+        block('idempotent repeat')
         before = snapshot(data)
         dockerfile_before = (work / dockerfile_relative).stat().st_mtime_ns
         result = run_writer(fixture_root, work, pin_dir, ['v0.0.1'])
@@ -968,7 +1094,7 @@ def main() -> int:
               (work / dockerfile_relative).stat().st_mtime_ns == dockerfile_before)
 
         # --- refusals ---------------------------------------------------------
-        print('usage, CI and review refusals')
+        block('usage, CI and review refusals')
         result = run_writer(fixture_root, work, pin_dir, ['v0.0.1'],
                             {'GITHUB_ACTIONS': 'true'})
         check('publishing under GITHUB_ACTIONS is refused with status 2',
@@ -989,7 +1115,7 @@ def main() -> int:
         check('a malformed review date is refused with status 2', result.returncode == 2)
 
         # --- partial pinned state --------------------------------------------
-        print('partial state')
+        block('partial state')
         broken = tree(root / 'repo-partial')
         shutil.copytree(data, broken / data_relative)
         (broken / data_relative / 'pin.json').unlink()
@@ -1001,7 +1127,7 @@ def main() -> int:
               'partial or unrecognized' in result.stderr, result.stderr[-300:])
 
         # --- scope change needs a renewed review ------------------------------
-        print('scope change without review')
+        block('scope change without review')
         renew = tree(root / 'repo-renew')
         shutil.copytree(data, renew / data_relative)
         before = snapshot(renew / data_relative)
@@ -1021,7 +1147,7 @@ def main() -> int:
         check('the refused run changed no committed byte',
               snapshot(renew / data_relative) == before)
 
-        print('scope change with review')
+        block('scope change with review')
         result = run_writer(fixture_root, renew, pin_dir,
                             ['v0.0.3', '--review-determination', '2026-02-03',
                              '--reviewer', 'second-reviewer'])
@@ -1039,7 +1165,7 @@ def main() -> int:
               'notice files:' in result.stdout, result.stdout[-600:])
 
         # --- staging failures leave every destination unchanged --------------
-        print('staging failure')
+        block('staging failure')
         failed = tree(root / 'repo-404')
         shutil.copytree(data, failed / data_relative)
         before = snapshot(failed / data_relative)
@@ -1061,7 +1187,7 @@ def main() -> int:
               not [path for path in recovery_material() - before_recovery])
 
         # --- the reviewed current-pin restriction -----------------------------
-        print('adoption restriction')
+        block('adoption restriction')
         restricted = tree(root / 'repo-restricted')
         shutil.copytree(data, restricted / data_relative)
         before = snapshot(restricted / data_relative)
@@ -1078,7 +1204,7 @@ def main() -> int:
               snapshot(restricted / data_relative) == before)
 
         # --- licence layouts ---------------------------------------------------
-        print('licence layouts')
+        block('licence layouts')
         for version, expectation in (('v0.0.5', 'unsupported license layout'),
                                      ('v0.0.6', 'unsupported license layout')):
             layout = tree(root / f'repo-layout-{version}')
@@ -1094,7 +1220,7 @@ def main() -> int:
                   snapshot(layout / data_relative) == before)
 
         # --- signature inventory drift ----------------------------------------
-        print('signature inventory')
+        block('signature inventory')
         inventory = tree(root / 'repo-inventory')
         shutil.copytree(data, inventory / data_relative)
         before = snapshot(inventory / data_relative)
@@ -1110,7 +1236,7 @@ def main() -> int:
               snapshot(inventory / data_relative) == before)
 
         # --- compiler mismatch -------------------------------------------------
-        print('compiler mismatch')
+        block('compiler mismatch')
         mismatch = tree(root / 'repo-compiler')
         shutil.copytree(data, mismatch / data_relative)
         (mismatch / dockerfile_relative).write_text(
@@ -1126,7 +1252,7 @@ def main() -> int:
               snapshot(mismatch / data_relative) == before)
 
         # --- a destination that changes while staging --------------------------
-        print('destination changed during staging')
+        block('destination changed during staging')
         racing = tree(root / 'repo-racing')
         shutil.copytree(data, racing / data_relative)
         # The Dockerfile is a destination the preflight validates structurally but
@@ -1152,7 +1278,7 @@ def main() -> int:
               status == 1 and 'changed during staging' in output, output[-400:])
 
         # --- publication failures ---------------------------------------------
-        print('publication failure')
+        block('publication failure')
         publisher_failure = tree(root / 'repo-publish-fail')
         # `fail-write=5` is the sixth destination (the Dockerfile): the fixture's seam
         # writes partial bytes there and then reports the copy failed.
@@ -1178,7 +1304,7 @@ def main() -> int:
         check('the retry published the record',
               (publisher_failure / data_relative / 'pin.json').is_file())
 
-        print('undecided recovery')
+        block('undecided recovery')
         recovery_tree = tree(root / 'repo-recovery')
         shutil.copytree(data, recovery_tree / data_relative)
         # Destination 5 fails its publication write, so there is a restore to make, and
@@ -1208,7 +1334,7 @@ def main() -> int:
             remove_tree(path)
 
         # --- signal during staging ---------------------------------------------
-        print('signal during staging')
+        block('signal during staging')
         interrupted = tree(root / 'repo-signal')
         shutil.copytree(data, interrupted / data_relative)
         before = snapshot(interrupted / data_relative)
@@ -1236,7 +1362,7 @@ def main() -> int:
               not (recovery_material() - before_recovery), '(retained work)')
 
         # --- signal mid-copy (R13c) -------------------------------------------
-        print('signal mid-copy (R13c)')
+        block('signal mid-copy (R13c)')
         midcopy = tree(root / 'repo-signal-copy')
         shutil.copytree(data, midcopy / data_relative)
         dockerfile_before = (midcopy / dockerfile_relative).read_bytes()
@@ -1271,7 +1397,7 @@ def main() -> int:
             remove_tree(path)
 
         # --- signal after the copies, before the outcome (R13d) ----------------
-        print('signal after the copies, before the outcome (R13d)')
+        block('signal after the copies, before the outcome (R13d)')
         publishing = tree(root / 'repo-signal-publish')
         shutil.copytree(data, publishing / data_relative)
         before_recovery = recovery_material()
@@ -1304,7 +1430,7 @@ def main() -> int:
             remove_tree(path)
 
         # --- the retained proposal (two-pass review) --------------------------
-        print('retained proposal')
+        block('retained proposal')
         proposal_tree = tree(root / 'repo-proposal')
         shutil.copytree(data, proposal_tree / data_relative)
         before = snapshot(proposal_tree / data_relative)
@@ -1338,7 +1464,7 @@ def main() -> int:
         check('the refusal published nothing into the checkout',
               snapshot(proposal_tree / data_relative) == before)
 
-        print('renewal bound to the retained proposal')
+        block('renewal bound to the retained proposal')
         if kept is None:
             check('a retained proposal was available to bind', False)
         else:
@@ -1351,7 +1477,7 @@ def main() -> int:
                   json.loads((proposal_tree / data_relative / 'pin.json').read_text())
                   ['authentication']['reviewer'] == 'binder')
 
-        print('a proposal must be a real retained proposal')
+        block('a proposal must be a real retained proposal')
         unchanged_tree = tree(root / 'repo-proposal-invalid')
         shutil.copytree(data, unchanged_tree / data_relative)
         before = snapshot(unchanged_tree / data_relative)
@@ -1374,7 +1500,7 @@ def main() -> int:
               and 'not a retained proposal' in result.stdout + result.stderr,
               (result.stdout + result.stderr)[-400:])
 
-        print('renewal refused when the proposal changed')
+        block('renewal refused when the proposal changed')
         drifted_tree = tree(root / 'repo-proposal-drift')
         shutil.copytree(data, drifted_tree / data_relative)
         result = run_writer(fixture_root, drifted_tree, pin_dir, ['v0.0.3'])
@@ -1399,7 +1525,7 @@ def main() -> int:
         # The Dockerfile is a published destination too, so it is part of the
         # proposal a human reviews and of the binding. A fresh proposal is retained
         # for this control so only the Dockerfile differs from the reviewed bytes.
-        print('a changed Dockerfile in the proposal')
+        block('a changed Dockerfile in the proposal')
         result = run_writer(fixture_root, drifted_tree, pin_dir, ['v0.0.3'])
         kept = retained_proposal(result)
         check('a proposal was retained for the Dockerfile control', kept is not None,
@@ -1421,7 +1547,7 @@ def main() -> int:
             remove_tree(kept)
 
         # --- same sums, changed reviewed evidence -----------------------------
-        print('same sums: notice identity change')
+        block('same sums: notice identity change')
         notice_tree = tree(root / 'repo-notice')
         shutil.copytree(data, notice_tree / data_relative)
         re_notice(notice_tree / data_relative)
@@ -1449,7 +1575,7 @@ def main() -> int:
                               / 'THIRD_PARTY_LICENSES').read_bytes()).hexdigest()
               == document['files']['THIRD_PARTY_LICENSES'])
 
-        print('same sums: signature inventory change')
+        block('same sums: signature inventory change')
         inventory_tree = tree(root / 'repo-inventory-change')
         shutil.copytree(data, inventory_tree / data_relative)
         reviewed_inventory = add_inventory_record(inventory_tree / data_relative)
@@ -1477,7 +1603,7 @@ def main() -> int:
               document['authentication']['known_vcs_signatures'] == reviewed_inventory,
               str(document['authentication']['known_vcs_signatures'])[:400])
 
-        print('same sums: policy change')
+        block('same sums: policy change')
         policy_tree = tree(root / 'repo-policy-change')
         shutil.copytree(data, policy_tree / data_relative)
         revise_policy(policy_tree / data_relative)
@@ -1494,9 +1620,8 @@ def main() -> int:
         check('the policy refusal changed no committed byte',
               snapshot(policy_tree / data_relative) == before)
 
-        print('settings classifier')
-        model = fixture_module.model
-        reviewed = {arch.value: model.expected_settings(arch) for arch in model.Architecture}
+        block('settings classifier')
+        reviewed = {arch: dict(values) for arch, values in REVIEWED_SETTINGS.items()}
         check('the classifier reads the reviewed map as no possible refusal',
               settings_verdict(reviewed) is SettingsVerdict.REVIEWED,
               json.dumps(reviewed))
@@ -1505,7 +1630,7 @@ def main() -> int:
         # the whole difference the writer refuses on, so a classifier that called
         # this equal would silently turn a refusal case into a pass.
         altered = {arch: dict(values) for arch, values in reviewed.items()}
-        altered[model.Architecture.AMD64.value]['DefaultGODEBUG'] = 'unreviewed=1'
+        altered['amd64']['DefaultGODEBUG'] = 'unreviewed=1'
         check('the classifier reads one changed setting as a refusal expectation',
               settings_verdict(altered) is SettingsVerdict.DIFFERENT, json.dumps(altered))
         check('the classifier decides nothing from an unprobed compiler',
@@ -1517,8 +1642,9 @@ def main() -> int:
         check('the probe reproduces the reviewed settings for the pinned compiler',
               pinned_verdict is SettingsVerdict.REVIEWED, f'({pinned_verdict.value})')
 
-        print('second compiler')
+        block('second compiler')
         if alternate_root is None:
+            NOT_RUN_FAMILIES.add('second compiler')
             # Named, not skipped: a control whose prerequisite is absent is not a
             # pass, and a candidate the writer cannot build from is not a second
             # compiler at all.
@@ -1532,9 +1658,11 @@ def main() -> int:
             # compiler that produces the reviewed map is not refusable at all.
             verdict = settings_verdict(measured_settings(alternate_root))
             if verdict is SettingsVerdict.REVIEWED:
+                NOT_RUN_FAMILIES.add('second compiler')
                 print(f'  NOT RUN: go{alternate_version} produces the reviewed build '
                       'settings, so the settings tripwire cannot refuse it')
             elif verdict is SettingsVerdict.UNPROBED:
+                NOT_RUN_FAMILIES.add('second compiler')
                 print(f'  NOT RUN: go{alternate_version} at {alternate_root} did not report '
                       'its build settings, so the refusal expectation is undecided')
             else:
@@ -1567,10 +1695,42 @@ def main() -> int:
         remove_tree(root)
 
     print()
+    # The zero rule must not exempt itself. No family may *declare* floor 0 -- the table's
+    # floors are all positive -- so the only way a family escapes `count >= floor` is the
+    # NOT RUN predicate below, which is itself asserted: a NOT RUN family must be one of
+    # CONDITIONAL, and it must have run no checks. A floor the table could set to 0 would be
+    # a family that may empty silently, which is the defect this rule exists to catch.
+    for name, floor in FAMILIES.items():
+        if floor <= 0:
+            Failures.append(f"family '{name}': floor {floor}, and only a conditional NOT RUN "
+                            f"may have no floor")
+    for name in sorted(NOT_RUN_FAMILIES):
+        if name not in CONDITIONAL:
+            Failures.append(f"family '{name}' printed NOT RUN but is not conditional")
+        if FAMILY_COUNTS[name] != 0:
+            Failures.append(f"family '{name}' printed NOT RUN but ran "
+                            f"{FAMILY_COUNTS[name]} checks")
+    expected_total = 0
+    for name, floor in FAMILIES.items():
+        if name in NOT_RUN_FAMILIES:
+            line = (f"family '{name}': NOT RUN, {FAMILY_COUNTS[name]} checks, no floor "
+                    f"(the table's is {FAMILIES[name]})")
+            print(line)
+            continue
+        expected_total += FAMILIES[name]
+        line = f"family '{name}': {FAMILY_COUNTS[name]} checks, floor {floor}"
+        print(line)
+        if FAMILY_COUNTS[name] < floor or FAMILY_COUNTS[name] == 0:
+            Failures.append(line)
+    if Passed < expected_total:
+        Failures.append(f'{Passed} checks, floor {expected_total}')
     if Failures:
         print(f'FAILED {len(Failures)} case(s): {", ".join(Failures)}')
         return 1
-    print(f'gopls-closure maintenance suite passed ({Passed} checks)')
+    at_floors = sum(1 for name in FAMILIES
+                    if FAMILY_COUNTS[name] == FAMILIES[name] and name not in NOT_RUN_FAMILIES)
+    print(f'gopls-closure maintenance suite passed ({Passed} checks; {len(FAMILIES)} '
+          f'families, {at_floors} at their floors)')
     return 0
 
 

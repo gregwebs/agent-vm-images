@@ -7,9 +7,9 @@ package closure
 // canonicality rather than by a stale hash.
 //
 // The root evidence cases are the #188 G3 defect pairs. Each is a named refusal,
-// and each has a witness in script/test/gopls-closure-parity.py that records what
-// the Python oracle still says about the same bytes, so either side changing turns
-// the witness red.
+// and each has a witness in script/test/gopls-closure-parity.py that records what the
+// deleted Python reader said about the same bytes at the last live comparison, so a
+// change on this side still turns the witness red.
 
 import (
 	"encoding/json"

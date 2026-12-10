@@ -10,13 +10,13 @@
 // forgery that reports the reviewed values is not detected by this program, and no
 // claim here should be read as if it were.
 //
-// The Python reader used a permissive JSON decoder for this document (#188 G3: the
-// pin is strict, the build info was not). This package uses the strict decoder, so
-// a duplicate key, NaN, a leading BOM or trailing data is a refusal. That is a
-// declared divergence from the oracle while it lives: script/test/gopls-closure-pins.py
-// runs both readers over the same document and declares each side's verdict, and the
-// two divergent cases (a duplicate key whose value agrees, a non-JSON constant in a
-// member the oracle does not read) are named there. Deleting the strict decoder makes
+// The deleted Python reader used a permissive JSON decoder for this document (#188
+// G3: the pin is strict, the build info was not). This package uses the strict
+// decoder, so a duplicate key, NaN, a leading BOM or trailing data is a refusal. That
+// was a declared divergence while that reader lived; #254 deleted it, and
+// script/test/gopls-closure-pins.py keeps this verb's verdict for each case,
+// including the two the Python accepted (a duplicate key whose value agrees, a
+// non-JSON constant in a member it did not read). Deleting the strict decoder makes
 // those cases red at verdict level.
 //
 // A third divergence runs the other way and is declared too: Python converts every

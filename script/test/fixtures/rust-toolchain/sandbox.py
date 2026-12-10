@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """OS-level isolation for fixture child trees.
 
-The in-process audit guard in ``guards.py`` only covers Python code in the
-process that installed it. A native child -- the real gpg, a nested interpreter,
-anything a test-owned launcher spawns -- runs outside that hook, so a fixture
-child tree needs a second, operating-system boundary. This module builds the
-strongest one the host offers and never pretends when it cannot.
+Every fixture child this repository runs is native (the real gpg, the pinned
+``go``, a compiled witness program), so its authority is the operating system, not
+a Python control in the parent. Until #254 a Python audit hook covered code in the
+process that installed it; no Python program under test runs in a fixture child any
+more, so that hook was retired. This module builds the strongest boundary the host
+offers and never pretends when it cannot.
 
 What each platform actually enforces, because they are not the same thing:
 
@@ -25,14 +26,13 @@ What each platform actually enforces, because they are not the same thing:
   allowlist, which refuses a *direct* exec of a copy in writable scratch, but an
   allowed ELF loader has to be on that list (the kernel execs it) and a loader
   can map and start another program without a kernel exec of that file. So on
-  Linux the authority for which programs run is the in-process audit hook in
-  ``guards.py``, installed in every fixture child before the modules under test
-  are imported; the OS layer holds the network and filesystem line. The gap is
-  stated in ``CONTRIBUTING.md`` and tracked as follow-up work, not claimed here.
+  Linux the authority for which programs run is the reviewed executable list plus
+  review, not this layer; the OS layer holds the network and filesystem line. The
+  gap is stated in ``CONTRIBUTING.md`` and tracked as follow-up work (#114), not
+  claimed here.
 * With neither tool available it raises ``SandboxUnavailable`` with the exact
   prerequisite. Callers must exit nonzero **before** importing or running
-  anything under test: see ``fixtures/gopls-closure/launcher.py`` and
-  ``fixtures/gopls-closure/sandbox-feasibility.py``.
+  anything under test: see ``fixtures/gopls-closure/sandbox-feasibility.py``.
 
 Its consumers are the gopls closure suites. The Rust toolchain suites used it
 while they ran a Python child tree; #245 deleted that child and the Rust suites
@@ -327,9 +327,11 @@ def _restrict_exec(executables: Sequence[str]) -> None:
     kernel execs them as programs of their own.
 
     This is a direct-exec denial, not an executable allowlist: a listed loader can
-    still map and start another file without a kernel exec of that file. On Linux
-    the exec authority for fixture children is the audit hook in ``guards.py``;
-    keep that split in mind before describing this function as an allowlist.
+    still map and start another file without a kernel exec of that file. Nothing
+    in-process decides which programs a *Python* child may start any more (#254
+    deleted the audit hook); these fixtures run native children, and the reviewed
+    executable list plus review is their authority. Keep that split in mind before
+    describing this function as an allowlist.
     """
     if os.environ.get(EXEC_RESTRICTED_ENV) == '1':
         return
@@ -411,8 +413,8 @@ def exec_of_copy_denied(executables: Sequence[str]) -> str:
     A native grandchild needs no Python guard, so this is the check that the
     boundary is the operating system: starting the copy *directly* must be
     refused. It proves only that syscall: on Linux an allowed loader can still
-    map and start the copy, which is why the audit hook is the exec authority
-    there and this probe is not a claim that arbitrary execution is impossible.
+    map and start the copy, so this probe is not a claim that arbitrary execution
+    is impossible.
     """
     import subprocess
     import tempfile

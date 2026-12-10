@@ -13,9 +13,10 @@ import (
 // The loader. Its rule table, in the order the rules fire. Every rule names the
 // test that fails when it is deleted (run for every row in the #249 PR), so a
 // deletion mutation that leaves the suite green is a rule without a witness. The
-// Python reader (examples/layers/go-dev/gopls_closure.py at 335fd30) is the
-// oracle until #254; the line ranges are that file's, and its own verdicts on the
-// same mutants are recorded in script/test/gopls-closure-parity.py.
+// Python column below is the *historical* reader #254 deleted: the line ranges are
+// that file's, and its verdicts on the same mutants are frozen in
+// script/test/gopls-closure-parity.py, which is now a one-sided table over this
+// reader.
 //
 //	rule                                               Python                          test
 //	directory used in the caller's spelling           load_closure 1035 (Path)        main: TestCheckUsesTheRequestedSpelling

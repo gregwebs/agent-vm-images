@@ -60,7 +60,6 @@ table is `script/test/rust-toolchain-maintenance.py`.
 """
 from __future__ import annotations
 
-import ast
 import json
 import os
 import shutil
@@ -83,6 +82,10 @@ REAL_CHANNEL = '1.98.1'
 VERIFIED_ON = '2026-11-25'
 
 sys.path.insert(0, str(FIXTURES))
+# The shared deletion guard (#254): one implementation of the three mechanisms for both
+# tables, so a rule cannot be fixed in one and left wrong in the other.
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'fixtures'))
+import deletion_guard  # noqa: E402
 import driver  # noqa: E402
 import fixture  # noqa: E402
 
@@ -1157,47 +1160,36 @@ DELETED_MACHINERY = (
     'sandbox.reexec_into_sandbox',
     'PROGRAMS',
 )
+# Where the machinery names are looked for: the two suites and the whole fixture tree.
+MACHINERY_SCOPE = (
+    'script/test/fixtures/rust-toolchain/',
+    'script/test/rust-toolchain-pins.py',
+    'script/test/rust-toolchain-maintenance.py',
+)
 
 
-def machinery_files() -> list[Path]:
-    fixtures = REPOSITORY_ROOT / 'script' / 'test' / 'fixtures' / 'rust-toolchain'
-    return sorted([path for path in fixtures.rglob('*') if path.is_file()] +
-                  [REPOSITORY_ROOT / 'script' / 'test' / 'rust-toolchain-pins.py',
-                   REPOSITORY_ROOT / 'script' / 'test' / 'rust-toolchain-maintenance.py'])
+DELETED_TABLE = deletion_guard.Table(
+    files=DELETED_FILES,
+    names=DELETED_NAMES,
+    modules=DELETED_MODULES,
+    machinery=DELETED_MACHINERY,
+    machinery_scope=MACHINERY_SCOPE,
+    machinery_label='the Rust suites and fixtures',
+    exemption=('script/test/rust-toolchain-pins.py', MACHINERY_TABLE_START,
+               MACHINERY_TABLE_END),
+)
 
 
-def without_prohibition_table(path: Path, body: str) -> str:
-    """This file's own exemption: the table of names, and nothing else.
-
-    A prohibition list has to spell what it prohibits, so the table is cut out
-    before this file is scanned. Everything outside it — a docstring, a row, a
-    comment — is scanned like any other file, which is what the whole-file
-    exemption used to miss.
-    """
-    if path.resolve() != Path(__file__).resolve():
-        return body
-    start = body.index(MACHINERY_TABLE_START)
-    end = body.index(MACHINERY_TABLE_END)
-    return body[:start] + body[end:]
-
-
-def imported_modules(body: str) -> set[str]:
-    """Every module *and* imported name one Python file references, however spelled.
-
-    `ImportFrom` contributes two things: the module it imports from (`from
-    differential import x` — `differential`) and each name it binds (`from x import
-    (differential)` — `differential`). Recording both is what makes the parenthesised
-    and the bare form equivalent here, and it is why an alias changes nothing.
-    """
-    names = set()
-    for node in ast.walk(ast.parse(body)):
-        if isinstance(node, ast.Import):
-            names.update(alias.name.split('.')[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            if node.level == 0 and node.module:
-                names.add(node.module.split('.')[0])
-            names.update(alias.name.split('.')[0] for alias in node.names)
-    return names
+def tracked_bodies() -> list[tuple[str, str]]:
+    """Every tracked file, decoded with replacement: the guard's whole input."""
+    bodies = []
+    for relative in deletion_guard.tracked(REPOSITORY_ROOT):
+        try:
+            body = (REPOSITORY_ROOT / relative).read_bytes().decode('utf-8', 'replace')
+        except OSError:
+            continue
+        bodies.append((relative, body))
+    return bodies
 
 
 def test_deleted_oracle_is_absent() -> None:
@@ -1207,83 +1199,47 @@ def test_deleted_oracle_is_absent() -> None:
     the oracle — is what this row is for. It is the only place the claim "no
     consumer reads the deleted files" is executed rather than asserted.
 
-    What each mechanism covers, so the claim is not wider than the check:
+    The mechanisms are `script/test/fixtures/deletion_guard.py`, shared with the
+    gopls closure's guard (#254) so the two tables cannot be held to different rules:
 
-    * the six paths must not exist;
+    * the six paths must not exist and must not be listed by `git ls-files`;
     * every tracked file is searched for the deleted *names* as text, so a path, a
       doc line and a comment are covered — including a path passed to
       `spec_from_file_location`;
-    * every tracked Python file is parsed and its imports read, so every legal
-      spelling is covered — the imported module (`from differential import x`,
-      `import rust_toolchain`), a line-continued import, the parenthesised form
-      (`from x import (differential)`), and any `as` alias, because the local name is
-      what is bound. A tracked `.py` that stops parsing is itself a failure rather
-      than a silent skip;
-    * the machinery names are searched in the two suites and the whole fixture
-      tree, because the gopls fixtures legitimately still carry them.
-
-    The split is deliberate: the text search covers qualified *paths* wherever they
-    appear (a string passed to `spec_from_file_location`, a doc line, a comment), and
-    the AST half covers *imported names*, which a text search cannot enumerate
-    reliably.
+    * every tracked Python file is parsed and its imports and definitions read, so
+      every legal spelling is covered — the imported module (`from differential
+      import x`, `import rust_toolchain`), a line-continued import, the parenthesised
+      form (`from x import (differential)`), any `as` alias, and a renamed copy that
+      keeps a deleted definition. A tracked `.py` that stops parsing is itself a
+      failure rather than a silent skip;
+    * the machinery names are searched in the two suites and the whole fixture tree,
+      because the gopls fixtures legitimately carry their own copies.
 
     Not covered, and not claimed: a module path assembled at run time from fragments
-    (`__import__("differ" + "ential")`), and an exec of a program whose name is
-    computed.
+    (`__import__("differ" + "ential")`), an exec of a program whose name is computed,
+    and a reimplementation with different names and changed bytes.
     """
     print('deleted oracle: absent, and unnamed anywhere in the tree')
-    for relative in DELETED_FILES:
-        check(f'{relative} is absent', not (REPOSITORY_ROOT / relative).exists())
-    tracked = subprocess.run(['git', 'ls-files', '-z'], cwd=str(REPOSITORY_ROOT),
-                             capture_output=True, check=True).stdout.split(b'\0')
-    offenders: dict[str, list[str]] = {}
-    imports: dict[str, list[str]] = {}
-    unreadable: list[str] = []
-    for raw in tracked:
-        if not raw:
-            continue
-        relative = raw.decode()
-        path = REPOSITORY_ROOT / relative
-        try:
-            body = path.read_bytes().decode('utf-8', 'replace')
-        except OSError:
-            continue
-        body = without_prohibition_table(path, body)
-        # A text search over every tracked file: a name in a comment or a doc line
-        # counts, which is the point.
-        for name in DELETED_NAMES:
-            if name in body:
-                offenders.setdefault(name, []).append(relative)
-        # Imports are read from the syntax tree, not from the text, so every legal
-        # form of an import is covered.
-        if relative.endswith('.py'):
-            try:
-                module_names = imported_modules(body)
-            except SyntaxError:
-                unreadable.append(relative)
-                continue
-            for name in DELETED_MODULES:
-                if name in module_names:
-                    imports.setdefault(name, []).append(relative)
-    for name in DELETED_NAMES:
-        found = offenders.get(name, [])
-        check(f'no tracked file names {name!r}', found == [], f'({found[:6]})')
-    for name in DELETED_MODULES:
-        found = imports.get(name, [])
-        check(f'no tracked Python file imports {name!r}', found == [], f'({found[:6]})')
-    check('every tracked Python file parses, so the import scan covers it',
-          unreadable == [], f'({unreadable[:6]})')
-    machinery: dict[str, list[str]] = {}
-    for path in machinery_files():
-        body = without_prohibition_table(path, path.read_text(errors='replace'))
-        for name in DELETED_MACHINERY:
-            if name in body:
-                machinery.setdefault(name, []).append(
-                    str(path.relative_to(REPOSITORY_ROOT)))
-    for name in DELETED_MACHINERY:
-        found = machinery.get(name, [])
-        check(f'the Rust suites and fixtures do not name {name!r}', found == [],
-              f'({found[:6]})')
+    findings = {finding.rule: finding for finding in
+                deletion_guard.scan(tracked_bodies(), DELETED_TABLE)}
+
+    def paths_of(rule: str) -> str:
+        """The finding's file list only: the rule sentence is already the row's name."""
+        finding = findings.get(rule)
+        return f'({list(finding.paths)})' if finding is not None else ''
+
+    rules = [f'{relative} is absent' for relative in DELETED_FILES]
+    rules += [f"no tracked file names {name!r}" for name in DELETED_NAMES]
+    rules += [f"no tracked Python file imports {name!r}" for name in DELETED_MODULES]
+    rules += ['every tracked Python file parses, so the import scan covers it']
+    rules += [f'the Rust suites and fixtures do not name {name!r}'
+              for name in DELETED_MACHINERY]
+    for rule in rules:
+        # The six paths must also be absent from disk, not only from the listing.
+        on_disk = any(rule == f'{relative} is absent'
+                      and (REPOSITORY_ROOT / relative).exists()
+                      for relative in DELETED_FILES)
+        check(rule, rule not in findings and not on_disk, paths_of(rule))
 
 
 # --- main --------------------------------------------------------------------

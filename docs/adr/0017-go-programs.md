@@ -139,17 +139,20 @@ tag, not a flag, for the reason D1 gives — the stager's suite drives a
 `-tags example_fixture` binary and the shipped one has no grammar for it.
 
 **A ported reader has two implementations until the Python is deleted.** The
-go-dev example is in that state for its reader (`#249`): `go-dev-helper check`
-ships in the image and `gopls_closure.py check` remains the host-only oracle,
-compared case by case in `script/test/gopls-closure-parity.py` with floors and a
-case counter, and with each difference declared by name. `verify-installed`
+go-dev example was in that state for its reader (`#249`): `go-dev-helper check`
+shipped in the image and the Python reader it replaced stayed host-only as the
+oracle, compared case by case in `script/test/gopls-closure-parity.py` with floors
+and a case counter, and with each difference declared by name. `verify-installed`
 joined it in `#250`: the image's `--network=none` verifier runs the Go verb, the
 native verifier bundle ships the Linux-target binary instead of a copy of the
-Python reader, and `script/test/gopls-closure-pins.py` runs both readers over the
-same installation on both targets, with the two defects the Go verb fixes
-declared as divergences and asserted from both sides. Python is still the only
-installer there until `#251`, so the layer's apt line still carries `python3`.
-`#187
+Python reader, and `script/test/gopls-closure-pins.py` ran both readers over the
+same installation on both targets, with the two defects the Go verb fixes declared
+as divergences and asserted from both sides. Python was the only installer there
+until `#251`, so the layer's apt line carried `python3` until then. `#254` deleted
+the Python reader, its stager and the frozen shell writer, which ends the
+arrangement for the go-dev example exactly as `#245` ended it for rust-dev: those
+suites assert the Go programs' own behaviour, frozen on a fixed date, and each
+header states what such a drift can no longer be caught by. `#187
 slice 2` moved the rust-dev layer's `check` and `verify-installed` to its Go
 helper, and slice 3 (#231) moved `install` as well: the Go helper now fetches the
 seven pinned URLs, preflights the archives with `ulikunitz/xz` `SingleStream` and

@@ -53,9 +53,9 @@ def main() -> int:
     # Exactly the inputs the Dockerfile binds, in the two sets the recipe uses: the
     # final stage's mounts (the recipe, its two shell adapters and the five committed
     # closure files) and the builder stage's bind (`helper`, the whole module
-    # including its vendor tree, which is what the stage compiles). `gopls_closure.py`
-    # is deliberately absent since #251: no step mounts it, the installer is Go, and
-    # the Python reader is a host-only oracle. The helper tree is walked rather than
+    # including its vendor tree, which is what the stage compiles). No Python file is
+    # an input since #251: no step mounts one, the installer is Go, and #254 deleted the
+    # reader that was left. The helper tree is walked rather than
     # listed so a new source file cannot be built without being digested; the count is
     # floored by the self-test control, which is what makes a short walk fail rather
     # than pass.

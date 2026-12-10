@@ -2,9 +2,11 @@
 """Synthetic module closure for the gopls-closure fixtures.
 
 The modules here exist only for the hermetic suites. They are served by
-``proxy.py`` and the canonical candidate record is produced by the *real*
-maintenance stager, so the checker, the stager and the build agree on one model
-instead of on a hand-written expectation.
+``proxy.py`` and the canonical candidate record is produced by the *real* Go
+stager (``avm-pin gopls stage``, through its documented fixture seam), so the
+reader, the stager and the build agree on one record instead of on a hand-written
+expectation. This module imports no implementation: after #254 the Python reader
+and its stager are deleted, and nothing here is a second copy of a rule.
 
 Two deliberate fixture-only properties, both labelled everywhere they appear:
 
@@ -16,8 +18,10 @@ Two deliberate fixture-only properties, both labelled everywhere they appear:
 """
 from __future__ import annotations
 
-import importlib.util
+import hashlib
 import io
+import os
+import subprocess
 import sys
 import zipfile
 from dataclasses import dataclass
@@ -30,7 +34,6 @@ for _path in (Path(__file__).resolve().parent, MODEL_DIRECTORY):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
-import gopls_closure as model  # noqa: E402
 import proxy as proxy_module  # noqa: E402
 from executables import go_executables  # noqa: E402,F401 - re-exported for the suites
 
@@ -52,21 +55,14 @@ REVIEWED_ON = '2026-01-02'
 REVIEWER = 'fixture-reviewer'
 
 
-def load_module(name: str, path: Path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    previous = sys.dont_write_bytecode
-    sys.dont_write_bytecode = True
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.dont_write_bytecode = previous
-    return module
+def escaped_module_path(path: str) -> str:
+    """Go's module-cache escaping: an upper-case letter becomes ``!`` + lower case.
 
-
-updater = load_module('gopls_closure_update', REPOSITORY_ROOT / 'script' / 'dev'
-                      / 'gopls-closure-update.py')
+    One function, here, because the loopback proxy is served under the escaped
+    spelling the `go` child asks for: a fixture that escaped differently would 404
+    its own modules.
+    """
+    return ''.join('!' + letter.lower() if letter.isupper() else letter for letter in path)
 
 
 def module_zip(path: str, version: str, files: dict[str, bytes]) -> bytes:
@@ -206,43 +202,99 @@ class Fixture:
     go_root: Path
     proxy: proxy_module.Proxy
     dockerfile: Path
-
-    def environment(self) -> 'updater.MaintenanceEnvironment':
-        return updater.MaintenanceEnvironment(
-            proxy=self.proxy.url(), sumdb='off', toolchain=f'go{PINNED_GO}',
-            host_go=self.go_root / 'bin' / 'go', transport={}, in_github_actions=False)
-
-    def build_environment(self) -> model.GoEnvironment:
-        return model.GoEnvironment(self.proxy.url(), 'off')
+    # The fixture `avm-pin` this fixture's stager runs. A field rather than a module
+    # global: the suite that builds it is the suite that allowlists it.
+    writer: Path
 
     def stage(self, gopls: str = 'v0.0.1', *, name: str | None = None,
               current: Path | None = None, reviewed_on: str | None = REVIEWED_ON,
               reviewer: str | None = REVIEWER) -> Path:
-        """Stage a candidate through the real stager; return its data directory."""
+        """Stage a candidate with the shipped stager; return its data directory.
+
+        The environment is stated, not inherited: the shipped binary is spawned in a
+        test, so `GITHUB_ACTIONS` must be absent on purpose rather than by luck, and the
+        pinned `go` is the first PATH entry.
+        """
         out = self.workspace / (name or f'stage-{gopls}')
-        request = updater.StageRequest(
-            gopls=model.ReleaseVersion(gopls), go=model.GoVersion(PINNED_GO),
-            current=current or (self.workspace / 'no-current'), out=out,
-            reviewed_on=(model.IsoDate(reviewed_on) if reviewed_on else None),
-            reviewer=reviewer)
-        updater.stage(request, self.environment(), dockerfile=self.dockerfile)
+        arguments = [str(self.writer), 'gopls', 'stage', '--gopls', gopls,
+                     '--go', PINNED_GO,
+                     '--current', str(current or (self.workspace / 'no-current')),
+                     '--out', str(out), '--dockerfile', str(self.dockerfile),
+                     '--fixture-proxy', self.proxy.url(), '--fixture-sumdb', 'off']
+        if reviewed_on is not None:
+            arguments.extend(['--review-determination', reviewed_on,
+                              '--reviewer', reviewer])
+        environment = {'PATH': f'{self.go_root / "bin"}:/usr/bin:/bin',
+                       'HOME': os.environ.get('HOME', '/tmp'),
+                       'LANG': 'C',
+                       'TMPDIR': os.environ.get('TMPDIR', '/tmp')}
+        result = subprocess.run(arguments, cwd=str(REPOSITORY_ROOT), env=environment,
+                                capture_output=True, text=True, timeout=1800)
+        if result.returncode != 0:
+            raise SystemExit(f'the fixture stager refused {gopls}: '
+                             f'{result.stderr.strip() or result.stdout.strip()}')
         return out / 'gopls-closure'
 
 
-def build(workspace: Path, go_root: Path) -> Fixture:
+def build(workspace: Path, go_root: Path, *, writer: Path | None = None) -> Fixture:
     workspace.mkdir(parents=True, exist_ok=True)
     proxy = proxy_module.Proxy()
     for (path, version), files in modules().items():
         # The proxy speaks escaped paths, exactly as the Go command asks for them.
-        proxy.add_module(model.escape_module(path), version,
+        proxy.add_module(escaped_module_path(path), version,
                          zip_bytes=module_zip(path, version, files),
                          mod_bytes=files['go.mod'])
-    proxy.add_list(model.escape_module(ROOT),
+    proxy.add_list(escaped_module_path(ROOT),
                    ['v0.0.1', 'v0.0.2', 'v0.0.3', 'v0.0.4', 'v0.0.5', 'v0.0.6', 'v0.0.7'])
     dockerfile = workspace / 'Dockerfile'
     dockerfile.write_text(f'ARG GO_VERSION={PINNED_GO}\nARG GOPLS_VERSION=v0.0.1\n'
                           'FROM fixture\n')
-    return Fixture(workspace=workspace, go_root=go_root, proxy=proxy, dockerfile=dockerfile)
+    if writer is None:
+        raise SystemExit('the fixture needs the writer it stages with')
+    return Fixture(workspace=workspace, go_root=go_root, proxy=proxy, dockerfile=dockerfile,
+                   writer=writer)
+
+
+def frame_notices(header: bytes, notices: 'Iterable[tuple[str, str, str, bytes]]') -> bytes:
+    """The committed notice file's own format: header lines, then one framed body each.
+
+    `=== <path> <version> <name> bytes=<n> sha256=<hex>` followed by the body and a
+    newline -- the grammar the Go loader reads and the one `gopls-closure-parity.py` writes
+    independently. One framer, so a suite that edits the evidence cannot invent a second
+    spelling of it.
+    """
+    out = [header]
+    for path, version, name, body in notices:
+        digest = hashlib.sha256(body).hexdigest()
+        out.append(f'=== {path} {version} {name} bytes={len(body)} sha256={digest}\n'.encode())
+        out.append(body)
+        out.append(b'\n')
+    return b''.join(out)
+
+
+def read_notices(raw: bytes) -> 'tuple[bytes, list[tuple[str, str, str, bytes]]]':
+    """The header and the framed notices of a committed evidence file.
+
+    The inverse of :func:`frame_notices`, and it refuses a file whose frames do not rejoin
+    byte for byte: an edit built on a mis-split file would publish bytes nobody framed.
+    """
+    marker = b'=== '
+    first = raw.index(marker)
+    header, rest = raw[:first], raw[first:]
+    notices = []
+    while rest:
+        following = rest.find(marker, len(marker))
+        frame = rest if following < 0 else rest[:following]
+        rest = b'' if following < 0 else rest[following:]
+        line, _, body = frame.partition(b'\n')
+        fields = line.decode().split(' ')
+        if len(fields) != 6 or body[-1:] != b'\n':
+            raise ValueError(f'a notice frame is not in the framed format: {line[:80]!r}')
+        path, version, name = fields[1], fields[2], fields[3]
+        notices.append((path, version, name, body[:-1]))
+    if frame_notices(header, notices) != raw:
+        raise ValueError('the notice frames do not rejoin into the file they came from')
+    return header, notices
 
 
 def digest_tree(directory: Path) -> dict[str, str]:

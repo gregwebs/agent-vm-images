@@ -603,10 +603,10 @@ were never committed or reviewed here. The layer now commits the selection in
 
 The recipe also runs the layer's own Go reader (`helper/`, `#249`) once with
 `--network=none` over the same five files: the same rules, no Go command and no
-network request, with the Python reader kept as the host-only oracle until it is
-deleted. The helper's builder is the pinned `golang:` stage, its vendor tree is
-the build closure, and `script/test/gopls-closure-parity.py` compares the two
-readers over the committed bytes and a mutant corpus.
+network request. The Python reader was the host-only oracle until #254 deleted it.
+The helper's builder is the pinned `golang:` stage, its vendor tree is the build
+closure, and `script/test/gopls-closure-parity.py` holds the reader to the committed
+bytes and a mutant corpus, one-sided since #254.
 
 `verify-installed` is the helper's second verb (#250). The `--network=none`
 verifier step runs `go-dev-helper verify-installed` over the same closure and the
@@ -637,8 +637,8 @@ reviewed modules and sums — after which `gopls` and its licence file are
 published, and the `--network=none` verifier re-reads that state through the Go
 helper. It does not prove the binary's code matches its reported metadata: build
 info is a self-report, and the comparison only catches a report that contradicts
-the pin. The `go build` runs as `-mod=readonly` in an environment
-`gopls_closure.py` constructs (no inherited `GOFLAGS`/`GOPROXY`/`GONOSUMDB`,
+the pin. The `go build` runs as `-mod=readonly` in an environment the Go installer
+constructs (no inherited `GOFLAGS`/`GOPROXY`/`GONOSUMDB`,
 `GOTOOLCHAIN=local`, `CGO_ENABLED=0`, `GOOS=linux` and the image's `GOARCH`,
 private caches), so a new sum can only enter through a reviewed writer proposal.
 What it does not prove: that the release is safe, or that the publisher

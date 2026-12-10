@@ -7,9 +7,9 @@ import (
 )
 
 // This file is the pin document's shape rules: exact key sets, exact types, and
-// Python's `type(value) is int` for the one numeric field. `pin.json` is read by
-// both this reader and the Python oracle until #254, so the wording is the
-// Python's where a suite matches it.
+// the deleted Python reader's `type(value) is int` for the one numeric field.
+// `pin.json` was read by both that reader and this one until #254; the wording is
+// the Python's where a suite still matches it, which is why it survives its author.
 
 type members = map[string]strictjson.Value
 

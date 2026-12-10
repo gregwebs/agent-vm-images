@@ -50,8 +50,9 @@
 //
 // The run's ordering has no witness in this step: the guard before the first child, the
 // owner created by `Guard.NewScratch`, `Out` and `ScratchRoot` inside that owner, and
-// `Conclude`/`Await` as the only status paths. #253 step 7's parity suite drives them
-// (rows R13f/R13g and the fixture children log) and this package says so rather than
+// `Conclude`/`Await` as the only status paths. #253 step 7's parity suite drove them
+// (rows R13f/R13g and the fixture children log); since #254 deleted the second writer
+// the suite holds those observations frozen, and this package says so rather than
 // asserting a green check over a mutation it cannot run.
 //
 // The toolchain resolution (`goplsstage.ResolveToolchain`) is the one child the program
@@ -59,9 +60,9 @@
 // the guard's group, and its own witness is `goplsstage`'s tests plus
 // `TestTheRunnerGetsThePinnedCompiler`.
 //
-// The oracle's stager transcript (`stage.log`, cat'd to stdout) is this run's diagnostic
-// line under `gopls-closure-update: `; the parity suite maps the engine texts line by line
-// (declared difference D15).
+// The deleted shell writer's stager transcript (`stage.log`, cat'd to stdout) is the
+// origin of this run's diagnostic line under `gopls-closure-update: `; the parity suite
+// mapped the engine texts line by line (declared difference D15).
 package goplswriter
 
 import (

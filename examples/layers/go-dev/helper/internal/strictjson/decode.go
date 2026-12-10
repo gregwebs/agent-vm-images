@@ -5,11 +5,11 @@
 // layer is its own module and cannot import `./internal`, and it must not import
 // another layer's). The copy is deliberate and the decision is recorded here:
 //
-//   - the decode *rules* are not a new authority. Until #254 the Python reader
-//     (examples/layers/go-dev/gopls_closure.py, decode_json) decides what a pin
-//     document may contain, and script/test/gopls-closure-parity.py drives both
-//     readers over the same mutants, so a drift between the copies shows up as a
-//     disagreement on this layer's data;
+//   - the decode *rules* are not a new authority. Until #254 the deleted Python
+//     reader (`decode_json`) decided what a pin document may contain, and
+//     script/test/gopls-closure-parity.py drove both readers over the same mutants;
+//     that suite is now a one-sided table, and a drift between the copies shows up
+//     as a refusal in this layer's own tests;
 //   - extracting a shared package was rejected: two nested modules cannot import
 //     one another without a root-level link, and a link would make this layer's
 //     build depend on the other layer and put a second copy of the dependency in

@@ -581,7 +581,7 @@ length-framed `THIRD_PARTY_LICENSES` transport of the reviewed notice files, and
 provenance and the partial VCS signature inventory. For v0.23.0 that is 23
 modules, 34 zip `h1` lines, 101 `/go.mod` lines and 38 notice files.
 
-What an ordinary build proves (`gopls_closure.py`, driven by
+What an ordinary build proves (the layer's own `install` verb, driven by
 `install-gopls.sh`): the committed bytes match their digests; the wrapper is in
 its reviewed canonical form; `go.sum` carries both checksum kinds for every
 selected module; the root `go.mod` evidence matches its `h1`; every selected
@@ -597,10 +597,9 @@ verified bytes. The `GoCommand` set is closed, so `go get`, `go install`,
 
 The recipe additionally re-reads the same five files offline with the layer's own
 Go reader (`go-dev-helper check`, `#249`), which runs no Go command and makes no
-network request: the same rules as the paragraph above, one implementation for the
-image and one for the host oracle until the Python is deleted. Its differences
-from the Python reader are the reproduced `#188` G3 defects, each declared by name
-in `script/test/gopls-closure-parity.py`.
+network request: the same rules as the paragraph above, in one implementation. Its
+differences from the Python reader #254 deleted are the reproduced `#188` G3 defects,
+each declared by name in `script/test/gopls-closure-parity.py`.
 
 What it does not prove: that the release is safe, that the publisher authorised
 its bytes, or that the transported notices are legally sufficient. It also does
