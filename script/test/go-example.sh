@@ -333,6 +333,20 @@ selftest_expect_contains() { # HAYSTACK NEEDLE NAME
 # every named defect (including a destructive formatting edit). The pure verdict
 # controls exercise the first-use, negative-build and cleanup rules directly.
 # None of them claims a passing acceptance.
+# The layer's own reader, built once per run for this host: after #254 it is the only
+# program that verifies the committed closure, so an offline check below that could
+# not build it is a stop rather than a skipped assertion.
+HOST_HELPER=''
+build_host_helper() {
+    if [ -z "$HOST_HELPER" ]; then
+        HOST_HELPER=$(bash "$ROOT/script/build/example-helper.sh" go-dev --root "$ROOT" \
+            --os "$(uname -s | tr '[:upper:]' '[:lower:]')") || {
+            echo 'go-example: cannot build the go-dev helper for this host' >&2
+            exit 1
+        }
+    fi
+}
+
 SELFTEST_SCRATCH=''
 self_test() {
     local scratch rc=0 out diagnostic zeroes
@@ -932,8 +946,8 @@ input_digest_controls() { # LOG
     fi
     selftest_expect_contains "$listing" "  examples/layers/go-dev/helper/install/install.go" \
         'the installer package is digested too'
-    selftest_expect "$(grep -c '  examples/layers/go-dev/gopls_closure.py$' <<<"$listing" || true)" 0 \
-        'the host-only Python oracle is not a build input' "$out"
+    selftest_expect "$(grep -c '  examples/layers/go-dev/[^/]*\.py$' <<<"$listing" || true)" 0 \
+        'no Python file at the layer root is a build input' "$out"
     selftest_expect_contains "$listing" "  examples/layers/go-dev/helper/go.mod" \
         'the builder stage input set is digested too'
     selftest_expect_contains "$listing" "  examples/layers/go-dev/helper/vendor/modules.txt" \
@@ -998,7 +1012,8 @@ mutate_closure_controls() { # SCRATCH LOG
     python3 "$ROOT/$FIXTURES/mutate-closure.py" --data "$copy" \
         --wrong-zip-h1 'github.com/fatih/camelcase@v1.0.0' >>"$out" 2>&1
     status=0
-    env PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/$EXAMPLE/gopls_closure.py" check "$copy" \
+    build_host_helper
+    "$HOST_HELPER" check "$copy" \
         --expect-gopls "$(deploy_version GOPLS_VERSION)" \
         --expect-go "$(deploy_version GO_VERSION)" >>"$out" 2>&1 || status=$?
     selftest_expect "$status" 0 'the coherent mutation is still accepted offline' "$out"
@@ -1012,7 +1027,8 @@ mutate_closure_controls() { # SCRATCH LOG
         "$copy/go.sum" > "$scratch/go.sum.mutant"
     cat "$scratch/go.sum.mutant" > "$copy/go.sum"
     status=0
-    env PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/$EXAMPLE/gopls_closure.py" check "$copy" \
+    build_host_helper
+    "$HOST_HELPER" check "$copy" \
         --expect-gopls "$(deploy_version GOPLS_VERSION)" \
         --expect-go "$(deploy_version GO_VERSION)" >"$scratch/incoherent.log" 2>&1 || status=$?
     selftest_expect "$status" 1 'an unre-pinned hash change is refused offline' "$scratch/incoherent.log"
@@ -1637,8 +1653,9 @@ log "pins go=$GO_VERSION golangci-lint=$GOLANGCI_LINT_VERSION gopls=$GOPLS_VERSI
 # a pin failure rather than a build mystery. The expectations come from the
 # Dockerfile ARGs, never from an installed binary.
 PHASE=pins
+build_host_helper
 if run_bounded pin-check "$RUN_SECONDS" "$LOG_DIR/pin-check.log" \
-        env PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/$EXAMPLE/gopls_closure.py" check "$DATA" \
+        "$HOST_HELPER" check "$DATA" \
         --expect-gopls "$GOPLS_VERSION" --expect-go "$GO_VERSION"; then
     pass 'the committed gopls closure verifies offline against the Dockerfile pins'
 else
@@ -1762,7 +1779,7 @@ record "image id=$IMAGE_ID size=$IMAGE_SIZE parent=$PARENT_REF parent-id=$PARENT
 PHASE=inspect
 run_bounded inspect-env "$RUN_SECONDS" "$LOG_DIR/inspect.log" \
     "$DOCKER" run --rm --network none --label "$LABEL" --entrypoint /bin/bash "$TAG" -c \
-    'env | sort; stat -c "%a %U:%G %n" /opt /opt/go /opt/go/bin/go /opt/go-tools/bin/gopls /opt/go-tools/share/gopls/THIRD_PARTY_LICENSES 2>&1; ls -d /run/go-verify /tmp/gopls-closure /tmp/go-dev-helper /tmp/install-gopls.sh /tmp/gopls_closure.py 2>&1 || true; command -v python3 || true' \
+    'env | sort; stat -c "%a %U:%G %n" /opt /opt/go /opt/go/bin/go /opt/go-tools/bin/gopls /opt/go-tools/share/gopls/THIRD_PARTY_LICENSES 2>&1; ls -d /run/go-verify /tmp/gopls-closure /tmp/go-dev-helper /tmp/install-gopls.sh 2>&1 || true; command -v python3 || true' \
     || true
 # The same two questions about the parent, so the layer's own contribution is what
 # is judged rather than the parent's: inherited guest Python is the parent's feature
@@ -1799,9 +1816,8 @@ fi
 if grep -q "ls: cannot access '/run/go-verify': No such file or directory" "$LOG_DIR/inspect.log" &&
     grep -q "ls: cannot access '/tmp/gopls-closure': No such file or directory" "$LOG_DIR/inspect.log" &&
     grep -q "ls: cannot access '/tmp/go-dev-helper': No such file or directory" "$LOG_DIR/inspect.log" &&
-    grep -q "ls: cannot access '/tmp/install-gopls.sh': No such file or directory" "$LOG_DIR/inspect.log" &&
-    grep -q "ls: cannot access '/tmp/gopls_closure.py': No such file or directory" "$LOG_DIR/inspect.log"; then
-    pass 'no build-time closure bundle, helper, adapter or Python reader remains in the image'
+    grep -q "ls: cannot access '/tmp/install-gopls.sh': No such file or directory" "$LOG_DIR/inspect.log"; then
+    pass 'no build-time closure bundle, helper or adapter remains in the image'
 else
     fail 'a build-time mount was copied into the image'
 fi
@@ -2069,9 +2085,8 @@ if run_bounded mutant-mutation "$RUN_SECONDS" "$LOG_DIR/mutant-mutation.log" \
         python3 "$ROOT/$FIXTURES/mutate-closure.py" --data "$MUTANT_ROOT/data/gopls-closure" \
         --wrong-zip-h1 'github.com/fatih/camelcase@v1.0.0'; then
     if run_bounded mutant-offline "$RUN_SECONDS" "$LOG_DIR/mutant-offline.log" \
-            env PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/$EXAMPLE/gopls_closure.py" \
-            check "$MUTANT_ROOT/data/gopls-closure" --expect-gopls "$GOPLS_VERSION" \
-            --expect-go "$GO_VERSION"; then
+            "$HOST_HELPER" check "$MUTANT_ROOT/data/gopls-closure" \
+            --expect-gopls "$GOPLS_VERSION" --expect-go "$GO_VERSION"; then
         pass 'the mutated closure is still coherent offline, so the negative reaches Go'
     else
         fail 'the mutated closure was refused offline; the negative would prove nothing'
