@@ -28,8 +28,13 @@ func (r *referee) Starting() (func(), bool) {
 func TestGuardRunnerRefusesEveryOtherProgram(t *testing.T) {
 	lifecycle := &referee{}
 	runner := NewGuardRunner(lifecycle, "/usr/local/go/bin/go")
+	// The toolchain's own binary is the shape step 8 found: a host `go` under
+	// `GOTOOLCHAIN=go<version>` re-execs it, so a run that started it would be a run with
+	// two programs. The allowlist is still one name, and resolving the pin up front
+	// (ResolveToolchain) is how the run stays inside it.
 	for _, program := range []string{"/usr/bin/git", "/usr/bin/docker", "/bin/sh",
-		"/usr/bin/python3", "go"} {
+		"/usr/bin/python3", "go",
+		"/home/maintainer/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.3.darwin-arm64/bin/go"} {
 		result, err := runner.Run(gotool.Child{Program: program, Argv: []string{"version"}})
 		if err == nil {
 			t.Fatalf("%q ran: %+v", program, result)

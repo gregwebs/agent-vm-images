@@ -34,7 +34,7 @@
 //	--check is exempt from the CI gate (D13)                      :180-183         TestCheckIsExemptFromTheCIGate
 //	one ARG line per slot, shared by the preflight and the rewrite :209-215        goplsstage: TestSlotRefusesAnAbsentOrDuplicatedLine
 //	the pinned Go is the Dockerfile's GO_VERSION slot             :255-260         TestTheRunRefusesASecondDockerfileSlot
-//	the only program a run starts is the resolved go (plan §4.4)  —               goplsstage: TestGuardRunnerRefusesEveryOtherProgram
+//	the only program a run starts is the pinned go (plan §4.4)    —               goplsstage: TestGuardRunnerRefusesEveryOtherProgram, TestResolveToolchainNamesThePinnedProgram; TestTheRunnerGetsThePinnedCompiler
 //	every ancestor is a real directory; only owned dirs may miss  :265-287         TestPreflightRefusesASymlinkedAncestor, TestPreflightRefusesANonDirectoryAncestor, TestPreflightRefusesAMissingAncestorItDoesNotOwn, TestPreflightAllowsAMissingOwnedDirectory, TestPreflightRefusesASymlinkedDestination
 //	a partial pinned state is refused                              :292-304         TestPreflightRefusesAPartialPinnedState, TestPreflightRefusesANonDirectoryDestination
 //	the preimage is presence, kind and bytes, and a change refuses :306-316, :464-468 TestTheSnapshotSeesEveryDestinationKindAndByte, TestAChangedDestinationDuringStagingRefuses
@@ -53,6 +53,11 @@
 // `Conclude`/`Await` as the only status paths. #253 step 7's parity suite drives them
 // (rows R13f/R13g and the fixture children log) and this package says so rather than
 // asserting a green check over a mutation it cannot run.
+//
+// The toolchain resolution (`goplsstage.ResolveToolchain`) is the one child the program
+// allowlist cannot cover, because it names that allowlist; it runs inside the guard, in
+// the guard's group, and its own witness is `goplsstage`'s tests plus
+// `TestTheRunnerGetsThePinnedCompiler`.
 //
 // The oracle's stager transcript (`stage.log`, cat'd to stdout) is this run's diagnostic
 // line under `gopls-closure-update: `; the parity suite maps the engine texts line by line
@@ -109,8 +114,12 @@ type Seams struct {
 type Probes struct {
 	Start     func(publication.GuardOptions) Guard
 	ResolveGo func() (string, error)
-	Load      loadDirectory
-	Stage     func(context.Context, goplsstage.Request,
+	// ResolveToolchain names the pinned compiler the run starts, given the runner it runs
+	// the host `go` through, that `go` and the Dockerfile's version. Production is
+	// goplsstage.ResolveToolchain.
+	ResolveToolchain func(gotool.Runner, string, closure.GoVersion) (string, error)
+	Load             loadDirectory
+	Stage            func(context.Context, goplsstage.Request,
 		goplsstage.Dependencies) (*goplsstage.Proposal, error)
 	Runner func(Guard, string) gotool.Runner
 }
@@ -127,6 +136,29 @@ func (probes Probes) resolveGo() func() (string, error) {
 		return probes.ResolveGo
 	}
 	return goplsstage.ResolveGo
+}
+
+func (probes Probes) resolveToolchain() func(gotool.Runner, string,
+	closure.GoVersion) (string, error) {
+	if probes.ResolveToolchain != nil {
+		return probes.ResolveToolchain
+	}
+	return goplsstage.ResolveToolchain
+}
+
+// resolutionRunner is the runner the toolchain resolution starts the host `go` through: the
+// guarded child runner without a program allowlist, because this call is what names that
+// allowlist. A fixture build wraps it too, so the resolution appears in the children log
+// (plan §4.4 rule 4) like every other child.
+func (probes Probes) resolutionRunner(seams Seams) func(Guard) gotool.Runner {
+	inner := func(guard Guard) gotool.Runner {
+		return goplsstage.NewChildProgramRunner(guard)
+	}
+	if seams.WrapRunner == nil {
+		return inner
+	}
+	wrap := seams.WrapRunner
+	return func(guard Guard) gotool.Runner { return wrap(inner(guard)) }
 }
 
 func (probes Probes) load() loadDirectory {
@@ -229,7 +261,7 @@ func (w *writer) run() int {
 		return Report(w.stderr(), &Refusal{Status: 2, Message: "GitHub Actions; pin " +
 			"maintenance is maintainer-host work"})
 	}
-	goBinary, err := w.probes.resolveGo()()
+	hostGo, err := w.probes.resolveGo()()
 	if err != nil {
 		return Report(w.stderr(), err)
 	}
@@ -237,6 +269,8 @@ func (w *writer) run() int {
 	if err != nil {
 		return Report(w.stderr(), err)
 	}
+	// The offline refusals come first: a partial pinned state is a maintainer's problem
+	// before it is a reason to reach for a toolchain.
 	if err := preflight(w.root, w.probes.load()); err != nil {
 		return Report(w.stderr(), err)
 	}
@@ -250,6 +284,19 @@ func (w *writer) run() int {
 	}
 	w.base = base
 	guard := w.probes.start()(publication.GuardOptions{Stderr: w.request.StderrFile})
+	// One program, resolved before the staging children exist: the pinned compiler, not
+	// whatever `go` the host happens to have on PATH. `GOTOOLCHAIN=go<version>` on the host
+	// `go` makes it re-exec the toolchain's own binary, and a run that started two programs
+	// would be a run the guard runner refuses (plan §4.4 rule 1). The resolution child is
+	// the one child outside the allowlist -- it names it -- and it still runs in the guard's
+	// group.
+	goBinary, err := w.probes.resolveToolchain()(w.probes.resolutionRunner(w.request.Seams)(guard),
+		hostGo, compiler)
+	if err != nil {
+		// A refusal caused by an accepted signal prints nothing; the guard's tail disposes
+		// of everything it registered.
+		return w.conclude(guard, 1, nil, report{err: Prefix + ": " + err.Error() + "\n"})
+	}
 	owner, err := guard.NewScratch(base, "upgrade-gopls.")
 	if err != nil {
 		// A refusal caused by an accepted signal prints nothing; the guard's tail disposes

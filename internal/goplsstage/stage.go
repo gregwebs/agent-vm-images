@@ -103,8 +103,9 @@ type Request struct {
 	// they are. They are given together or not at all.
 	ReviewedOn *closure.Date
 	Reviewer   string
-	// Go is the resolved host compiler. It runs the resolution with the pinned
-	// toolchain selected, so a different `go` on PATH cannot answer instead.
+	// Go is the resolved pinned compiler (goplsstage.ResolveToolchain): the program every
+	// child of this run is. A host `go` that is not the pin is used once, to name it, so no
+	// child here has to be a second program.
 	Go string
 }
 
@@ -151,7 +152,7 @@ func Stage(ctx context.Context, request Request, dependencies Dependencies) (*Pr
 			"maintainer-host work and CI only runs the offline check")
 	}
 	if request.Go == "" {
-		return nil, errors.New("no resolved host compiler: the caller names the `go` it ran")
+		return nil, errors.New("no resolved compiler: the caller names the `go` it runs")
 	}
 	if _, err := os.Lstat(request.Out); err == nil {
 		return nil, refusal("--out must be a new invocation-owned path: %s", request.Out)

@@ -78,23 +78,30 @@ func (g *fakeGuard) Await() int {
 // run is one invocation's fixture: a checkout, the referee, the streams, the stager's
 // candidate bytes and the probes.
 type run struct {
-	root        string
-	invocation  []string
-	guard       *fakeGuard
-	stdout      *bytes.Buffer
-	stderr      *bytes.Buffer
-	seams       Seams
-	probes      Probes
-	candidate   map[string]string
-	stageErr    error
-	proposal    bool
-	mutate      func()
-	stageReq    *goplsstage.Request
-	stageDeps   *goplsstage.Dependencies
-	runnerGuard Guard
-	runnerGo    string
-	loaded      bool
+	root             string
+	invocation       []string
+	guard            *fakeGuard
+	stdout           *bytes.Buffer
+	stderr           *bytes.Buffer
+	seams            Seams
+	probes           Probes
+	candidate        map[string]string
+	stageErr         error
+	proposal         bool
+	mutate           func()
+	stageReq         *goplsstage.Request
+	stageDeps        *goplsstage.Dependencies
+	runnerGuard      Guard
+	runnerGo         string
+	hostGo           string
+	pinnedGo         string
+	resolutionRunner gotool.Runner
+	loaded           bool
 }
+
+// thePin is what goplsstage.ResolveToolchain answers with in a fixture: a program that is
+// deliberately not the host `go`, so a run that forgot to resolve it is visible.
+const thePin = "/opt/pinned/go1.27.3/bin/go"
 
 func newRun(t *testing.T, arguments ...string) *run {
 	t.Helper()
@@ -118,6 +125,12 @@ func newRun(t *testing.T, arguments ...string) *run {
 	r.probes = Probes{
 		Start:     func(publication.GuardOptions) Guard { return r.guard },
 		ResolveGo: func() (string, error) { return "/usr/local/go/bin/go", nil },
+		ResolveToolchain: func(runner gotool.Runner, hostGo string,
+			compiler closure.GoVersion) (string, error) {
+			r.hostGo, r.pinnedGo = hostGo, thePin+":"+compiler.Toolchain()
+			r.resolutionRunner = runner
+			return thePin, nil
+		},
 		Load: func(directory string) (*closure.Data, error) {
 			r.loaded = true
 			return &closure.Data{}, nil
@@ -207,8 +220,8 @@ func TestTheRunStagesIntoTheOwnerUnderTheGuard(t *testing.T) {
 		t.Fatalf("the candidate is not inside the owner: Out=%s ScratchRoot=%s owner=%s",
 			request.Out, r.stageDeps.ScratchRoot, owner)
 	}
-	if request.Go != "/usr/local/go/bin/go" || r.runnerGo != request.Go {
-		t.Fatalf("the resolved go is %q and the runner's is %q", request.Go, r.runnerGo)
+	if request.Go != thePin || r.runnerGo != request.Go {
+		t.Fatalf("the run starts %q and the runner's is %q", request.Go, r.runnerGo)
 	}
 	if r.runnerGuard != Guard(r.guard) {
 		t.Fatal("the child runner was not built over the run's own guard")
@@ -226,6 +239,60 @@ func TestTheRunStagesIntoTheOwnerUnderTheGuard(t *testing.T) {
 	// The run publishes through the guard, not through anything of its own.
 	if len(r.guard.published) != 1 {
 		t.Fatalf("the run published %d times through the guard", len(r.guard.published))
+	}
+}
+
+// TestTheRunnerGetsThePinnedCompiler is the witness for one program: the run resolves the
+// Dockerfile's compiler through the host `go` and hands the runner *that* path, so a host
+// whose `go` is not the pinned version never makes the run start the toolchain's binary as
+// a second program (the guard runner allows one, plan §4.4 rule 1).
+//
+// Mutation: delete the ResolveToolchain call and pass `hostGo` to stageAndPublish -- this
+// case reddens with `the run starts "/usr/local/go/bin/go"`, and the maintenance suite's
+// "a layer pin the fixture cannot provide" row is the end-to-end shape of the same defect.
+func TestTheRunnerGetsThePinnedCompiler(t *testing.T) {
+	r := newRun(t, "v1.2.3")
+	if status := r.upgrade(); status != 0 {
+		t.Fatalf("the publication's status is %d:\n%s", status, r.stderr)
+	}
+	if r.hostGo != "/usr/local/go/bin/go" {
+		t.Fatalf("the resolution was given %q as the host go", r.hostGo)
+	}
+	// The resolution runs through the guarded child runner, not through the staging
+	// allowlist: it is what names that allowlist.
+	if _, ok := r.resolutionRunner.(*goplsstage.ChildProgramRunner); !ok {
+		t.Fatalf("the resolution ran through %T", r.resolutionRunner)
+	}
+	if r.pinnedGo != thePin+":go1.27.3" {
+		t.Fatalf("the resolution was asked for %q, want the Dockerfile's go1.27.3", r.pinnedGo)
+	}
+	if r.stageReq == nil || r.stageReq.Go != thePin || r.runnerGo != thePin {
+		t.Fatalf("the stager runs %q and the runner's is %q", r.stageReq.Go, r.runnerGo)
+	}
+	// Nothing but the pinned compiler is ever named: the host `go` exists only to be asked
+	// where the pin stands.
+	if r.runnerGo == r.hostGo {
+		t.Fatalf("the runner got the host go %q", r.runnerGo)
+	}
+}
+
+func TestTheRunRefusesAnUnresolvableCompiler(t *testing.T) {
+	r := newRun(t, "v1.2.3")
+	r.probes.ResolveToolchain = func(gotool.Runner, string,
+		closure.GoVersion) (string, error) {
+		return "", errors.New("cannot resolve the maintenance compiler go1.27.3")
+	}
+	if status := r.upgrade(); status != 1 {
+		t.Fatalf("an unresolvable compiler exited %d:\n%s", status, r.stderr)
+	}
+	if !strings.Contains(r.stderr.String(), "cannot resolve the maintenance compiler") {
+		t.Fatalf("the refusal is %q", r.stderr)
+	}
+	if r.stageReq != nil {
+		t.Fatal("an unresolvable compiler staged something")
+	}
+	if len(r.guard.scratch) != 0 {
+		t.Fatal("an unresolvable compiler created a scratch")
 	}
 }
 

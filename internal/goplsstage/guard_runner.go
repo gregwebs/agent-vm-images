@@ -1,9 +1,11 @@
 package goplsstage
 
 // The child boundary (#253, plan §4.4): every program this staging run may start is the
-// resolved `go`, and nothing else. The writer imports no os/exec at all (the
-// reviewed-import register), so its only way to a child is a runner; this one is the
-// allowlist, and it is the one place a program name is compared to the resolved compiler.
+// pinned `go` ResolveToolchain named, and nothing else. The writer imports no program-start
+// capability at all (the reviewed-import register), so its only way to a child is a runner;
+// this one is the allowlist, and it is the one place a program name is compared to that
+// compiler. ResolveToolchain's own child runs through ChildProgramRunner, because naming
+// the allowlist cannot be subject to it.
 
 import (
 	"bytes"
