@@ -2,18 +2,21 @@
 """The one builder of a gopls writer's repository tree, its environment and its observations.
 
 Two suites drive a writer against a temporary checkout: ``gopls-closure-maintenance.py``
-(the shell writer's own fault table, live until #254) and ``gopls-writer-parity.py`` (the
-differential over the Go writer, #253 step 7). They need the same five things, and a second
-copy of any of them would be a second answer to one question:
+(the writer's own fault table, now ``avm-pin gopls-upgrade`` through
+``script/dev/upgrade-gopls.sh``) and ``gopls-writer-parity.py`` (the differential over both
+writers until #254). They need the same five things, and a second copy of any of them would
+be a second answer to one question:
 
 * **the tree.** :func:`repository` builds a checkout from named sources, so the parity
   suite can build both sides' trees from the *same* committed bytes and differ only in the
   declared writer files (self-control SC-6 compares exactly that).
-* **the ``python3`` launcher.** The shell writer resolves ``python3`` from its PATH and runs
-  the real stager file; the fixture launcher is what that ``python3`` runs, so the
-  publication -- not the stager -- is what a case observes.
-* **the environment.** One definition of the writer child's PATH, so the executables the
-  boundary allowlists and the ones the writer resolves cannot drift apart.
+* **the writers' programs.** A tree carries the launcher and ``script/build/avm-pin.sh``;
+  the Go writer itself is the fixture ``avm-pin`` a suite puts first on PATH, because a tree
+  without ``cmd/avm-pin`` takes the binary its PATH names. The parity suite's oracle side
+  instead needs the ``python3`` launcher that runs the frozen shell writer's stager.
+* **the environment.** One definition of the writer child's PATH and of the one loopback
+  origin both engines read, so the executables the boundary allowlists and the ones the
+  writer resolves cannot drift apart.
 * **the signal channel.** A suite inside the OS boundary cannot signal a writer that is
   also inside it on every platform, so an outside supervisor does it. The request and
   result are single-line documents whose *reader* owns the atomicity (#248).
@@ -48,9 +51,10 @@ sys.path.append(str(HERE.parent / 'rust-toolchain'))
 from executables import go_executables  # noqa: E402
 from scratch import remove_tree  # noqa: E402
 
-# The writer's own paths, relative to a tree root. The first three are the shell writer and
-# the two Python modules it runs; the parity suite's oracle copy of them lives under
-# ``oracle/`` so a step-8 cutover cannot change what the differential compares.
+# The writer's own paths, relative to a tree root. The first is the launcher `avm-pin
+# gopls-upgrade` is handed by; the second and third are the shell writer and the two Python
+# modules the parity suite's oracle copy runs, kept under ``oracle/`` so the step-8 cutover
+# could not change what the differential compares.
 WRITER = 'script/dev/upgrade-gopls.sh'
 STAGER = 'script/dev/gopls-closure-update.py'
 MODEL = 'examples/layers/go-dev/gopls_closure.py'
@@ -62,11 +66,17 @@ DATA = 'examples/layers/go-dev/data/gopls-closure'
 AVM_PIN_SH = 'script/build/avm-pin.sh'
 ORACLE = HERE / 'oracle'
 
-# Everything the shell writer's children start, plus the shells themselves. A missing entry
-# is a hard failure in the first case, not a silent widening.
-WRITER_TOOLS = ('bash', 'sh', 'cp', 'mv', 'rm', 'rmdir', 'mkdir', 'mktemp', 'cat', 'cmp',
-                'sha256sum', 'grep', 'sed', 'head', 'tail', 'dirname', 'basename', 'env',
-                'sleep', 'true', 'uname', 'chmod', 'stat')
+# What the Go writer's launcher path starts: this shell, and nothing else. The writer is a
+# binary, so it resolves no host tool (`avm-pin.sh` uses bash builtins and `command -v`,
+# and a tree without ``cmd/avm-pin`` takes the binary its PATH names). A missing entry is a
+# hard failure in the first case, not a silent widening.
+WRITER_TOOLS = ('bash',)
+# Everything the *oracle*'s shell children start. The parity suite's boundary covers both
+# engines until #254, so it asks for this tuple and the one above; python3 and mktemp come
+# from the ``python3`` launcher directory that suite installs, never from here.
+ORACLE_WRITER_TOOLS = ('bash', 'sh', 'cp', 'mv', 'rm', 'rmdir', 'mkdir', 'mktemp', 'cat',
+                       'cmp', 'sha256sum', 'grep', 'sed', 'head', 'tail', 'dirname',
+                       'basename', 'env', 'sleep', 'true', 'uname', 'chmod', 'stat')
 SYSTEM_SHELLS = ('/bin/bash', '/usr/bin/bash', '/bin/sh', '/usr/bin/sh', '/usr/bin/env')
 # The tail of the writer child's PATH: the base system, and deliberately nothing from the
 # suite's own PATH. A homebrew ``gnubin`` entry first there names a different build of the
@@ -97,10 +107,12 @@ def oracle_sources() -> dict[str, Path]:
 
 
 def live_sources() -> dict[str, Path]:
-    """The writer files a tree takes from this checkout, as maintenance drives them."""
-    return {WRITER: REPOSITORY_ROOT / WRITER,
-            STAGER: REPOSITORY_ROOT / STAGER,
-            MODEL: REPOSITORY_ROOT / MODEL}
+    """The one writer file a tree takes from this checkout: the launcher.
+
+    The policy is compiled into the fixture ``avm-pin`` the suite puts first on PATH, so
+    the checkout contributes no stager and no model file to the tree any more.
+    """
+    return {WRITER: REPOSITORY_ROOT / WRITER}
 
 
 def dockerfile_text(go_version: str, gopls_version: str = 'v0.0.1') -> str:
@@ -118,7 +130,9 @@ def repository(root: Path, *, sources: dict[str, Path] | None = None,
     the writer asserts, and its body is never built (plan §4.4).
     """
     root = Path(root)
-    for relative in (PUBLISHER,):
+    # The checkout scaffolding both engines read: the shell engine the oracle still
+    # sources, and the locator the launcher resolves its writer through.
+    for relative in (PUBLISHER, AVM_PIN_SH):
         destination = root / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPOSITORY_ROOT / relative, destination)
@@ -141,7 +155,11 @@ def pinned_data(data: Path, *, dockerfile_source: Path) -> Path:
 
 
 def write_launcher(launcher_dir: Path) -> None:
-    """The test-owned ``python3`` the shell writer's PATH resolves, and its launcher."""
+    """The test-owned ``python3`` the *oracle*'s PATH resolves, and its launcher.
+
+    A tree without ``cmd/avm-pin`` takes the binary its PATH names, so this is only the
+    parity suite's oracle side; the Go writer is :func:`write_pin_directory`.
+    """
     launcher_dir.mkdir(parents=True, exist_ok=True)
     (launcher_dir / 'launcher.py').write_text((HERE / 'launcher.py').read_text())
     shim = launcher_dir / 'python3'
@@ -150,14 +168,32 @@ def write_launcher(launcher_dir: Path) -> None:
     shim.chmod(0o755)
 
 
+def write_pin_directory(directory: Path, binary: Path) -> None:
+    """The directory a tree's PATH resolves ``avm-pin`` from: one symlink to the build.
+
+    The fixture binary is built outside the boundary and never inside a tree: a tree has no
+    ``cmd/avm-pin``, so ``script/build/avm-pin.sh`` answers with this path, and the launcher
+    hands its run to it.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    link = directory / 'avm-pin'
+    if link.exists() or link.is_symlink():
+        link.unlink()
+    link.symlink_to(binary)
+
+
 # --- the environment --------------------------------------------------------
 
-def writer_path(go_root: Path, launcher_dir: Path) -> str:
-    """The PATH a writer child runs with; the executable inventory resolves from this one."""
-    return ':'.join([str(launcher_dir), str(go_root / 'bin'), *BASE_WRITER_PATH])
+def writer_path(go_root: Path, program_dir: Path) -> str:
+    """The PATH a writer child runs with; the executable inventory resolves from this one.
+
+    ``program_dir`` holds the programs the launcher path resolves: the fixture ``avm-pin``
+    on the Go side, the test-owned ``python3`` on the oracle's.
+    """
+    return ':'.join([str(program_dir), str(go_root / 'bin'), *BASE_WRITER_PATH])
 
 
-def resolved_writer_tools(path: str) -> list[str]:
+def resolved_writer_tools(path: str, names: Sequence[str] = WRITER_TOOLS) -> list[str]:
     """Every writer tool as exactly one absolute path, resolved once, outside the boundary.
 
     Resolution is against ``path`` -- the writer child's own PATH -- and happens here, in
@@ -166,20 +202,21 @@ def resolved_writer_tools(path: str) -> list[str]:
     boundary is answered by the exec allowlist being proved rather than by the file.
     """
     tools = set()
-    for name in WRITER_TOOLS:
+    for name in names:
         found = shutil.which(name, path=path)
         if found is not None:
             tools.add(os.path.realpath(found))
     return sorted(tools)
 
 
-def writer_inventory(go_root: Path, launcher_dir: Path,
+def writer_inventory(go_root: Path, program_dir: Path,
                      writer_tools: list[str]) -> list[str]:
     """The explicit executable inventory for the writer-inclusive boundary.
 
     Shells are named both as the literal a suite starts and as the file it resolves to: on
     a merged-``/usr`` host ``/bin/sh`` *is* ``/usr/bin/sh``, so a realpath-only inventory
-    loses every ``/bin`` name.
+    loses every ``/bin`` name. Every file in ``program_dir`` is one of the writer's own
+    programs, which is how the fixture ``avm-pin`` enters without being a PATH tool name.
     """
     allowed = set(go_executables(go_root))
     allowed.update(writer_tools)
@@ -187,20 +224,20 @@ def writer_inventory(go_root: Path, launcher_dir: Path,
         if os.access(path, os.X_OK):
             allowed.add(path)
             allowed.add(os.path.realpath(path))
-    for path in sorted(Path(launcher_dir).iterdir()):
+    for path in sorted(Path(program_dir).iterdir()):
         allowed.add(os.path.realpath(path))
     return sorted(allowed)
 
 
 def environment(*, tree_root: Path, go_root: Path, proxy_url: str, go_version: str,
-                launcher_dir: Path, extra: dict | None = None) -> dict:
+                program_dir: Path, extra: dict | None = None) -> dict:
     """The environment a writer child runs with, on either side of the differential.
 
-    ``FIXTURE_*`` is the launcher's own input: the origin the Python stager resolves
-    through and the tree whose modules it imports. The Go side ignores them and reads the
-    same origin from the fixture binary's variable, so one URL reaches both.
+    ``FIXTURE_*`` is the oracle's launcher input: the origin the Python stager resolves
+    through and the tree whose modules it imports. The Go writer reads the same origin from
+    its own variable, set here, so one URL reaches both engines.
     """
-    env = {'PATH': writer_path(go_root, launcher_dir),
+    env = {'PATH': writer_path(go_root, program_dir),
            'HOME': os.environ.get('HOME', '/tmp'),
            'LANG': 'C',
            'PYTHONDONTWRITEBYTECODE': '1',
@@ -208,7 +245,10 @@ def environment(*, tree_root: Path, go_root: Path, proxy_url: str, go_version: s
            'FIXTURE_TREE': str(tree_root),
            'FIXTURE_GO_ROOT': str(go_root),
            'FIXTURE_GO_VERSION': go_version,
-           'FIXTURE_PROXY_URL': proxy_url}
+           'FIXTURE_PROXY_URL': proxy_url,
+           # The fixture build's own origin seam (``gopls_upgrade_fixture.go``). A shipped
+           # build reads no such variable; the oracle ignores it.
+           'AVM_PIN_FIXTURE_GOPLS_PROXY': proxy_url}
     # The writer and its stager child inherit the suite's boundary; the launcher must not
     # try to build a second one. The scratch root travels with the marker because the
     # launcher needs the supervisor's recorded namespace identity to judge the marker.
@@ -589,10 +629,10 @@ def confinement_proof(sandbox, writer_tools: list[str], unlisted: str | None) ->
     return Proof(True, '', allowed_copy, unlisted_copy, off_host)
 
 
-def full_inventory(go_root: Path, launcher_dir: Path, writer_tools: list[str],
+def full_inventory(go_root: Path, program_dir: Path, writer_tools: list[str],
                    alternate: Path | None = None) -> list[str]:
-    """The boundary's executable inventory: the writer's tools and the selected Go."""
-    allowed = set(writer_inventory(go_root, launcher_dir, writer_tools))
+    """The boundary's executable inventory: the writer's programs and the selected Go."""
+    allowed = set(writer_inventory(go_root, program_dir, writer_tools))
     if alternate is not None:
         allowed |= set(go_executables(alternate))
     return sorted(allowed)

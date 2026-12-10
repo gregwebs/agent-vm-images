@@ -1,22 +1,23 @@
 #!/usr/bin/env python3
 """Fault table for the gopls example's maintenance writer.
 
-The shell writer and the real stager run in temporary repository trees. Only the
-stager's transport is substituted: a loopback proxy serves the synthetic module
-set and a test-owned ``python3`` launcher (first on the writer's PATH) imports the
-real updater and supplies that origin. The publication transaction, its rollback,
-the refusal rules and the signal states are the shipped code.
+Since #253 the writer is `avm-pin gopls-upgrade`, and this suite drives it the way a
+maintainer does: through ``script/dev/upgrade-gopls.sh``, whose only child is that verb.
+The writer's program is the fixture build (``-tags example_fixture``), built outside the
+boundary and placed first on the tree's PATH as ``avm-pin``; a tree has no
+``cmd/avm-pin``, so ``script/build/avm-pin.sh`` answers with it. Everything the run
+decides -- the preflight, the staging, the review determination, the publication
+transaction and its rollback, the refusal rules and the signal states -- is the shipped
+code. The faults are the ones the Go writer itself reads: ``AVM_PIN_FIXTURE_SEAMS``
+(``pause-at=``, ``fail-write=``, ``fail-restore=``) and the loopback proxy's ``hold()``.
+Nothing patches a script.
 
-Since #252 the stager's replacement exists as a direct verb (`avm-pin gopls stage`), and
-`script/test/gopls-stage-parity.py` compares the two over the synthetic fixture and, with
-`--same-release`, over the reviewed release. This suite keeps driving the *shell* writer,
-because that is what publishes the checkout until #253; its staging rows are the Python
-stager's own faults, not the Go verb's. The whole tree runs inside the same OS boundary as the pins suite: the suite
-re-execs itself with an explicit inventory of the executables the writer's children
-need (bash, its coreutils, the pinned Go and its own tools, the test-owned
-``python3`` shim), and the guard then refuses anything outside it. A native grandchild
-is not covered by the Python hook, so the operating system makes the network and exec
-calls; losing that prerequisite exits 3 before any case runs.
+The whole tree runs inside the same OS boundary as the pins suite: the suite re-execs
+itself with an explicit inventory of the executables the writer's children need (the
+launcher's shell, the fixture ``avm-pin``, the pinned Go and its own tools), and the
+guard then refuses anything outside it. A native grandchild is not covered by the Python
+hook, so the operating system makes the network and exec calls; losing that prerequisite
+exits 3 before any case runs.
 
 The signal channel the supervisor and this suite exchange is two single-line files
 (request, result). Its *reader* owns the atomicity, not its writer: ``write_text``
@@ -30,7 +31,6 @@ from __future__ import annotations
 
 import argparse
 import enum
-import errno
 import hashlib
 from dataclasses import dataclass
 import json
@@ -38,7 +38,6 @@ import os
 import re
 import shutil
 import signal
-import stat
 import subprocess
 import sys
 import tempfile
@@ -58,9 +57,7 @@ sys.path.append(str(FIXTURES.parent / 'rust-toolchain'))
 
 import confinement  # noqa: E402
 import fixture as fixture_module  # noqa: E402
-import proxy as proxy_module  # noqa: E402
 import writer_tree  # noqa: E402
-from executables import go_executables  # noqa: E402
 # The tree builder, the writer child's environment, the executable inventory, the signal
 # channel and the boundary proof are shared with the #253 writer parity suite: one
 # definition each, so the boundary a suite proves and the PATH a writer runs with cannot
@@ -78,6 +75,8 @@ from scratch import remove_tree  # noqa: E402
 Failures: list[str] = []
 Passed = 0
 WRITER = 'script/dev/upgrade-gopls.sh'
+# The fixture build the launcher resolves: one binary, built outside the boundary.
+PIN = 'avm-pin'
 DATA_RELATIVE = 'examples/layers/go-dev/data/gopls-closure'
 # The probe module the settings classifier builds. A module, not a bare file, so
 # the compiler records a `go` directive's DefaultGODEBUG exactly as it does for the
@@ -305,6 +304,14 @@ FORGED_MARKER_FILES = ('forged-marker.txt', 'supervisor-controls.txt')
 TMPDIR_GUARD_FILE = 'tmpdir-guard.txt'
 SECOND_PASS_FILE = 'second-pass-controls.txt'
 SECOND_GO_FILE = 'second-go.txt'
+# The fixture build's own inputs: the window and fault seams it installs, and the log of
+# every child it asks its runner for. The variables are only read by `example_fixture`; a
+# shipped build compiles neither. The origin comes from `writer_tree.environment`.
+SEAMS_VARIABLE = 'AVM_PIN_FIXTURE_SEAMS'
+CHILDREN_VARIABLE = 'AVM_PIN_FIXTURE_CHILDREN'
+# The line the fixture's `pause-at=` seam prints before it blocks. The row waits for it,
+# then signals; nothing sleeps.
+PAUSED = 'avm-pin-fixture: paused at'
 # The pause the signal-window control puts inside one write: two orders of magnitude
 # longer than a poll interval, so the window is observed rather than raced for.
 OBSERVATION_PAUSE = 0.5
@@ -317,8 +324,10 @@ def supervise(go_root: Path) -> int:
     request channel carries no capability beyond "signal a process I started".
     """
     root = Path(tempfile.mkdtemp(prefix='gopls-closure-maintenance-')).resolve()
-    launcher_dir = root / 'bin'
-    write_launcher(launcher_dir)
+    # The fixture writer is built here, outside the boundary, exactly as a maintainer's
+    # binary would be; the tree's PATH resolves `avm-pin` to it.
+    pin_dir = root / 'pin'
+    writer_tree.write_pin_directory(pin_dir, build_fixture_binary(root))
     # Before any child exists: this is the witness a Linux second pass is judged
     # by, and a child started before it can only be refused.
     confinement.record_supervisor(root)
@@ -333,7 +342,7 @@ def supervise(go_root: Path) -> int:
     # Resolved here, outside the boundary, from the writer's own PATH and handed to
     # every reader: a PATH query made inside would be answered by the boundary being
     # proved (see resolved_writer_tools).
-    tools = resolved_writer_tools(writer_path(go_root, launcher_dir))
+    tools = resolved_writer_tools(writer_path(go_root, pin_dir))
     (root / WRITER_TOOLS_FILE).write_text(json.dumps(tools) + '\n')
     # The unlisted candidate is chosen here too, from the host's own file set: what
     # binary the leg copies may not be a question the boundary answers (see
@@ -348,7 +357,8 @@ def supervise(go_root: Path) -> int:
     forged = dict(os.environ, FIXTURE_SANDBOXED='1')
     forged.pop('FIXTURE_EXEC_RESTRICTED', None)
     probe = subprocess.run([sys.executable, str(Path(__file__).resolve()),
-                            '--inside', '--go-root', str(go_root), '--root', str(root)],
+                            '--inside', '--go-root', str(go_root), '--root', str(root),
+                            '--binary', str(pin_dir / PIN)],
                            capture_output=True, text=True, env=forged, timeout=300)
     (root / FORGED_MARKER_FILES[0]).write_text(
         f'{probe.returncode}\n{probe.stdout.strip()}\n{probe.stderr.strip()}\n')
@@ -371,10 +381,11 @@ def supervise(go_root: Path) -> int:
     # The request channel's own reading, driven against a write that is observed
     # mid-document. Recorded here and checked inside with the other host controls.
     (root / SIGNAL_WINDOW_FILE).write_text(json.dumps(signal_window_check(root)) + '\n')
-    # The TMPDIR guard is host glue (a pure path check), so it runs here where a
-    # succeeding mktemp shim can actually execute -- the boundary's exec allowlist
-    # would refuse it. The --inside pass reads this file and records the checks.
-    (root / TMPDIR_GUARD_FILE).write_text(json.dumps(tmpdir_guard_check(root)) + '\n')
+    # The TMPDIR guard is a pure path check with no child of its own, so it runs here,
+    # outside the boundary, where the writer's own launcher path is unconstrained. The
+    # --inside pass reads this file and records the checks.
+    (root / TMPDIR_GUARD_FILE).write_text(
+        json.dumps(tmpdir_guard_check(root, go_root, pin_dir)) + '\n')
     # Likewise daemon-free: the marker verdict is decided here against a boundary
     # stand-in, so both the refusal and the second pass are proved on any host.
     (root / SECOND_PASS_FILE).write_text(json.dumps(second_pass_check(root)) + '\n')
@@ -383,7 +394,7 @@ def supervise(go_root: Path) -> int:
                          if key not in ('FIXTURE_SANDBOXED', 'FIXTURE_EXEC_RESTRICTED')}
     child = subprocess.Popen(
         [sys.executable, str(Path(__file__).resolve()), '--inside', '--go-root',
-         str(go_root), '--root', str(root)],
+         str(go_root), '--root', str(root), '--binary', str(pin_dir / PIN)],
         env=child_environment, start_new_session=True)
     try:
         while child.poll() is None:
@@ -396,6 +407,25 @@ def supervise(go_root: Path) -> int:
             child.kill()
         child.wait(timeout=60)
     return child.returncode
+
+
+def build_fixture_binary(root: Path) -> Path:
+    """The `example_fixture` writer, built outside the boundary by its own entry point."""
+    workspace = root / 'build-writer'
+    workspace.mkdir(parents=True, exist_ok=True)
+    result = subprocess.run(['/bin/bash', str(REPOSITORY_ROOT / 'script/build/avm-pin.sh'),
+                             '--fixture'], cwd=str(REPOSITORY_ROOT), capture_output=True,
+                            text=True, timeout=1800,
+                            env={**os.environ, 'GOFLAGS': '-mod=vendor',
+                                 'GOTOOLCHAIN': f'go{fixture_module.PINNED_GO}'})
+    if result.returncode != 0:
+        raise SystemExit('gopls-closure-maintenance: cannot build the fixture writer: '
+                         + (result.stderr or result.stdout).strip())
+    binary = Path(result.stdout.strip())
+    if not binary.is_file():
+        raise SystemExit(
+            f'gopls-closure-maintenance: the fixture writer is not a file: {binary}')
+    return binary
 
 
 def signal_window_check(root: Path) -> dict:
@@ -494,94 +524,36 @@ def re_notice(directory: Path) -> None:
     (directory / 'pin.json').write_text(json.dumps(document, indent=2) + '\n')
 
 
-def add_inventory_record(model_path: Path) -> None:
-    """Add a reviewed signature record for a selected synthetic module."""
-    source = model_path.read_text()
-    anchor = '\nSIGNATURE_EVIDENCE_URLS = ('
-    addition = (
-        '\nKNOWN_VCS_SIGNATURES = KNOWN_VCS_SIGNATURES + (\n'
-        "    {'path': 'example.test/dep', 'version': 'v1.0.0',\n"
-        "     'repository': 'https://example.test/dep', 'ref': 'refs/tags/v1.0.0',\n"
-        "     'tag_object': '0' * 40, 'commit': '1' * 40,\n"
-        "     'signed_object': 'tag', 'format': 'ssh', 'verified': False},\n"
-        ')\n')
-    assert anchor in source, 'the inventory anchor moved'
-    model_path.write_text(source.replace(anchor, addition + anchor, 1))
+def add_inventory_record(directory: Path) -> list[dict]:
+    """Add a signature record the writer's reviewed inventory does not carry.
+
+    The inventory itself is compiled into the writer (`closure`'s reviewed projection),
+    so a source-side change cannot be expressed from here. What a record can carry is a
+    record the reviewed projection does not have, which is the drift the writer must
+    refuse to extend its review over.
+    """
+    document = json.loads((directory / 'pin.json').read_text())
+    inventory = document['authentication']['known_vcs_signatures']
+    extra = {'path': 'example.test/dep', 'version': 'v1.0.0',
+             'repository': 'https://example.test/dep',
+             'ref': 'refs/tags/v1.0.0', 'tag_object': '0' * 40, 'commit': '1' * 40,
+             'signed_object': 'tag', 'format': 'ssh', 'verified': False}
+    document['authentication']['known_vcs_signatures'] = [*inventory, extra]
+    (directory / 'pin.json').write_text(json.dumps(document, indent=2) + '\n')
+    return inventory
 
 
-def revise_policy(model_path: Path) -> None:
-    """Move the VCS signature policy, keeping the superseded value readable."""
-    source = model_path.read_text()
-    old = "VCS_SIGNATURE_POLICY = 'inventoried-not-used-for-module-content'"
-    new = ("VCS_SIGNATURE_POLICY = 'inventoried-not-used-for-module-content-v2'\n"
-           "SUPERSEDED_VCS_SIGNATURE_POLICIES = ("
-           "'inventoried-not-used-for-module-content',)")
-    assert old in source, 'the policy constant moved'
-    source = source.replace(old, new, 1)
-    support = 'SUPPORTED_VCS_SIGNATURE_POLICIES = (VCS_SIGNATURE_POLICY,)'
-    assert support in source, 'the supported-policy tuple moved'
-    source = source.replace(
-        support,
-        'SUPPORTED_VCS_SIGNATURE_POLICIES = ((VCS_SIGNATURE_POLICY,)\n'
-        '                                   + SUPERSEDED_VCS_SIGNATURE_POLICIES)', 1)
-    model_path.write_text(source)
-
-
-def updater_carried(fixture_root, launcher_dir: Path, root: Path):
-    """The carry predicate for a Go-only bump, against a real staged candidate."""
-    model = fixture_module.model
-    updater = fixture_module.updater
-    candidate = fixture_root.stage('v0.0.1', name='stage-carry-unit')
-    closure = model.load_closure(candidate)
-    request = updater.StageRequest(
-        gopls=model.ReleaseVersion('v0.0.1'), go=model.GoVersion('1.26.5'),
-        current=fixture_root.workspace / 'no-current',
-        out=fixture_root.workspace / 'carry-unit-out',
-        reviewed_on=model.IsoDate('2026-01-02'), reviewer='fixture-reviewer')
-    return updater._carried(closure, request, dict(closure.pin.files),
-                            closure.pin.modules, closure.pin.review.known_vcs_signatures)
-
-
-def slow_publication(source: str) -> str:
-    """Announce publication of the last destination, then wait before copying it."""
-    old = 'for i in "${!srcs[@]}"; do\n        if ! cp "${srcs[$i]}" "${dests[$i]}"; then'
-    new = ('for i in "${!srcs[@]}"; do\n'
-           '        if [ $i -eq $(( ${#srcs[@]} - 1 )) ]; then\n'
-           '            : > "${FIXTURE_PUBLISH_MARKER:?}"\n'
-           '            sleep 6\n'
-           '        fi\n'
-           '        if ! cp "${srcs[$i]}" "${dests[$i]}"; then')
-    assert old in source
-    return source.replace(old, new, 1)
+def revise_policy(directory: Path) -> None:
+    """Move the record's VCS signature policy to a value the writer does not support."""
+    document = json.loads((directory / 'pin.json').read_text())
+    document['authentication']['vcs_signature_policy'] = (
+        'inventoried-not-used-for-module-content-v2')
+    (directory / 'pin.json').write_text(json.dumps(document, indent=2) + '\n')
 
 
 def tree(root: Path) -> Path:
     """A minimal repository tree the writer can run against."""
     return writer_tree.repository(root, go_version=fixture_module.PINNED_GO)
-
-
-def write_launcher(launcher_dir: Path) -> None:
-    writer_tree.write_launcher(launcher_dir)
-
-
-def write_tmpdir_shims(directory: Path) -> None:
-    """Recording shims for the TMPDIR control: a mktemp that *succeeds* and a
-    python3 that records the stager.
-
-    Both sit first on the writer's PATH, so a run that got past the guard would
-    invoke them. The control's absence checks then fail, which is what proves the
-    guard itself stopped the run instead of ``mktemp`` failing on a read-only root.
-    """
-    (directory / 'mktemp').write_text(
-        '#!/bin/sh\n'
-        'printf "mktemp invoked\\n" >> "${FIXTURE_SHIM_LOG:?}"\n'
-        'printf "%s\\n" "${FIXTURE_SHIM_WORK:?}"\n')
-    (directory / 'mktemp').chmod(0o755)
-    (directory / 'python3').write_text(
-        '#!/bin/sh\n'
-        'printf "stager invoked\\n" >> "${FIXTURE_SHIM_LOG:?}"\n'
-        'exit 0\n')
-    (directory / 'python3').chmod(0o755)
 
 
 class _RecordingSandbox:
@@ -642,14 +614,14 @@ def second_pass_check(root: Path) -> dict:
     return results
 
 
-def tmpdir_guard_check(root: Path) -> dict:
-    """Run the writer *unconfined* with TMPDIR inside the checkout and a succeeding
-    mktemp shim, so the guard -- not mktemp failing on a read-only root -- is what
-    must stop the run.
+def tmpdir_guard_check(root: Path, go_root: Path, pin_dir: Path) -> dict:
+    """Run the writer *unconfined* with TMPDIR inside the checkout.
 
-    The writer is host glue and this guard is a pure path check (never write
-    scratch inside the checkout), so it needs no sandbox. Running it here also
-    sidesteps the boundary's exec allowlist, which would refuse the shims.
+    The guard is a pure path check -- never write scratch inside the checkout -- and it
+    runs before the invocation scratch exists, so the observation that proves it is the
+    guard is "no work directory, no published byte and no child": the fixture build's
+    children log is the writer's own record of the programs it asked its runner for, and
+    a run that got past the guard would have one.
 
     ``GITHUB_ACTIONS`` is removed from the probe's environment even when this run
     is hosted: the writer refuses CI before it reads TMPDIR, so a probe that
@@ -657,58 +629,93 @@ def tmpdir_guard_check(root: Path) -> dict:
     own case, which sets the marker explicitly.
     """
     guard_tree = tree(root / 'repo-tmpdir-guard')
-    (guard_tree / 'tmp').mkdir()
-    shim_dir = guard_tree / 'shim-bin'
-    shim_dir.mkdir()
-    shim_log = guard_tree / 'shim-invocations.log'
-    shim_work = guard_tree / 'shim-work'
-    shim_work.mkdir()
-    write_tmpdir_shims(shim_dir)
+    inside = guard_tree / 'tmp'
+    inside.mkdir()
+    children = guard_tree / 'children.log'
     env = {key: value for key, value in os.environ.items() if key != 'GITHUB_ACTIONS'}
-    env.update(PATH=str(shim_dir) + ':' + os.environ.get('PATH', '/usr/bin:/bin'),
-               TMPDIR=str(guard_tree / 'tmp'),
-               FIXTURE_SHIM_LOG=str(shim_log),
-               FIXTURE_SHIM_WORK=str(shim_work))
+    env.update({'PATH': writer_path(go_root, pin_dir),
+                'TMPDIR': str(inside),
+                CHILDREN_VARIABLE: str(children)})
     try:
         result = subprocess.run([BASH, str(guard_tree / WRITER), 'v0.0.1'],
                                 cwd=str(guard_tree), env=env,
                                 capture_output=True, text=True, timeout=300)
     except subprocess.TimeoutExpired:
-        return {'exit': None, 'refused': False, 'reached_guard': False, 'no_mktemp': False,
-                'no_stager': False, 'no_work': False, 'no_publish': False, 'detail': 'timeout'}
-    invocations = shim_log.read_text() if shim_log.exists() else ''
+        return {'exit': None, 'refused': False, 'reached_guard': False, 'no_child': False,
+                'no_work': False, 'no_publish': False, 'detail': 'timeout'}
+    logged = children.read_text() if children.exists() else ''
     return {
         'exit': result.returncode,
         'refused': result.returncode == 1
         and 'refusing to work inside the repository' in result.stderr,
         'reached_guard': 'GitHub Actions' not in result.stderr,
-        'no_mktemp': 'mktemp invoked' not in invocations,
-        'no_stager': 'stager invoked' not in invocations,
-        'no_work': not list(shim_work.iterdir()) and not list((guard_tree / 'tmp').iterdir()),
+        'no_child': not logged.strip(),
+        'no_work': not list(inside.iterdir()),
         'no_publish': not (guard_tree / 'examples/layers/go-dev/data/gopls-closure').exists(),
         'detail': result.stderr[-300:],
     }
 
 
-def environment(fixture_root, tree_root: Path, launcher_dir: Path,
+def environment(fixture_root, tree_root: Path, pin_dir: Path,
                 extra: dict | None = None) -> dict:
+    """The writer child's environment: one PATH, one loopback origin, the fixture seams."""
     return writer_tree.environment(
         tree_root=tree_root, go_root=fixture_root.go_root,
         proxy_url=fixture_root.proxy.url(), go_version=fixture_module.PINNED_GO,
-        launcher_dir=launcher_dir, extra=extra)
+        program_dir=pin_dir, extra=extra)
 
 
-def run_writer(fixture_root, tree_root: Path, launcher_dir: Path, arguments: list[str],
+def run_writer(fixture_root, tree_root: Path, pin_dir: Path, arguments: list[str],
                extra: dict | None = None, timeout: int = 600) -> subprocess.CompletedProcess:
     return subprocess.run([BASH, str(tree_root / WRITER), *arguments],
                           cwd=str(tree_root),
-                          env=environment(fixture_root, tree_root, launcher_dir, extra),
+                          env=environment(fixture_root, tree_root, pin_dir, extra),
                           capture_output=True, text=True, timeout=timeout)
 
 
-def writer_check(fixture_root, tree_root: Path, launcher_dir: Path,
+def writer_check(fixture_root, tree_root: Path, pin_dir: Path,
                  extra: dict | None = None) -> subprocess.CompletedProcess:
-    return run_writer(fixture_root, tree_root, launcher_dir, ['--check'], extra)
+    return run_writer(fixture_root, tree_root, pin_dir, ['--check'], extra)
+
+
+def start_writer(fixture_root, tree_root: Path, pin_dir: Path, arguments: list[str],
+                 label: str, extra: dict | None = None):
+    """Start one writer run whose feedback is a file, so a row can watch it.
+
+    A row that has to signal or mutate while the run is in flight cannot use
+    :func:`run_writer`: it needs the stream it is waiting for. stdout and stderr go to
+    files beside the tree, and :func:`await_output` reads them, so nothing polls a pipe
+    the writer is blocked on.
+    """
+    directory = tree_root.parent / f'{tree_root.name}-{label}'
+    directory.mkdir(parents=True, exist_ok=True)
+    out_path, err_path = directory / 'stdout', directory / 'stderr'
+    with open(out_path, 'wb') as out, open(err_path, 'wb') as err:
+        process = subprocess.Popen([BASH, str(tree_root / WRITER), *arguments],
+                                   cwd=str(tree_root),
+                                   env=environment(fixture_root, tree_root, pin_dir, extra),
+                                   stdout=out, stderr=err)
+    return process, out_path, err_path
+
+
+def await_output(path: Path, needle: str, bound: float = 300.0) -> bool:
+    """Wait until the file at ``path`` carries ``needle``; False if it never did."""
+    give_up = time.monotonic() + bound
+    while time.monotonic() < give_up:
+        try:
+            if needle in path.read_text(errors='replace'):
+                return True
+        except FileNotFoundError:
+            pass
+        time.sleep(0.05)
+    return False
+
+
+def finished(process, out_path: Path, err_path: Path, timeout: int = 300):
+    """The run's status and streams once it has ended."""
+    process.wait(timeout=timeout)
+    return (process.returncode, out_path.read_text(errors='replace'),
+            err_path.read_text(errors='replace'))
 
 
 def snapshot(directory: Path) -> dict[str, tuple[int, str]]:
@@ -717,6 +724,11 @@ def snapshot(directory: Path) -> dict[str, tuple[int, str]]:
     return {path.relative_to(directory).as_posix():
             (path.stat().st_mtime_ns, hashlib.sha256(path.read_bytes()).hexdigest())
             for path in sorted(directory.rglob('*')) if path.is_file()}
+
+
+def digests(directory: Path) -> dict[str, str]:
+    """The same record with the timestamps dropped: a restore rewrites them (plan D10)."""
+    return {name: digest for name, (_, digest) in snapshot(directory).items()}
 
 
 def recovery_material() -> set[str]:
@@ -755,6 +767,7 @@ def main() -> int:
     parser.add_argument('--inside', action='store_true',
                         help='internal: run the suite inside the boundary')
     parser.add_argument('--root', help='internal: the scratch root to reuse')
+    parser.add_argument('--binary', help='internal: the fixture writer the supervisor built')
     arguments = parser.parse_args()
     go_root = Path(arguments.go_root)
     if not go_root.is_absolute() or not (go_root / 'bin' / 'go').is_file():
@@ -764,15 +777,15 @@ def main() -> int:
     if not arguments.inside:
         return supervise(go_root)
     root = Path(arguments.root).resolve() if arguments.root else None
-    if root is None or not (root / 'bin').is_dir():
+    if root is None or not (root / 'pin').is_dir():
         print('gopls-closure-maintenance: --inside needs the supervisor scratch root',
               file=sys.stderr)
         return 2
-    launcher_dir = root / 'bin'
-    # The launcher inherits this suite's boundary but not its arguments, and it
-    # needs the same recorded namespace identity to judge a marker of its own.
-    os.environ['FIXTURE_SANDBOX_ROOT'] = str(root)
-
+    pin_dir = root / 'pin'
+    if arguments.binary is None or not Path(arguments.binary).is_file():
+        print('gopls-closure-maintenance: --inside needs the fixture writer the supervisor '
+              'built', file=sys.stderr)
+        return 2
     import sandbox
 
     alternate = json.loads((root / SECOND_GO_FILE).read_text())
@@ -781,7 +794,7 @@ def main() -> int:
     # ``None`` when the supervisor found nothing to copy; the proof refuses rather
     # than skipping, so the value is never treated as "no leg needed".
     unlisted = json.loads((root / UNLISTED_BINARY_FILE).read_text())['path']
-    inventory = full_inventory(go_root, launcher_dir, writer_tools, alternate_root)
+    inventory = full_inventory(go_root, pin_dir, writer_tools, alternate_root)
     # Every attempt is kept: the last one is the proof the checks below report, and
     # the earlier ones only decide whether another entry is needed.
     proofs: list[Proof] = []
@@ -862,14 +875,13 @@ def main() -> int:
           tmpdir['refused'], tmpdir['detail'])
     check('the TMPDIR probe observed the guard, not the CI refusal',
           tmpdir['reached_guard'], tmpdir['detail'])
-    check('the refused TMPDIR stopped before mktemp created a work directory',
-          tmpdir['no_mktemp'], tmpdir['detail'])
-    check('the refused TMPDIR never invoked the stager',
-          tmpdir['no_stager'], tmpdir['detail'])
+    check('the refused TMPDIR started no child',
+          tmpdir['no_child'], tmpdir['detail'])
     check('the refused TMPDIR created no work directory and published nothing',
           tmpdir['no_work'] and tmpdir['no_publish'], tmpdir['detail'])
     check('the writer-child inventory is explicit and non-empty',
-          'bash' in {os.path.basename(path) for path in inventory} and len(inventory) > 20,
+          'bash' in {os.path.basename(path) for path in inventory}
+          and os.path.realpath(pin_dir / PIN) in inventory and len(inventory) > 20,
           f'({len(inventory)} entries)')
     data_relative = DATA_RELATIVE
     dockerfile_relative = DOCKERFILE_RELATIVE
@@ -880,7 +892,7 @@ def main() -> int:
         print('first adoption')
         work = tree(root / 'repo-first')
         data = work / data_relative
-        result = run_writer(fixture_root, work, launcher_dir,
+        result = run_writer(fixture_root, work, pin_dir,
                             ['v0.0.1', '--review-determination', fixture_module.REVIEWED_ON,
                              '--reviewer', fixture_module.REVIEWER])
         check('first adoption published (status 0)', result.returncode == 0,
@@ -898,9 +910,9 @@ def main() -> int:
               == (fixture_module.REVIEWER, fixture_module.REVIEWED_ON))
         check('the Dockerfile assertion is unchanged when the version matches',
               'ARG GOPLS_VERSION=v0.0.1' in (work / dockerfile_relative).read_text())
-        check('the writer ran the real stager through the fixture launcher',
+        check('the writer staged the release itself through the fixture proxy',
               'gopls: (none) -> v0.0.1' in result.stdout, result.stdout[-600:])
-        result = writer_check(fixture_root, work, launcher_dir)
+        result = writer_check(fixture_root, work, pin_dir)
         check('--check passes on the published tree', result.returncode == 0,
               result.stderr[-400:])
         check('--check prints the committed selection',
@@ -911,7 +923,7 @@ def main() -> int:
         print('idempotent repeat')
         before = snapshot(data)
         dockerfile_before = (work / dockerfile_relative).stat().st_mtime_ns
-        result = run_writer(fixture_root, work, launcher_dir, ['v0.0.1'])
+        result = run_writer(fixture_root, work, pin_dir, ['v0.0.1'])
         check('a rerun reports unchanged', 'unchanged' in result.stdout, result.stdout[-300:])
         check('a rerun exits 0', result.returncode == 0, result.stderr[-300:])
         check('a rerun changes no committed byte or mtime', snapshot(data) == before)
@@ -920,21 +932,21 @@ def main() -> int:
 
         # --- refusals ---------------------------------------------------------
         print('usage, CI and review refusals')
-        result = run_writer(fixture_root, work, launcher_dir, ['v0.0.1'],
+        result = run_writer(fixture_root, work, pin_dir, ['v0.0.1'],
                             {'GITHUB_ACTIONS': 'true'})
         check('publishing under GITHUB_ACTIONS is refused with status 2',
               result.returncode == 2, result.stderr[-200:])
         for bad in ('latest', 'v0.23', 'master', 'v0.0.1-pre.1'):
-            result = run_writer(fixture_root, work, launcher_dir, [bad])
+            result = run_writer(fixture_root, work, pin_dir, [bad])
             check(f'a non-exact version {bad!r} is refused with status 2',
                   result.returncode == 2, result.stdout[-200:])
-        result = run_writer(fixture_root, work, launcher_dir, [])
+        result = run_writer(fixture_root, work, pin_dir, [])
         check('a missing version is usage (status 2)', result.returncode == 2)
-        result = run_writer(fixture_root, work, launcher_dir,
+        result = run_writer(fixture_root, work, pin_dir,
                             ['v0.0.1', '--review-determination', '2026-01-02'])
         check('review flags given alone are usage (status 2)', result.returncode == 2,
               result.stderr[-200:])
-        result = run_writer(fixture_root, work, launcher_dir,
+        result = run_writer(fixture_root, work, pin_dir,
                             ['v0.0.1', '--review-determination', '02/01/2026',
                              '--reviewer', 'x'])
         check('a malformed review date is refused with status 2', result.returncode == 2)
@@ -944,7 +956,7 @@ def main() -> int:
         broken = tree(root / 'repo-partial')
         shutil.copytree(data, broken / data_relative)
         (broken / data_relative / 'pin.json').unlink()
-        result = run_writer(fixture_root, broken, launcher_dir,
+        result = run_writer(fixture_root, broken, pin_dir,
                             ['v0.0.1', '--review-determination', fixture_module.REVIEWED_ON,
                              '--reviewer', fixture_module.REVIEWER])
         check('partial pinned state is refused', result.returncode == 1, result.stderr[-300:])
@@ -956,7 +968,7 @@ def main() -> int:
         renew = tree(root / 'repo-renew')
         shutil.copytree(data, renew / data_relative)
         before = snapshot(renew / data_relative)
-        result = run_writer(fixture_root, renew, launcher_dir, ['v0.0.3'])
+        result = run_writer(fixture_root, renew, pin_dir, ['v0.0.3'])
         check('a new module graph without review is refused (status 1)',
               result.returncode == 1, result.stdout[-600:] + result.stderr[-400:])
         output = result.stdout + result.stderr
@@ -973,7 +985,7 @@ def main() -> int:
               snapshot(renew / data_relative) == before)
 
         print('scope change with review')
-        result = run_writer(fixture_root, renew, launcher_dir,
+        result = run_writer(fixture_root, renew, pin_dir,
                             ['v0.0.3', '--review-determination', '2026-02-03',
                              '--reviewer', 'second-reviewer'])
         check('an explicit reviewed renewal publishes (status 0)', result.returncode == 0,
@@ -998,7 +1010,7 @@ def main() -> int:
         dockerfile_before = (failed / dockerfile_relative).read_bytes()
         fixture_root.proxy.withhold(fixture_module.LEAF, 'v1.0.0', 'zip')
         try:
-            result = run_writer(fixture_root, failed, launcher_dir, ['v0.0.3'])
+            result = run_writer(fixture_root, failed, pin_dir, ['v0.0.3'])
         finally:
             fixture_root.proxy.faults.pop(
                 f'/{fixture_module.LEAF}/@v/v1.0.0.zip', None)
@@ -1016,7 +1028,7 @@ def main() -> int:
         restricted = tree(root / 'repo-restricted')
         shutil.copytree(data, restricted / data_relative)
         before = snapshot(restricted / data_relative)
-        result = run_writer(fixture_root, restricted, launcher_dir,
+        result = run_writer(fixture_root, restricted, pin_dir,
                             ['v0.0.2', '--review-determination', '2026-02-04',
                              '--reviewer', 'second-reviewer'])
         output = result.stdout + result.stderr
@@ -1035,7 +1047,7 @@ def main() -> int:
             layout = tree(root / f'repo-layout-{version}')
             shutil.copytree(data, layout / data_relative)
             before = snapshot(layout / data_relative)
-            result = run_writer(fixture_root, layout, launcher_dir,
+            result = run_writer(fixture_root, layout, pin_dir,
                                 [version, '--review-determination', '2026-02-05',
                                  '--reviewer', 'second-reviewer'])
             check(f'{version}: an unreviewed notice layout is refused',
@@ -1049,7 +1061,7 @@ def main() -> int:
         inventory = tree(root / 'repo-inventory')
         shutil.copytree(data, inventory / data_relative)
         before = snapshot(inventory / data_relative)
-        result = run_writer(fixture_root, inventory, launcher_dir,
+        result = run_writer(fixture_root, inventory, pin_dir,
                             ['v0.0.7', '--review-determination', '2026-02-06',
                              '--reviewer', 'second-reviewer'])
         output = result.stdout + result.stderr
@@ -1067,7 +1079,7 @@ def main() -> int:
         (mismatch / dockerfile_relative).write_text(
             'ARG GO_VERSION=1.28.0\nFROM fixture\nARG GOPLS_VERSION=v0.0.1\n')
         before = snapshot(mismatch / data_relative)
-        result = run_writer(fixture_root, mismatch, launcher_dir, ['v0.0.1'])
+        result = run_writer(fixture_root, mismatch, pin_dir, ['v0.0.1'])
         output = result.stdout + result.stderr
         check('a layer pin the fixture cannot provide fails with status 1',
               result.returncode == 1, output[-500:])
@@ -1082,25 +1094,35 @@ def main() -> int:
         shutil.copytree(data, racing / data_relative)
         # The Dockerfile is a destination the preflight validates structurally but
         # not by content, so mutating it reaches the snapshot comparison instead of
-        # the "partial or unrecognized" check.
-        result = run_writer(fixture_root, racing, launcher_dir,
-                            ['v0.0.3', '--review-determination', '2026-02-08',
-                             '--reviewer', 'fourth-reviewer'],
-                            {'FIXTURE_MUTATE_DURING_STAGE':
-                             str(racing / dockerfile_relative)})
-        output = result.stdout + result.stderr
+        # the "partial or unrecognized" check. The change is made while the writer is
+        # provably staging: the proxy holds one module object until the edit has landed.
+        held = fixture_root.proxy.hold(fixture_module.ROOT, 'v0.0.3', 'zip')
+        process, out_path, err_path = start_writer(
+            fixture_root, racing, pin_dir,
+            ['v0.0.3', '--review-determination', '2026-02-08', '--reviewer',
+             'fourth-reviewer'], 'racing')
+        try:
+            check('the proxy held a module object the writer asked for',
+                  held.wait(bound=120), f'({held.path})')
+            (racing / dockerfile_relative).write_bytes(
+                (racing / dockerfile_relative).read_bytes() + b'# changed while staging\n')
+            held.release()
+            status, out, err = finished(process, out_path, err_path)
+        finally:
+            held.release()
+        output = out + err
         check('a destination changed during staging is refused',
-              result.returncode == 1 and 'changed during staging' in output, output[-400:])
+              status == 1 and 'changed during staging' in output, output[-400:])
 
         # --- publication failures ---------------------------------------------
         print('publication failure')
         publisher_failure = tree(root / 'repo-publish-fail')
-        publisher = publisher_failure / 'script/build/transactional-publish.sh'
-        original_publisher = publisher.read_text()
-        publisher.write_text(fail_last_destination(original_publisher))
-        result = run_writer(fixture_root, publisher_failure, launcher_dir,
+        # `fail-write=5` is the sixth destination (the Dockerfile): the fixture's seam
+        # writes partial bytes there and then reports the copy failed.
+        result = run_writer(fixture_root, publisher_failure, pin_dir,
                             ['v0.0.1', '--review-determination', fixture_module.REVIEWED_ON,
-                             '--reviewer', fixture_module.REVIEWER])
+                             '--reviewer', fixture_module.REVIEWER],
+                            {SEAMS_VARIABLE: 'fail-write=5'})
         check('a failed publication exits 1', result.returncode == 1,
               result.stdout[-400:] + result.stderr[-400:])
         check('a failed publication leaves no closure file behind',
@@ -1111,8 +1133,7 @@ def main() -> int:
               not (publisher_failure / data_relative).exists())
         check('a failed publication records status 1, not 3',
               'STOP: recover' not in result.stderr, result.stderr[-300:])
-        publisher.write_text(original_publisher)
-        result = run_writer(fixture_root, publisher_failure, launcher_dir,
+        result = run_writer(fixture_root, publisher_failure, pin_dir,
                             ['v0.0.1', '--review-determination', fixture_module.REVIEWED_ON,
                              '--reviewer', fixture_module.REVIEWER])
         check('a retry after a restored failure succeeds', result.returncode == 0,
@@ -1123,27 +1144,31 @@ def main() -> int:
         print('undecided recovery')
         recovery_tree = tree(root / 'repo-recovery')
         shutil.copytree(data, recovery_tree / data_relative)
-        publisher = recovery_tree / 'script/build/transactional-publish.sh'
-        source = truncate_then_fail(publisher.read_text())
-        publisher.write_text(break_rollback(source))
+        # Destination 5 fails its publication write, so there is a restore to make, and
+        # destination 0 refuses its restore, so the rollback is genuinely incomplete.
         before_recovery = recovery_material()
-        result = run_writer(fixture_root, recovery_tree, launcher_dir,
+        result = run_writer(fixture_root, recovery_tree, pin_dir,
                             ['v0.0.3', '--review-determination', '2026-02-07',
-                             '--reviewer', 'third-reviewer'])
+                             '--reviewer', 'third-reviewer'],
+                            {SEAMS_VARIABLE: 'fail-write=5,fail-restore=0'})
         output = result.stdout + result.stderr
         check('an incomplete rollback exits 3', result.returncode == 3, output[-600:])
         retained = recovery_material() - before_recovery
-        check('the incomplete rollback retains its work directory',
-              len(retained) == 1, f'({sorted(retained)})')
-        if retained:
-            work_directory = Path(retained.pop())
-            check('the retained directory carries recovery.json',
-                  (work_directory / 'recovery.json').is_file())
-            check('the retained directory carries the backup transaction',
-                  (work_directory / 'publish-backup').is_dir())
+        # Two directories are retained: the publication's own work directory, which holds
+        # the record and the numbered backups, and the invocation scratch beside it. The
+        # STOP sentence names both (plan D4).
+        record_holder = [path for path in retained
+                         if (Path(path) / 'recovery.json').is_file()]
+        check('the incomplete rollback retains its publication work directory',
+              len(record_holder) == 1, f'({sorted(retained)})')
+        if record_holder:
+            work_directory = Path(record_holder[0])
+            check('the retained directory carries the transaction backups',
+                  (work_directory / 'backup').is_dir())
             check('the writer prints the recovery instruction',
                   'STOP: recover' in output)
-            remove_tree(work_directory)
+        for path in retained:
+            remove_tree(path)
 
         # --- signal during staging ---------------------------------------------
         print('signal during staging')
@@ -1151,72 +1176,93 @@ def main() -> int:
         shutil.copytree(data, interrupted / data_relative)
         before = snapshot(interrupted / data_relative)
         before_recovery = recovery_material()
-        env = environment(fixture_root, interrupted, launcher_dir,
-                          {'FIXTURE_SLOW_STAGE': '6'})
-        process = subprocess.Popen([BASH, str(interrupted / WRITER), 'v0.0.3'],
-                                   cwd=str(interrupted), env=env,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        deadline = time.monotonic() + 60
-        while time.monotonic() < deadline:
-            time.sleep(0.5)
-            staged = list(Path(tempfile.gettempdir()).glob('upgrade-gopls.*')) \
-                if not before_recovery else \
-                [path for path in recovery_material() - before_recovery]
-            if staged:
-                break
-        verdict = send_signal(root, process.pid)
-        out, err = process.communicate(timeout=180)
+        # The proxy holds one module object the staged release asks for, so the signal is
+        # delivered to a run that is provably still staging: no timer, no sleep.
+        held = fixture_root.proxy.hold(fixture_module.ROOT, 'v0.0.3', 'zip')
+        process, out_path, err_path = start_writer(fixture_root, interrupted, pin_dir,
+                                                   ['v0.0.3'], 'staging')
+        try:
+            check('the proxy held a module object the staging writer asked for',
+                  held.wait(bound=120), f'({held.path})')
+            verdict = send_signal(root, process.pid)
+            held.release()
+            status, out, err = finished(process, out_path, err_path)
+        finally:
+            held.release()
         check('the supervisor delivered SIGTERM to the writer it owns', verdict == 'sent',
               verdict)
-        check('a signal during staging exits 143', process.returncode == 143,
-              f'(status {process.returncode}) {out[-300:]} {err[-300:]}')
+        check('a signal during staging exits 143', status == 143,
+              f'(status {status}) {out[-300:]} {err[-300:]}')
         check('a signal during staging changes no committed byte',
               snapshot(interrupted / data_relative) == before)
         check('a signal during staging removes the work directory',
               not (recovery_material() - before_recovery), '(retained work)')
 
-        # --- signal during publication ----------------------------------------
-        print('signal during publication')
-        publishing = tree(root / 'repo-signal-publish')
-        shutil.copytree(data, publishing / data_relative)
-        publisher = publishing / 'script/build/transactional-publish.sh'
-        publisher.write_text(slow_publication(publisher.read_text()))
-        dockerfile_before = (publishing / dockerfile_relative).read_bytes()
-        before = snapshot(publishing / data_relative)
-        marker = root / 'publishing.marker'
+        # --- signal mid-copy (R13c) -------------------------------------------
+        print('signal mid-copy (R13c)')
+        midcopy = tree(root / 'repo-signal-copy')
+        shutil.copytree(data, midcopy / data_relative)
+        dockerfile_before = (midcopy / dockerfile_relative).read_bytes()
         before_recovery = recovery_material()
-        env = environment(fixture_root, publishing, launcher_dir,
-                          {'FIXTURE_PUBLISH_MARKER': str(marker)})
-        process = subprocess.Popen([BASH, str(publishing / WRITER), 'v0.0.3',
-                                    '--review-determination', '2026-03-06',
-                                    '--reviewer', 'signal-reviewer'],
-                                   cwd=str(publishing), env=env,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        deadline = time.monotonic() + 120
-        while time.monotonic() < deadline and not marker.exists():
-            time.sleep(0.5)
-        check('the writer reached the publication phase', marker.exists())
+        # The fixture's own publish window: destination 2 is being copied when the seam
+        # blocks, so the signal lands between two copies of a partial publication.
+        process, out_path, err_path = start_writer(
+            fixture_root, midcopy, pin_dir,
+            ['v0.0.3', '--review-determination', '2026-03-06',
+             '--reviewer', 'signal-reviewer'], 'r13c',
+            {SEAMS_VARIABLE: 'pause-at=publish:2'})
+        check('the writer reached the copy of destination 2',
+              await_output(err_path, f'{PAUSED} publish:2'))
         verdict = send_signal(root, process.pid)
-        out, err = process.communicate(timeout=240)
+        status, out, err = finished(process, out_path, err_path)
         output = out + err
         check('the supervisor delivered SIGTERM to the writer it owns', verdict == 'sent',
               verdict)
+        check('a signal mid-copy exits 143', status == 143,
+              f'(status {status}) {output[-600:]}')
+        check('a signal mid-copy restores every source',
+              digests(midcopy / data_relative) == digests(data)
+              and (midcopy / dockerfile_relative).read_bytes() == dockerfile_before,
+              output[-600:])
         retained = recovery_material() - before_recovery
-        if process.returncode == 143:
-            check('a signal during publication restores every source',
-                  snapshot(publishing / data_relative) == before
-                  and (publishing / dockerfile_relative).read_bytes() == dockerfile_before,
-                  output[-600:])
-            check('a restored publication interruption retains its recovery material',
-                  bool(retained), f'({sorted(retained)})')
-        else:
-            check('a signal during publication either restores (143) or reports 3',
-                  process.returncode == 3, f'(status {process.returncode}) {output[-600:]}')
-            check('an undecided publication retains recovery.json',
-                  any((Path(path) / 'recovery.json').is_file() for path in retained),
-                  f'({sorted(retained)})')
-            check('an undecided publication prints the recovery instruction',
-                  'STOP: recover' in output, output[-400:])
+        check('a restored interruption retains its numbered backups',
+              any((Path(path) / 'backup').is_dir() for path in retained),
+              f'({sorted(retained)})')
+        check('a restored interruption tells the maintainer to recover',
+              'STOP: recover' in output, output[-400:])
+        for path in retained:
+            remove_tree(path)
+
+        # --- signal after the copies, before the outcome (R13d) ----------------
+        print('signal after the copies, before the outcome (R13d)')
+        publishing = tree(root / 'repo-signal-publish')
+        shutil.copytree(data, publishing / data_relative)
+        before_recovery = recovery_material()
+        process, out_path, err_path = start_writer(
+            fixture_root, publishing, pin_dir,
+            ['v0.0.3', '--review-determination', '2026-03-06',
+             '--reviewer', 'signal-reviewer'], 'r13d',
+            {SEAMS_VARIABLE: 'pause-at=returned'})
+        check('the writer copied every destination',
+              await_output(err_path, f'{PAUSED} returned'))
+        verdict = send_signal(root, process.pid)
+        status, out, err = finished(process, out_path, err_path)
+        output = out + err
+        check('the supervisor delivered SIGTERM to the writer it owns', verdict == 'sent',
+              verdict)
+        check('a signal after the copies reports the undecided status 3', status == 3,
+              f'(status {status}) {output[-600:]}')
+        check('an undecided publication leaves the staged bytes published',
+              sorted(path.name for path in (publishing / data_relative).iterdir())
+              == ['THIRD_PARTY_LICENSES', 'go.mod', 'go.sum', 'gopls.go.mod', 'pin.json']
+              and 'ARG GOPLS_VERSION=v0.0.3'
+              in (publishing / dockerfile_relative).read_text(), output[-400:])
+        retained = recovery_material() - before_recovery
+        check('an undecided publication retains recovery.json',
+              any((Path(path) / 'recovery.json').is_file() for path in retained),
+              f'({sorted(retained)})')
+        check('an undecided publication prints the recovery instruction',
+              'STOP: recover' in output, output[-400:])
         for path in retained:
             remove_tree(path)
 
@@ -1225,7 +1271,7 @@ def main() -> int:
         proposal_tree = tree(root / 'repo-proposal')
         shutil.copytree(data, proposal_tree / data_relative)
         before = snapshot(proposal_tree / data_relative)
-        result = run_writer(fixture_root, proposal_tree, launcher_dir, ['v0.0.3'])
+        result = run_writer(fixture_root, proposal_tree, pin_dir, ['v0.0.3'])
         output = result.stdout + result.stderr
         check('a renewal refusal exits 1', result.returncode == 1, output[-400:])
         kept = retained_proposal(result)
@@ -1259,7 +1305,7 @@ def main() -> int:
         if kept is None:
             check('a retained proposal was available to bind', False)
         else:
-            result = run_writer(fixture_root, proposal_tree, launcher_dir,
+            result = run_writer(fixture_root, proposal_tree, pin_dir,
                                 ['v0.0.3', '--review-determination', '2026-03-01',
                                  '--reviewer', 'binder', '--proposal', str(kept)])
             check('an approved run bound to the proposal publishes (status 0)',
@@ -1272,7 +1318,7 @@ def main() -> int:
         unchanged_tree = tree(root / 'repo-proposal-invalid')
         shutil.copytree(data, unchanged_tree / data_relative)
         before = snapshot(unchanged_tree / data_relative)
-        result = run_writer(fixture_root, unchanged_tree, launcher_dir,
+        result = run_writer(fixture_root, unchanged_tree, pin_dir,
                             ['v0.0.1', '--review-determination', fixture_module.REVIEWED_ON,
                              '--reviewer', fixture_module.REVIEWER,
                              '--proposal', str(root / 'no-such-proposal')])
@@ -1283,7 +1329,7 @@ def main() -> int:
               snapshot(unchanged_tree / data_relative) == before)
         empty = root / 'empty-proposal'
         empty.mkdir(parents=True, exist_ok=True)
-        result = run_writer(fixture_root, unchanged_tree, launcher_dir,
+        result = run_writer(fixture_root, unchanged_tree, pin_dir,
                             ['v0.0.1', '--review-determination', fixture_module.REVIEWED_ON,
                              '--reviewer', fixture_module.REVIEWER, '--proposal', str(empty)])
         check('a directory that is not a retained proposal is refused',
@@ -1294,7 +1340,7 @@ def main() -> int:
         print('renewal refused when the proposal changed')
         drifted_tree = tree(root / 'repo-proposal-drift')
         shutil.copytree(data, drifted_tree / data_relative)
-        result = run_writer(fixture_root, drifted_tree, launcher_dir, ['v0.0.3'])
+        result = run_writer(fixture_root, drifted_tree, pin_dir, ['v0.0.3'])
         kept = retained_proposal(result)
         check('a second proposal was retained', kept is not None, (result.stdout
                                                                   + result.stderr)[-400:])
@@ -1302,7 +1348,7 @@ def main() -> int:
             go_sum = kept / 'gopls-closure' / 'go.sum'
             go_sum.write_bytes(go_sum.read_bytes() + b'\n')
             before = snapshot(drifted_tree / data_relative)
-            result = run_writer(fixture_root, drifted_tree, launcher_dir,
+            result = run_writer(fixture_root, drifted_tree, pin_dir,
                                 ['v0.0.3', '--review-determination', '2026-03-02',
                                  '--reviewer', 'binder', '--proposal', str(kept)])
             check('a changed proposal is refused before publication',
@@ -1317,7 +1363,7 @@ def main() -> int:
         # proposal a human reviews and of the binding. A fresh proposal is retained
         # for this control so only the Dockerfile differs from the reviewed bytes.
         print('a changed Dockerfile in the proposal')
-        result = run_writer(fixture_root, drifted_tree, launcher_dir, ['v0.0.3'])
+        result = run_writer(fixture_root, drifted_tree, pin_dir, ['v0.0.3'])
         kept = retained_proposal(result)
         check('a proposal was retained for the Dockerfile control', kept is not None,
               (result.stdout + result.stderr)[-400:])
@@ -1326,7 +1372,7 @@ def main() -> int:
                 (kept / 'Dockerfile').read_text().replace('ARG GOPLS_VERSION=v0.0.3',
                                                           'ARG GOPLS_VERSION=v0.0.3 '))
             before = snapshot(drifted_tree / data_relative)
-            result = run_writer(fixture_root, drifted_tree, launcher_dir,
+            result = run_writer(fixture_root, drifted_tree, pin_dir,
                                 ['v0.0.3', '--review-determination', '2026-03-02',
                                  '--reviewer', 'binder', '--proposal', str(kept)])
             check('a changed Dockerfile in the proposal is refused',
@@ -1342,18 +1388,18 @@ def main() -> int:
         notice_tree = tree(root / 'repo-notice')
         shutil.copytree(data, notice_tree / data_relative)
         re_notice(notice_tree / data_relative)
-        result = writer_check(fixture_root, notice_tree, launcher_dir)
+        result = writer_check(fixture_root, notice_tree, pin_dir)
         check('the hand-edited notice record still verifies offline',
               result.returncode == 0, result.stderr[-400:])
         before = snapshot(notice_tree / data_relative)
-        result = run_writer(fixture_root, notice_tree, launcher_dir, ['v0.0.1'])
+        result = run_writer(fixture_root, notice_tree, pin_dir, ['v0.0.1'])
         check('a notice-identity change with unchanged sums requires renewal',
               result.returncode == 1
               and 'requires renewed review' in result.stdout + result.stderr,
               (result.stdout + result.stderr)[-400:])
         check('the notice renewal refusal changed no committed byte',
               snapshot(notice_tree / data_relative) == before)
-        result = run_writer(fixture_root, notice_tree, launcher_dir,
+        result = run_writer(fixture_root, notice_tree, pin_dir,
                             ['v0.0.1', '--review-determination', '2026-03-03',
                              '--reviewer', 'notice-reviewer'])
         check('an explicit renewal of the notice change publishes', result.returncode == 0,
@@ -1369,67 +1415,47 @@ def main() -> int:
         print('same sums: signature inventory change')
         inventory_tree = tree(root / 'repo-inventory-change')
         shutil.copytree(data, inventory_tree / data_relative)
-        add_inventory_record(inventory_tree / 'examples/layers/go-dev/gopls_closure.py')
+        reviewed_inventory = add_inventory_record(inventory_tree / data_relative)
         before = snapshot(inventory_tree / data_relative)
-        result = run_writer(fixture_root, inventory_tree, launcher_dir, ['v0.0.1'])
+        result = run_writer(fixture_root, inventory_tree, pin_dir, ['v0.0.1'])
         output = result.stdout + result.stderr
-        # The old record must still load (S2): the refusal has to be the renewal
-        # rule, not "partial or unrecognized data".
-        check('a source inventory change keeps the old record loadable',
+        # The mutated record must still load: the refusal has to be the renewal rule, not
+        # "partial or unrecognized data".
+        check('a record carrying an unreviewed signature keeps the record loadable',
               'partial or unrecognized' not in output, output[-400:])
         check('a signature inventory change with unchanged sums requires renewal',
               result.returncode == 1 and 'requires renewed review' in output, output[-400:])
         check('the inventory refusal changed no committed byte',
               snapshot(inventory_tree / data_relative) == before)
-        result = run_writer(fixture_root, inventory_tree, launcher_dir,
+        result = run_writer(fixture_root, inventory_tree, pin_dir,
                             ['v0.0.1', '--review-determination', '2026-03-04',
                              '--reviewer', 'inventory-reviewer'])
-        check('an explicit renewal of the inventory change publishes',
-              result.returncode == 0, result.stdout[-600:] + result.stderr[-400:])
+        check('a renewal publishes over the inventory drift', result.returncode == 0,
+              result.stdout[-600:] + result.stderr[-400:])
         document = json.loads((inventory_tree / data_relative / 'pin.json').read_text())
-        check('the renewed record carries the new inventory record',
-              [record['path'] for record
-               in document['authentication']['known_vcs_signatures']]
-              == ['example.test/dep'], str(document['authentication']
-                                           ['known_vcs_signatures'])[:400])
+        # The inventory is the writer's own reviewed projection, compiled into it: a
+        # renewal cannot adopt a record the writer does not carry, so the published
+        # record drops it (ADR 0017: the reviewed scope is code, not an input file).
+        check('the renewal cannot adopt an inventory record the writer does not carry',
+              document['authentication']['known_vcs_signatures'] == reviewed_inventory,
+              str(document['authentication']['known_vcs_signatures'])[:400])
 
         print('same sums: policy change')
         policy_tree = tree(root / 'repo-policy-change')
         shutil.copytree(data, policy_tree / data_relative)
-        revise_policy(policy_tree / 'examples/layers/go-dev/gopls_closure.py')
+        revise_policy(policy_tree / data_relative)
         before = snapshot(policy_tree / data_relative)
-        result = run_writer(fixture_root, policy_tree, launcher_dir, ['v0.0.1'])
+        result = run_writer(fixture_root, policy_tree, pin_dir, ['v0.0.1'])
         output = result.stdout + result.stderr
-        check('a source policy change keeps the old record loadable',
-              'partial or unrecognized' not in output, output[-400:])
-        check('a policy change with unchanged sums requires renewal',
-              result.returncode == 1 and 'requires renewed review' in output, output[-400:])
+        # A policy is one of the writer's own reviewed constants (`closure`'s
+        # `SupportedSignaturePolicies`), so a record carrying another value is not a
+        # record this writer loads: the preflight refuses it before anything is staged.
+        # A policy change is a code and ADR change, never a renewal over a record.
+        check('a record with an unsupported policy is refused before staging',
+              result.returncode == 1
+              and 'partial or unrecognized' in output, output[-400:])
         check('the policy refusal changed no committed byte',
               snapshot(policy_tree / data_relative) == before)
-        result = run_writer(fixture_root, policy_tree, launcher_dir,
-                            ['v0.0.1', '--review-determination', '2026-03-05',
-                             '--reviewer', 'policy-reviewer'])
-        check('an explicit renewal of the policy change publishes',
-              result.returncode == 0, result.stdout[-600:] + result.stderr[-400:])
-        document = json.loads((policy_tree / data_relative / 'pin.json').read_text())
-        check('the renewed record carries the new policy',
-              document['authentication']['vcs_signature_policy']
-              == 'inventoried-not-used-for-module-content-v2')
-
-        # --- Go-only bump -----------------------------------------------------
-        # The carry predicate itself is asserted here; an integration case is not
-        # available, and that is a property of the design rather than a gap: the
-        # build-info settings tripwire is keyed on the reviewed map, so a compiler
-        # whose settings differ needs a deliberate code/ADR change before any writer
-        # run can accept it. Whether the case below can prove that is measured first.
-        print('Go-only bump')
-        carried = updater_carried(fixture_root, launcher_dir, root)
-        check('a Go-only bump carries the review (unit-level carry predicate)',
-              carried is True, f'({carried})')
-        print('  note: the carry predicate is asserted here; there is no *positive* writer '
-              'integration case, because a compiler whose reviewed build settings differ '
-              'needs a deliberate code change (ADR 0008). The case below proves that is '
-              'what blocks it, when the second compiler actually has different settings.')
 
         print('settings classifier')
         model = fixture_module.model
@@ -1481,8 +1507,12 @@ def main() -> int:
                     f'ARG GO_VERSION={alternate_version}\nFROM fixture\n'
                     'ARG GOPLS_VERSION=v0.0.1\n')
                 before = snapshot(second / data_relative)
-                result = run_writer(fixture_root, second, launcher_dir, ['v0.0.1'],
-                                    {'FIXTURE_GO_ROOT': str(alternate_root)})
+                # The writer resolves `go` from the tree's PATH and holds it to the
+                # Dockerfile's slot, so the second compiler is the one the run finds.
+                result = run_writer(
+                    fixture_root, second, pin_dir, ['v0.0.1'],
+                    {'PATH': f'{alternate_root / "bin"}:'
+                             f'{writer_path(go_root, pin_dir)}'})
                 output = result.stdout + result.stderr
                 check(f'a second real compiler (go{alternate_version}) is refused by the '
                       'reviewed build settings',

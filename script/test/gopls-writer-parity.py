@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
-"""The differential over the gopls *writer*: `avm-pin gopls-upgrade` against
-`script/dev/upgrade-gopls.sh` (#253 step 7; #254 deletes this file with the oracle half).
+"""The differential over the gopls *writer*: `avm-pin gopls-upgrade`, run through its
+launcher `script/dev/upgrade-gopls.sh`, against the frozen shell writer that launcher
+replaced (#253 step 7; step 8 moved the Go side onto the launcher; #254 deletes this file
+with the oracle half).
+
+The Go side is the path a maintainer runs: `/bin/bash <tree>/script/dev/upgrade-gopls.sh`,
+whose only child is the fixture `avm-pin` the tree's PATH resolves. The launcher is part of
+the subject, not scaffolding around it.
 
 What is compared, and what the comparison can fail on. Per row, both writers run over the
 same scratch checkout, built by one function from the same committed bytes, and the suite
@@ -935,16 +941,14 @@ class Context:
             previous = source[-1].side(side)
             shutil.copytree(previous.root, root)
         else:
-            sources = wt.oracle_sources() if side == 'oracle' else {}
+            # The oracle side carries the frozen shell writer and its two modules; the Go
+            # side carries this checkout's launcher, which is the only writer file it has.
+            sources = wt.oracle_sources() if side == 'oracle' else None
             wt.repository(root, sources=sources, go_version=fixture_module.PINNED_GO)
-            if side == 'go':
-                destination = root / wt.AVM_PIN_SH
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(REPOSITORY_ROOT / wt.AVM_PIN_SH, destination)
         # A row that starts from another row's result starts from its *settled* tree: the
         # patch a fault row installed is that row's, not the next one's (R11 copies R10's
         # tree, and R10 patched the publisher).
-        self.reset_patched_files(root)
+        self.reset_patched_files(root, side)
         tmpdir.mkdir(parents=True, exist_ok=True)
         return Run(side, root=root, tmpdir=tmpdir, status=0, stdout='', stderr='',
                    tree_before={}, tree_after={}, tmp_before={}, tmp_after={},
@@ -1035,7 +1039,7 @@ class Context:
         tmpdir = self.tmpdir(row, 'oracle', label, case)
         tree_before = wt.entries(root)
         tmp_before = wt.declared_tmpdir(tmpdir, SCRATCH_PREFIXES) if tmpdir.is_dir() else {}
-        self.reset_patched_files(root)
+        self.reset_patched_files(root, 'oracle')
         patch = case.get('patch', row.patch)
         if patch is not None:
             self.install_patch(row, root, patch)
@@ -1050,7 +1054,7 @@ class Context:
         path = wt.writer_path(self.go_root, self.launcher)
         env = wt.environment(tree_root=root, go_root=self.go_root,
                              proxy_url=self.proxy.url(),
-                             go_version=fixture_module.PINNED_GO, launcher_dir=self.launcher,
+                             go_version=fixture_module.PINNED_GO, program_dir=self.launcher,
                              extra={'PATH': path, 'TMPDIR': str(tmpdir),
                                     'FIXTURE_PAUSE_MARKER': str(marker),
                                     'FIXTURE_PAUSE_FIFO': str(fifo),
@@ -1077,6 +1081,7 @@ class Context:
     def run_go(self, row: Row, seed: Run, arguments: list[str], label: str,
                case: dict) -> Run:
         root = seed.root
+        self.reset_patched_files(root, 'go')
         tmpdir = self.tmpdir(row, 'go', label, case)
         tree_before = wt.entries(root)
         tmp_before = wt.declared_tmpdir(tmpdir, SCRATCH_PREFIXES) if tmpdir.is_dir() else {}
@@ -1089,11 +1094,10 @@ class Context:
         seams.append(f'capture={capture}')
         env = wt.environment(tree_root=root, go_root=self.go_root,
                              proxy_url=self.proxy.url(),
-                             go_version=fixture_module.PINNED_GO, launcher_dir=self.launcher,
+                             go_version=fixture_module.PINNED_GO, program_dir=self.launcher,
                              extra={'PATH': f'{pin_dir}:'
                                             f'{wt.writer_path(self.go_root, self.launcher)}',
                                     'TMPDIR': str(tmpdir),
-                                    'AVM_PIN_FIXTURE_GOPLS_PROXY': self.proxy.url(),
                                     'AVM_PIN_FIXTURE_SEAMS': ','.join(seams),
                                     'AVM_PIN_FIXTURE_CHILDREN': str(children),
                                     'AVM_PIN_FIXTURE_PAUSE_MARKER': str(marker),
@@ -1111,8 +1115,10 @@ class Context:
         # its own hold and its own mutation (one hold per request; `hold()` installs one).
         hold = self.proxy.hold(*row.hold) if row.hold is not None else None
         mutate = row.mutate(root) if row.mutate is not None else None
+        # The Go side goes through the launcher a maintainer runs, not the fixture binary:
+        # the launcher is what step 8 cut over, so the differential has to hold it too.
         status, stdout, stderr = self.spawn(
-            [resolved.stdout.strip(), 'gopls-upgrade', '--root', str(root), *arguments],
+            ['/bin/bash', str(root / wt.WRITER), *arguments],
             cwd=root, env=env, marker=marker, hold=hold, release_fifo=None, row=row,
             label=label, side='go', umask=row.umask, mutate=mutate)
         logged = read_lines(children)
@@ -1284,18 +1290,20 @@ class Context:
             return None, out, err
         return process.returncode, out, err
 
-    def reset_patched_files(self, root: pathlib.Path) -> None:
-        """Put every patchable file back to the bytes this row starts from.
+    def reset_patched_files(self, root: pathlib.Path, side: str) -> None:
+        """Put every patchable file back to the bytes this side's row starts from.
 
         A row's second leg runs on the same checkout as its first, so a fault installed for
-        one leg must not leak into the next: the copy is reset from the oracle (or the
-        committed shared file) before every run, and then the case's own patch is applied.
+        one leg must not leak into the next: each writer file is reset from the same source
+        the tree was built from -- the frozen oracle for the oracle side, this checkout's
+        launcher for the Go side -- and then the case's own patch is applied.
         """
-        for relative in (wt.WRITER, wt.STAGER, wt.MODEL):
-            # Only where the file belongs: the Go tree carries no shell writer, and
-            # creating one would be a path the two sides do not share.
+        sources = wt.oracle_sources() if side == 'oracle' else wt.live_sources()
+        for relative, origin in sources.items():
+            # Only where the file belongs: the Go tree carries the launcher and no shell
+            # writer, and creating one would be a path the two sides do not share.
             if (root / relative).exists():
-                shutil.copy2(wt.ORACLE / pathlib.Path(relative).name, root / relative)
+                shutil.copy2(origin, root / relative)
         shutil.copy2(REPOSITORY_ROOT / wt.PUBLISHER, root / wt.PUBLISHER)
 
     def install_patch(self, row: Row, root: pathlib.Path, name: str) -> None:
@@ -1332,7 +1340,9 @@ def path_without(workspace: pathlib.Path, go_root: pathlib.Path, omitted: str) -
     directory = workspace / 'shims' / f'no-{omitted}'
     directory.mkdir(parents=True, exist_ok=True)
     search = ':'.join(wt.BASE_WRITER_PATH)
-    for tool in wt.WRITER_TOOLS:
+    # The oracle's shell writer starts these; the Go writer's own program list is a
+    # different question (and `--check` starts nothing at all).
+    for tool in wt.ORACLE_WRITER_TOOLS:
         if tool == omitted:
             continue
         resolved = shutil.which(tool, path=search)
@@ -2437,7 +2447,8 @@ def supervise(go_root: pathlib.Path, workspace: pathlib.Path) -> int:
     wt.write_launcher(launcher)
     # Before any child exists: this is the witness a Linux second pass is judged by.
     confinement.record_supervisor(root)
-    tools = wt.resolved_writer_tools(wt.writer_path(go_root, launcher))
+    tools = wt.resolved_writer_tools(wt.writer_path(go_root, launcher),
+                                     wt.ORACLE_WRITER_TOOLS + wt.WRITER_TOOLS)
     (root / wt.WRITER_TOOLS_FILE).write_text(json.dumps(tools) + '\n')
     (root / wt.UNLISTED_BINARY_FILE).write_text(
         json.dumps({'path': wt.resolve_unlisted_binary(tools)}) + '\n')
@@ -2523,11 +2534,7 @@ def run_inside(go_root: pathlib.Path, root: pathlib.Path, workspace: pathlib.Pat
 def run_suite(go_root: pathlib.Path, root: pathlib.Path, workspace: pathlib.Path,
               binary: pathlib.Path) -> int:
     pin_dir = workspace / 'pin'
-    pin_dir.mkdir(parents=True, exist_ok=True)
-    link = pin_dir / 'avm-pin'
-    if link.exists() or link.is_symlink():
-        link.unlink()
-    link.symlink_to(binary)
+    wt.write_pin_directory(pin_dir, binary)
     fixture = fixture_module.build(workspace / 'fixture', go_root)
     context = Context(go_root=go_root, workspace=workspace, proxy=fixture.proxy,
                       binary=binary, supervisor_root=root, launcher=root / 'bin')
