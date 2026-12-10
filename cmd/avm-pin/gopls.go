@@ -2,9 +2,9 @@ package main
 
 // `avm-pin gopls`: the maintainer writer for the go-dev example's committed gopls
 // closure (#252, slice 4a of #188). It resolves one exact release with the pinned Go,
-// cross-builds both Linux targets offline, and writes a candidate directory; the
-// publisher that copies it into the checkout is still script/dev/upgrade-gopls.sh
-// (slice 4b), so this verb publishes nothing.
+// cross-builds both Linux targets offline, and writes a candidate directory; it
+// publishes nothing itself. Since #253 the publisher is `avm-pin gopls-upgrade`, and
+// script/dev/upgrade-gopls.sh is that verb's launcher.
 //
 // The rules are not here. They are in the layer's own `closure` package, which the
 // image's helper compiles and this binary imports through the root go.mod replace, so
@@ -13,7 +13,7 @@ package main
 // internal/goplsstage.
 //
 // The diagnostic prefix is frozen at `gopls-closure-update: `, the prefix of the
-// Python stager this ports: the shell wrapper and both suites match it.
+// Python stager this ports: both writer suites match it.
 
 import (
 	"context"

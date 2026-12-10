@@ -11,13 +11,13 @@
 // resolution the image may never perform — `go get -tool`, `mod download`, `mod
 // edit`, `mod tidy`, `mod verify` — plus the proposal that a human reviews.
 //
-// Publication is not in this slice: the stable shell writer
-// (`script/dev/upgrade-gopls.sh`) remains the only publisher of the checkout until
-// #253, and everything this package writes is under the caller's `--out` plus an
+// Publication is not in this package. Since #253 it is `avm-pin gopls-upgrade`
+// (internal/goplswriter), and `script/dev/upgrade-gopls.sh` is that verb's launcher;
+// everything this package writes is under the caller's `--out` plus an
 // invocation-owned scratch tree it removes. The Python stager
-// (`script/dev/gopls-closure-update.py`) stays live as the oracle; the differential
-// in script/test/gopls-stage-parity.py compares the two over the same fixture, and
-// script/test/gopls-closure-maintenance.py keeps driving the shell writer.
+// (`script/dev/gopls-closure-update.py`) is a host-only oracle for the differentials
+// (script/test/gopls-stage-parity.py, gopls-writer-parity.py) and is deleted by #254;
+// script/test/gopls-closure-maintenance.py drives the Go writer.
 //
 // # Rule table
 //

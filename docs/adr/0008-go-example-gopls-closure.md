@@ -169,11 +169,14 @@ Commit the selection, then let one deep helper compile from it.
   closure proof is the committed selection, both checksum kinds, isolated
   readonly resolution, and exact post-build identity on both Linux targets.
 - Maintenance is `script/dev/upgrade-gopls.sh VERSION [--review-determination
-  YYYY-MM-DD --reviewer NAME]` plus its stager. Since #252 the stager's replacement is
-  `avm-pin gopls stage`, which resolves through the layer's own `closure` package and
-  compiles both Linux targets through the image's `install.Build`; the shell publisher
-  keeps calling the Python stager until #253, so the two run side by side and
-  `script/test/gopls-stage-parity.py` compares them over the synthetic fixture (status,
+  YYYY-MM-DD --reviewer NAME]`, which since #253 is a launcher: it locates
+  `avm-pin gopls-upgrade` and hands the run to it. That verb owns the grammar, the
+  preflight, the in-process staging call, the proposal bind, the no-op decision and the
+  publication, and it starts no program but the resolved `go`. #252 had already
+  replaced the stager with `avm-pin gopls stage`, which resolves through the layer's
+  own `closure` package and compiles both Linux targets through the image's
+  `install.Build`; while both engines ran,
+  `script/test/gopls-stage-parity.py` compared them over the synthetic fixture (status,
   stdout/stderr, and every written file's bytes and mode) and, with `--same-release`,
   over the reviewed `v0.23.0` with the real proxy. That run reproduced all six committed
   paths byte for byte from the Go writer, including `pin.json`, so the record's renderer
@@ -182,7 +185,9 @@ Commit the selection, then let one deep helper compile from it.
   the one shape the two would spell differently. The stage-time rules themselves are
   unchanged: the writer's own resolution commands stay out of the layer, and the
   Python stager's `check`/`current`/`compare` are thin projections over the same loader.
-  The next slice (#253) moves publication; nothing in #252 writes the checkout.
+  The Python writer lives on only as the differential's oracle
+  (`script/test/fixtures/gopls-closure/oracle/`) and is deleted by #254;
+  `script/test/gopls-closure-maintenance.py` drives the Go writer.
   The stager regenerates the graph and sums with the layer's **pinned Go**
   (`GOTOOLCHAIN=go<GO_VERSION>`, asserted via `go env GOVERSION`), fetches and
   log-verifies every new sum under the explicit key, cross-builds both Linux

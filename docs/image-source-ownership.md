@@ -558,12 +558,13 @@ modules and sums before publishing anything. `GoCommand` is closed to four
 members, so a graph or checksum refresh is not expressible at build time.
 Decision and rejected alternatives: [ADR 0008](adr/0008-go-example-gopls-closure.md).
 
-Only `script/dev/upgrade-gopls.sh` (with `script/dev/gopls-closure-update.py`)
-writes these files, on a maintainer host (it refuses `GITHUB_ACTIONS=true`). It
-stages the whole two-architecture closure with the layer's pinned Go, verifies
-every new sum through the checksum database, cross-builds both Linux targets from
-the staged files with `GOPROXY=off`, and publishes the five closure files plus
-the Dockerfile `ARG GOPLS_VERSION` assertion as one transaction:
+Only the gopls writer — `avm-pin gopls-upgrade`, reached through
+`script/dev/upgrade-gopls.sh` — writes these files, on a maintainer host (it
+refuses `GITHUB_ACTIONS=true`). It stages the whole two-architecture closure with
+the layer's pinned Go, verifies every new sum through the checksum database,
+cross-builds both Linux targets from the staged files with `GOPROXY=off`, and
+publishes the five closure files plus the Dockerfile `ARG GOPLS_VERSION` assertion
+as one transaction:
 
 ```bash
 bash script/dev/upgrade-gopls.sh v0.23.0 \
