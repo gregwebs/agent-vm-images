@@ -1,0 +1,237 @@
+{
+  "CI refuses before any child": {
+    "module_objects": null,
+    "refusal_line": "gopls-closure-update: refusing stage in GitHub Actions; pin maintenance is maintainer-host work",
+    "status": 2,
+    "tree": null
+  },
+  "a compiler the host does not have asks for its toolchain": {
+    "module_objects": null,
+    "refusal_line": "gopls-closure-update: go env GOVERSION failed (status 1): go: downloading go1.28.0 (darwin/arm64)",
+    "status": 1,
+    "tree": null
+  },
+  "a graph change with a dated review": {
+    "module_objects": [
+      "/example.test/!u!p!p!e!r/@v/v1.0.0.mod",
+      "/example.test/!u!p!p!e!r/@v/v1.0.0.zip",
+      "/example.test/dep/@v/v1.2.0.mod",
+      "/example.test/dep/@v/v1.2.0.zip",
+      "/example.test/leaf/@v/v1.0.0.mod",
+      "/example.test/leaf/@v/v1.0.0.zip",
+      "/golang.org/@v/v0.0.3.info",
+      "/golang.org/x/@v/v0.0.3.info",
+      "/golang.org/x/tools/@v/v0.0.3.info",
+      "/golang.org/x/tools/gopls/@v/v0.0.3.info",
+      "/golang.org/x/tools/gopls/@v/v0.0.3.mod",
+      "/golang.org/x/tools/gopls/@v/v0.0.3.zip",
+      "/golang.org/x/tools/gopls/@v/v0.0.7.info",
+      "/golang.org/x/tools/gopls/@v/v0.0.7.mod"
+    ],
+    "refusal_line": null,
+    "status": 0,
+    "tree": {
+      "gopls-closure/": [
+        "dir",
+        "0755"
+      ],
+      "gopls-closure/THIRD_PARTY_LICENSES": [
+        "1c88ed52e667ab49df802b3c493345490025bba1d01556dfdade048f70db2f79",
+        "0644"
+      ],
+      "gopls-closure/go.mod": [
+        "c7e90ea38d0dc6edeb02f984c3ef7b72445b5ded1d2ebf18a0e26a255a84b804",
+        "0644"
+      ],
+      "gopls-closure/go.sum": [
+        "ccb6c5235f7b575b60ece190bcc887ff964b118f1ad4a1ac5f6f4428dcf8ddc7",
+        "0644"
+      ],
+      "gopls-closure/gopls.go.mod": [
+        "49e63f2abace55824c777821df748ef0c1a493113a6667a3ddc0673359d8ceee",
+        "0644"
+      ],
+      "gopls-closure/pin.json": [
+        "38c6f0dafa8e30333ac45b6987473e665f68a5c8246e08fc9b74b0b2253dcf37",
+        "0644"
+      ],
+      "summary.txt": [
+        "125a496fcc31e192d15d148511dd1042cd96fa7f4a38e9e1097a3e45aa5703aa",
+        "0644"
+      ]
+    }
+  },
+  "a graph change without a review retains a proposal": {
+    "module_objects": null,
+    "refusal_line": "gopls-closure-update: gopls: v0.0.1 -> v0.0.3",
+    "status": 1,
+    "tree": {
+      "gopls-closure/": [
+        "dir",
+        "0755"
+      ],
+      "gopls-closure/THIRD_PARTY_LICENSES": [
+        "1c88ed52e667ab49df802b3c493345490025bba1d01556dfdade048f70db2f79",
+        "0644"
+      ],
+      "gopls-closure/go.mod": [
+        "c7e90ea38d0dc6edeb02f984c3ef7b72445b5ded1d2ebf18a0e26a255a84b804",
+        "0644"
+      ],
+      "gopls-closure/go.sum": [
+        "ccb6c5235f7b575b60ece190bcc887ff964b118f1ad4a1ac5f6f4428dcf8ddc7",
+        "0644"
+      ],
+      "gopls-closure/gopls.go.mod": [
+        "49e63f2abace55824c777821df748ef0c1a493113a6667a3ddc0673359d8ceee",
+        "0644"
+      ],
+      "gopls-closure/pin.proposal.json": [
+        "5cd8d220d6927ab3b0da6ed28453b5c34e97a3cd42953ef4fdedd6c22e1acd75",
+        "0644"
+      ]
+    }
+  },
+  "a module whose only notice is nested is an unreviewed layout": {
+    "module_objects": null,
+    "refusal_line": "gopls-closure-update: example.test/dep@v1.4.0: unsupported license layout; review notices and update the ADR/layout policy before staging",
+    "status": 1,
+    "tree": null
+  },
+  "a module without a root notice is an unreviewed layout": {
+    "module_objects": null,
+    "refusal_line": "gopls-closure-update: example.test/dep@v1.3.0: unsupported license layout; review notices and update the ADR/layout policy before staging",
+    "status": 1,
+    "tree": null
+  },
+  "a rerun of the committed release carries the review": {
+    "module_objects": [
+      "/example.test/!u!p!p!e!r/@v/v1.0.0.mod",
+      "/example.test/!u!p!p!e!r/@v/v1.0.0.zip",
+      "/example.test/dep/@v/v1.0.0.mod",
+      "/example.test/dep/@v/v1.0.0.zip",
+      "/example.test/leaf/@v/v1.0.0.mod",
+      "/example.test/leaf/@v/v1.0.0.zip",
+      "/golang.org/@v/v0.0.1.info",
+      "/golang.org/x/@v/v0.0.1.info",
+      "/golang.org/x/tools/@v/v0.0.1.info",
+      "/golang.org/x/tools/gopls/@v/v0.0.1.info",
+      "/golang.org/x/tools/gopls/@v/v0.0.1.mod",
+      "/golang.org/x/tools/gopls/@v/v0.0.1.zip",
+      "/golang.org/x/tools/gopls/@v/v0.0.7.info",
+      "/golang.org/x/tools/gopls/@v/v0.0.7.mod"
+    ],
+    "refusal_line": null,
+    "status": 0,
+    "tree": {
+      "gopls-closure/": [
+        "dir",
+        "0755"
+      ],
+      "gopls-closure/THIRD_PARTY_LICENSES": [
+        "58cb4160576170288075a80c080bbee103e07857429e98ce9390c15480095685",
+        "0644"
+      ],
+      "gopls-closure/go.mod": [
+        "47873d21485692f241828404399f056cf1df42c32aa56d208101313e21b53f5e",
+        "0644"
+      ],
+      "gopls-closure/go.sum": [
+        "5623716ca5b019e83b937e637e71a759aa367ce724deec6b54be9359ed3423f2",
+        "0644"
+      ],
+      "gopls-closure/gopls.go.mod": [
+        "a05a030387ca66a831b34f0086a05bf9abc537b40e6af2384e0ff074420ccaa8",
+        "0644"
+      ],
+      "gopls-closure/pin.json": [
+        "fd79226646120667affdca806182ff63c4cca6ae7f48e453b29d24f242955b4a",
+        "0644"
+      ],
+      "summary.txt": [
+        "e5d107b1aee1432e9e9da8f539c8677bfae684f78eab0914e84a965cd19ec3ec",
+        "0644"
+      ]
+    }
+  },
+  "a withheld module object fails resolution": {
+    "module_objects": null,
+    "refusal_line": "gopls-closure-update: go get -tool failed (status 1): go: downloading golang.org/x/tools/gopls v0.0.3",
+    "status": 1,
+    "tree": null
+  },
+  "an existing --out is refused": {
+    "module_objects": null,
+    "refusal_line": "gopls-closure-update: --out must be a new invocation-owned path: <WS>/cases/an-existing---out-is-refused/out",
+    "status": 1,
+    "tree": null
+  },
+  "first adoption with a dated review": {
+    "module_objects": [
+      "/example.test/!u!p!p!e!r/@v/v1.0.0.mod",
+      "/example.test/!u!p!p!e!r/@v/v1.0.0.zip",
+      "/example.test/dep/@v/v1.0.0.mod",
+      "/example.test/dep/@v/v1.0.0.zip",
+      "/example.test/leaf/@v/v1.0.0.mod",
+      "/example.test/leaf/@v/v1.0.0.zip",
+      "/golang.org/@v/v0.0.1.info",
+      "/golang.org/x/@v/v0.0.1.info",
+      "/golang.org/x/tools/@v/v0.0.1.info",
+      "/golang.org/x/tools/gopls/@v/v0.0.1.info",
+      "/golang.org/x/tools/gopls/@v/v0.0.1.mod",
+      "/golang.org/x/tools/gopls/@v/v0.0.1.zip",
+      "/golang.org/x/tools/gopls/@v/v0.0.7.info",
+      "/golang.org/x/tools/gopls/@v/v0.0.7.mod"
+    ],
+    "refusal_line": null,
+    "status": 0,
+    "tree": {
+      "gopls-closure/": [
+        "dir",
+        "0755"
+      ],
+      "gopls-closure/THIRD_PARTY_LICENSES": [
+        "58cb4160576170288075a80c080bbee103e07857429e98ce9390c15480095685",
+        "0644"
+      ],
+      "gopls-closure/go.mod": [
+        "47873d21485692f241828404399f056cf1df42c32aa56d208101313e21b53f5e",
+        "0644"
+      ],
+      "gopls-closure/go.sum": [
+        "5623716ca5b019e83b937e637e71a759aa367ce724deec6b54be9359ed3423f2",
+        "0644"
+      ],
+      "gopls-closure/gopls.go.mod": [
+        "a05a030387ca66a831b34f0086a05bf9abc537b40e6af2384e0ff074420ccaa8",
+        "0644"
+      ],
+      "gopls-closure/pin.json": [
+        "fd79226646120667affdca806182ff63c4cca6ae7f48e453b29d24f242955b4a",
+        "0644"
+      ],
+      "summary.txt": [
+        "4ac4e842edafaa9ec62ef4050a40f36279eff134518cc2a07ba92ae08172b51d",
+        "0644"
+      ]
+    }
+  },
+  "partial pinned state is refused": {
+    "module_objects": null,
+    "refusal_line": "gopls-closure-update: missing input: pin.json",
+    "status": 1,
+    "tree": null
+  },
+  "the adoption restriction refuses an unknown leaf": {
+    "module_objects": null,
+    "refusal_line": "gopls-closure-update: example.test/leaf is not required by the root module; review required",
+    "status": 1,
+    "tree": null
+  },
+  "the signature inventory refuses a version it has not seen": {
+    "module_objects": null,
+    "refusal_line": "gopls-closure-update: signature inventory needs review for github.com/fsnotify/fsnotify@v1.8.0",
+    "status": 1,
+    "tree": null
+  }
+}

@@ -66,7 +66,9 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import hashlib
 import io
+import json
 import os
 import pathlib
 import shutil
@@ -83,6 +85,13 @@ DOCKERFILE = ROOT / 'examples/layers/go-dev/Dockerfile'
 PYTHON_STAGER = ROOT / 'script/dev/gopls-closure-update.py'
 REGISTER_MODULE = ROOT / 'examples/layers/rust-dev/helper'
 DATA_FILES = ('go.mod', 'go.sum', 'gopls.go.mod', 'pin.json', 'THIRD_PARTY_LICENSES')
+# The last run in which a second implementation still existed. Both constants are fixed on
+# purpose: moving them would claim a comparison that can no longer happen.
+VERIFIED_ON = '2026-12-10'
+VERIFIED_AT = '26c0950'
+FROZEN = FIXTURES / 'frozen-stage.json'
+FROZEN_SUMMARY = (f'frozen: claims about the Go programs, last compared with a second '
+                  f'implementation on {VERIFIED_ON} ({VERIFIED_AT})')
 
 # Floors. Deliberately below today's counts, and above zero by enough that a broken
 # table cannot pass.
@@ -91,6 +100,12 @@ MINIMUM_ACCEPTS = 3
 MINIMUM_REFUSALS = 6
 MINIMUM_COMPARISONS = 25
 
+# `frozen-stage.json`: what the Go stager observed while the comparison was still live.
+# The committed suite only reads it; `--record-frozen` is the throwaway that wrote it once.
+FROZEN_DOCUMENT: dict = {}
+# The one case whose refusal retains the proposal it staged: its tree is frozen too.
+RETAINING_REFUSAL = 'a graph change without a review retains a proposal'
+
 sys.path.insert(0, str(FIXTURES))
 import fixture as fixture_module  # noqa: E402
 import proxy as proxy_module  # noqa: E402,F401 - the fixture builds and owns the listener
@@ -98,10 +113,11 @@ import proxy as proxy_module  # noqa: E402,F401 - the fixture builds and owns th
 Failures: list[str] = []
 
 
-def check(name: str, condition: bool, detail: str = '') -> None:
+def check(name: str, condition: bool, detail: str = '') -> bool:
     if condition:
-        return
+        return True
     Failures.append(f'{name}: {detail}' if detail else name)
+    return False
 
 
 def code_environment(fixture, *, ci: bool = False, toolchain: 'str | None' = None):
@@ -239,6 +255,96 @@ def tree(root: pathlib.Path) -> dict[str, tuple[bytes, int]]:
         elif path.is_dir():
             found[relative + '/'] = (b'', mode)
     return found
+
+
+def frozen_bytes(raw: bytes, workspace: pathlib.Path) -> bytes:
+    """The declared text normalization, applied to a staged file before it is hashed.
+
+    A staged file is a committed record; nothing in it depends on where the run happened,
+    and this makes that a measured claim rather than an assumption. The workspace prefix is
+    the only substitution, and the suite runs from two workspaces to prove it suffices.
+    """
+    for prefix in {str(workspace), os.path.realpath(workspace)}:
+        raw = raw.replace(prefix.encode(), b'<WS>')
+    return raw
+
+
+def frozen_line(stderr: str, workspace: pathlib.Path) -> 'str | None':
+    """The first stderr line, workspace prefix normalized; None for an accepting run."""
+    lines = stderr.splitlines()
+    if not lines:
+        return ''
+    line = lines[0]
+    for prefix in {str(workspace), os.path.realpath(workspace)}:
+        line = line.replace(prefix, '<WS>')
+    return line
+
+
+def frozen_tree(root: pathlib.Path, workspace: pathlib.Path) -> dict[str, list[str]]:
+    """The staged tree as `frozen-stage.json` holds it: digest (or `dir`) and octal mode.
+
+    The staged `Dockerfile` is not frozen: its expectation is derived from the input
+    Dockerfile's bytes, which S10 edits, so freezing it would freeze a comment.
+    """
+    found = {}
+    for name, (raw, mode) in tree(root).items():
+        if name == 'Dockerfile':
+            continue
+        digest = 'dir' if name.endswith('/') else \
+            hashlib.sha256(frozen_bytes(raw, workspace)).hexdigest()
+        found[name] = [digest, f'{mode:04o}']
+    return found
+
+
+def frozen_observation(case: Case, workspace: pathlib.Path, status: int,
+                       stderr: str, paths: list[str], out: pathlib.Path) -> dict:
+    """One entry of `frozen-stage.json`: what the Go stager did, in the frozen shape."""
+    keeps_tree = status == 0 or case.name == RETAINING_REFUSAL
+    return {
+        'status': status,
+        'refusal_line': frozen_line(stderr, workspace) if status != 0 else None,
+        'tree': frozen_tree(out, workspace) if keeps_tree else None,
+        'module_objects': sorted(module_requests(paths)) if status == 0 else None,
+    }
+
+
+def assert_frozen(case: Case, workspace: pathlib.Path, status: int,
+                  stderr: str, paths: list[str], out: pathlib.Path) -> None:
+    """Hold the Go side to the observation frozen while the comparison was still live."""
+    frozen = FROZEN_DOCUMENT.get(case.name)
+    if not check(f'frozen-stage.json has no entry for {case.name!r}',
+                 frozen is not None):
+        return
+    check(f'{case.name}: the Go status is the frozen status',
+          status == frozen['status'], f'{status}, frozen {frozen["status"]}')
+    check(f'{case.name}: the Go refusal line is the frozen line',
+          frozen_line(stderr, workspace) if status != 0 else None
+          == frozen['refusal_line'],
+          f'{frozen_line(stderr, workspace)!r}, frozen {frozen["refusal_line"]!r}')
+    if frozen['tree'] is not None:
+        observed = frozen_tree(out, workspace)
+        check(f'{case.name}: the Go staged tree is the frozen tree',
+              observed == frozen['tree'], frozen_tree_difference(observed, frozen['tree']))
+    if frozen['module_objects'] is not None:
+        observed = sorted(module_requests(paths))
+        check(f'{case.name}: the Go module objects are the frozen objects',
+              observed == frozen['module_objects'],
+              f'{observed}, frozen {frozen["module_objects"]}')
+
+
+def frozen_tree_difference(observed: dict, frozen: dict) -> str:
+    problems = []
+    for name in sorted(set(observed) | set(frozen)):
+        if name not in frozen:
+            problems.append(f'{name} only in the run')
+        elif name not in observed:
+            problems.append(f'{name} only in frozen-stage.json')
+        elif observed[name] != frozen[name]:
+            problems.append(f'{name}: run {observed[name]} frozen {frozen[name]}')
+        if len(problems) >= 6:
+            problems.append('...')
+            break
+    return '; '.join(problems)
 
 
 def compare_trees(label: str, python_root: pathlib.Path, go_root: pathlib.Path,
@@ -416,6 +522,7 @@ def run_case(case: Case, fixture, fixture_binary: pathlib.Path, go_root: pathlib
               f'python {python_requests}, go {go_requests}')
     check(f'{case.name}: the request rule was decided on both sides',
           case.request_decisions == 2, f'{case.request_decisions} decisions')
+    assert_frozen(case, workspace, go_status, go_stderr, go_paths, out)
     compared = compare_trees(case.name, python_tree, out,
                              require_written=case.expect == 'accept')
     if case.out_exists:
@@ -581,7 +688,23 @@ def tempfile_directory() -> str:
     return os.environ.get('TMPDIR', '/tmp')
 
 
+def load_frozen(path: pathlib.Path) -> dict:
+    """`frozen-stage.json`, shape-checked: a malformed entry is red, never a skipped check."""
+    document = json.loads(path.read_text()) if path.is_file() else {}
+    check('frozen-stage.json is an object of case observations',
+          isinstance(document, dict) and bool(document), f'{path}')
+    for name, entry in document.items():
+        shape = (isinstance(entry, dict) and isinstance(entry.get('status'), int)
+                 and isinstance(entry.get('refusal_line'), (str, type(None)))
+                 and isinstance(entry.get('tree'), (dict, type(None)))
+                 and isinstance(entry.get('module_objects'), (list, type(None))))
+        check(f'frozen-stage.json entry {name!r} has the frozen shape', bool(shape),
+              str(entry)[:200])
+    return document
+
+
 def main() -> int:
+    global FROZEN_DOCUMENT
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--go-root', required=True,
                         help='the selected Go root (absolute) the fixture children use')
@@ -590,6 +713,8 @@ def main() -> int:
                              '(needs the network; never in the contracts gate)')
     parser.add_argument('--work', help='a scratch directory to reuse (default: a new one)')
     arguments = parser.parse_args()
+    print(FROZEN_SUMMARY)
+    FROZEN_DOCUMENT = load_frozen(FROZEN)
     go_root = pathlib.Path(arguments.go_root)
     if not go_root.is_absolute() or not (go_root / 'bin' / 'go').is_file():
         print(f'gopls-stage-parity: --go-root must be an absolute Go root: {go_root}',
@@ -608,6 +733,13 @@ def main() -> int:
             cases = corpus(fixture, workspace)
             check('the corpus is declared', len(cases) >= MINIMUM_CASES,
                   f'{len(cases)} cases, want at least {MINIMUM_CASES}')
+            declared = {case.name for case in cases}
+            check('every frozen entry is a declared case',
+                  set(FROZEN_DOCUMENT) <= declared,
+                  str(sorted(set(FROZEN_DOCUMENT) - declared)))
+            check('every declared case has a frozen entry',
+                  declared <= set(FROZEN_DOCUMENT),
+                  str(sorted(declared - set(FROZEN_DOCUMENT))))
             comparisons = 0
             accepts = refusals = 0
             for case in cases:

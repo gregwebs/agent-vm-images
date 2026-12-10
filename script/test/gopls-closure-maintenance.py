@@ -86,6 +86,12 @@ SETTINGS_PROBE_MODULE = 'agent-vm.invalid/gopls-settings-probe'
 # it -- and it is a path the exec boundary can name literally.
 BASH = '/bin/bash'
 DOCKERFILE_RELATIVE = 'examples/layers/go-dev/Dockerfile'
+# The last run in which a second implementation still existed. Both constants are fixed on
+# purpose: moving them would claim a comparison that can no longer happen.
+VERIFIED_ON = '2026-12-10'
+VERIFIED_AT = '26c0950'
+FROZEN_SUMMARY = (f'frozen: claims about the Go programs, last compared with a second '
+                  f'implementation on {VERIFIED_ON} ({VERIFIED_AT})')
 
 
 @dataclass(frozen=True)
@@ -776,6 +782,7 @@ def main() -> int:
         return 2
     if not arguments.inside:
         return supervise(go_root)
+    print(FROZEN_SUMMARY)
     root = Path(arguments.root).resolve() if arguments.root else None
     if root is None or not (root / 'pin').is_dir():
         print('gopls-closure-maintenance: --inside needs the supervisor scratch root',

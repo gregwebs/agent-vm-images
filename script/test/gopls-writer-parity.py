@@ -107,6 +107,16 @@ CASE_DEADLINE = float(os.environ.get('GOPLS_WRITER_PARITY_CASE_DEADLINE') or 300
 DRAIN_GRACE = 5.0
 # Set by `--only`: the rows to run, by name (`R01`, `01`). The full run is the only gate.
 ONLY: tuple[str, ...] = ()
+# The last run in which a second implementation still existed. Both constants are fixed on
+# purpose: moving them would claim a comparison that can no longer happen.
+VERIFIED_ON = '2026-12-10'
+VERIFIED_AT = '26c0950'
+FROZEN = FIXTURES / 'frozen-writer.json'
+FROZEN_SUMMARY = (f'frozen: claims about the Go programs, last compared with a second '
+                  f'implementation on {VERIFIED_ON} ({VERIFIED_AT})')
+# `frozen-writer.json`: what the Go writer observed while the comparison was still live.
+# The committed suite only reads it; it was written once by a throwaway local patch.
+FROZEN_DOCUMENT: dict = {}
 
 DATA = wt.DATA
 DOCKERFILE = wt.DOCKERFILE
@@ -727,6 +737,12 @@ class StubSide:
     def kept(self, name: str) -> bool:
         return False
 
+    def changed(self) -> dict:
+        # A writer that wrote nothing changed nothing. It is present as a method rather
+        # than absent so that SC-1 reddens on the frozen changed-path map and the frozen
+        # tokens, not on an AttributeError that only looks like a red row.
+        return {}
+
 
 def visible(entries: dict, patched: str | None = None) -> dict:
     """The entries the two sides must agree on: everything but their writer files.
@@ -756,6 +772,48 @@ def module_requests(paths: list[str]) -> set[str]:
             continue
         objects.add(path)
     return objects
+
+
+def frozen_tokens(tokens: list) -> list:
+    """A token sequence in `frozen-writer.json`'s shape: [kind, [groups]] per token."""
+    return [[token[0], list(token[1])] for token in tokens
+            if not isinstance(token, Unknown)]
+
+
+def frozen_changed(run: 'Run') -> dict[str, list]:
+    """Every path the run changed, in `frozen-writer.json`'s shape."""
+    return {name: [kind, f'{mode:04o}', digest]
+            for name, (kind, mode, digest) in sorted(run.changed().items())}
+
+
+def frozen_difference(observed: dict, frozen: dict) -> str:
+    problems = []
+    for name in sorted(set(observed) | set(frozen)):
+        if name not in frozen:
+            problems.append(f'{name} only in the run')
+        elif name not in observed:
+            problems.append(f'{name} only in frozen-writer.json')
+        elif observed[name] != frozen[name]:
+            problems.append(f'{name}: run {observed[name]} frozen {frozen[name]}')
+        if len(problems) >= 6:
+            problems.append('...')
+            break
+    return '; '.join(problems)
+
+
+def load_frozen(path: pathlib.Path) -> dict:
+    """`frozen-writer.json`, shape-checked: a malformed entry is red, never a skip."""
+    document = json.loads(path.read_text()) if path.is_file() else {}
+    check('frozen-writer.json is an object of row observations',
+          isinstance(document, dict) and bool(document), str(path))
+    for name, entry in document.items():
+        shape = (isinstance(entry, dict) and isinstance(entry.get('status'), int)
+                 and isinstance(entry.get('tokens'), list)
+                 and isinstance(entry.get('changed'), dict)
+                 and isinstance(entry.get('module_objects'), (list, type(None))))
+        check(f'frozen-writer.json entry {name!r} has the frozen shape', bool(shape),
+              str(entry)[:200])
+    return document
 
 
 def tree_difference(left: dict, right: dict, limit: int = 6) -> str:
@@ -817,6 +875,29 @@ def compare(run: RowRun) -> list[str]:
            f'{oracle.status}, declared {sorted(row.oracle_statuses)}')
     expect('the Go writer exited with the declared status', go.status in row.go_statuses,
            f'{go.status}, declared {sorted(row.go_statuses)}')
+    frozen = FROZEN_DOCUMENT.get(label)
+    if frozen is None:
+        failures.append(f'frozen-writer.json has no entry for {label}')
+    else:
+        # The values frozen at S1, while the shell writer was still live: the Go side's
+        # status, its classified stream, and every path its checkout changed. Without
+        # them a row whose own declared checks a do-nothing writer satisfies (a data
+        # directory kept, destinations untouched) would pass a writer that wrote nothing.
+        expect('the Go writer exited with the frozen status', go.status == frozen['status'],
+               f'{go.status}, frozen {frozen["status"]}')
+        expect('the Go writer printed the frozen tokens',
+               frozen_tokens(go.tokes()) == frozen['tokens'],
+               token_difference([(kind, tuple(groups))
+                                 for kind, groups in frozen['tokens']],
+                                go.tokes()))
+        expect('the Go checkout changed exactly the frozen paths',
+               frozen_changed(go) == frozen['changed'],
+               frozen_difference(frozen_changed(go), frozen['changed']))
+        if frozen['module_objects'] is not None:
+            observed = sorted(module_requests(go.requests))
+            expect('the Go stager asked for the frozen module objects',
+                   observed == frozen['module_objects'],
+                   f'{observed}, frozen {frozen["module_objects"]}')
     for side, observed in (('oracle', oracle), ('Go', go)):
         unknown = [token.line for token in observed.tokes() if isinstance(token, Unknown)]
         expect(f'the {side} stream is classified', not unknown, f'unknown: {unknown[:3]}')
@@ -2616,6 +2697,14 @@ def run_suite(go_root: pathlib.Path, root: pathlib.Path, workspace: pathlib.Path
         else:
             progress('gopls-writer-parity: R01 did not run, so SC-2/SC-3 were not exercised')
         mapping_control()
+        if not ONLY:
+            labels = {run.describe() for runs in context.runs.values() for run in runs}
+            check('every frozen entry is a comparison this table ran',
+                  set(FROZEN_DOCUMENT) <= labels,
+                  str(sorted(set(FROZEN_DOCUMENT) - labels)))
+            check('every comparison has a frozen entry',
+                  labels <= set(FROZEN_DOCUMENT),
+                  str(sorted(labels - set(FROZEN_DOCUMENT))))
         # SC-4: the floors, printed whether or not they hold.
         progress('')
         progress(f'gopls-writer-parity: {context.rows_run} rows, {context.comparisons} '
@@ -2666,7 +2755,13 @@ def main() -> int:
                         help='run only the named row (R01 or 01), for development; '
                              'the full run is the only gate')
     arguments = parser.parse_args()
-    global ONLY
+    global ONLY, FROZEN_DOCUMENT
+    # Printed once, by the one process that is not itself re-executed into the boundary;
+    # the freeze line is the first line of the run, not a line per entry.
+    if arguments.inside:
+        FROZEN_DOCUMENT = load_frozen(FROZEN)
+    else:
+        print(FROZEN_SUMMARY)
     # `--only R13a`, `r13a` and `13a` all name the row the table calls `13a`.
     ONLY = tuple(name.strip()[1:] if name.strip()[:1] in ('R', 'r') else name.strip()
                  for name in arguments.only)

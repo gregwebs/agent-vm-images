@@ -54,6 +54,12 @@ ROOT_MODULE = 'golang.org/x/tools/gopls'
 FILES = (GO_MOD_FILE, GO_SUM_FILE, ROOT_EVIDENCE_FILE, PIN_FILE, LICENSE_FILE)
 PINNED_RELEASE = 'v0.23.0'
 PINNED_GO = '1.27.3'
+# The last run in which a second implementation still existed. Both constants are fixed on
+# purpose: moving them would claim a comparison that can no longer happen.
+VERIFIED_ON = '2026-12-10'
+VERIFIED_AT = '26c0950'
+FROZEN_SUMMARY = (f'frozen: claims about the Go programs, last compared with a second '
+                  f'implementation on {VERIFIED_ON} ({VERIFIED_AT})')
 
 # Floors. A corpus that shrinks below these is not this suite any more: the numbers
 # are deliberately below today's counts so an honest edit is a diff, and above zero
@@ -990,6 +996,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--keep-scratch', action='store_true',
                        help='keep the mutant trees for inspection')
     arguments = parser.parse_args(argv)
+    print(FROZEN_SUMMARY)
     for required in (PYTHON_READER, DATA / PIN_FILE):
         if not required.is_file():
             raise SystemExit(f'gopls-closure-parity: missing {required}')

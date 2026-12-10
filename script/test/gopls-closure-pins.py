@@ -65,6 +65,12 @@ from scratch import remove_tree  # noqa: E402
 Failures: list[str] = []
 Passed = 0
 NotRun: list[str] = []
+# The last run in which a second implementation still existed. Both constants are fixed on
+# purpose: moving them would claim a comparison that can no longer happen.
+VERIFIED_ON = '2026-12-10'
+VERIFIED_AT = '26c0950'
+FROZEN_SUMMARY = (f'frozen: claims about the Go programs, last compared with a second '
+                  f'implementation on {VERIFIED_ON} ({VERIFIED_AT})')
 
 
 def check(name: str, condition: bool, detail: str = '') -> None:
@@ -2811,6 +2817,11 @@ def main() -> int:
         print(f'gopls-closure-pins: --go-root must be an absolute Go root with bin/go: {go_root}',
               file=sys.stderr)
         return 2
+
+    # Printed once: the re-exec runs this function again, and a line repeated is a line
+    # that reads as two runs.
+    if os.environ.get('FIXTURE_SANDBOXED') != '1':
+        print(FROZEN_SUMMARY)
 
     import sandbox
 
