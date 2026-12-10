@@ -24,9 +24,9 @@ exists:
   to the second pass. That identity lives in the supervisor's scratch root rather
   than the environment, because the marker itself is in the environment.
 
-Both suites' children (``script/test/gopls-closure-maintenance.py`` and
-``launcher.py``) enter through :func:`enter`, so this ordering cannot drift
-between them.
+Both suites' children -- ``script/test/gopls-closure-maintenance.py`` and
+``script/test/gopls-writer-parity.py --inside`` -- enter through :func:`enter`, so this
+ordering cannot drift between them.
 """
 from __future__ import annotations
 

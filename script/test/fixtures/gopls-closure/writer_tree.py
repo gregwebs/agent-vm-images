@@ -7,16 +7,14 @@ Two suites drive a writer against a temporary checkout: ``gopls-closure-maintena
 writers until #254). They need the same five things, and a second copy of any of them would
 be a second answer to one question:
 
-* **the tree.** :func:`repository` builds a checkout from named sources, so the parity
-  suite can build both sides' trees from the *same* committed bytes and differ only in the
-  declared writer files (self-control SC-6 compares exactly that).
-* **the writers' programs.** A tree carries the launcher and ``script/build/avm-pin.sh``;
-  the Go writer itself is the fixture ``avm-pin`` a suite puts first on PATH, because a tree
-  without ``cmd/avm-pin`` takes the binary its PATH names. The parity suite's oracle side
-  instead needs the ``python3`` launcher that runs the frozen shell writer's stager.
-* **the environment.** One definition of the writer child's PATH and of the one loopback
-  origin both engines read, so the executables the boundary allowlists and the ones the
-  writer resolves cannot drift apart.
+* **the tree.** :func:`repository` builds a checkout from committed bytes, carrying the four
+  files a writer run reads.
+* **the writer's program.** A tree carries the launcher and ``script/build/avm-pin.sh``; the
+  writer itself is the fixture ``avm-pin`` a suite puts first on PATH, because a tree without
+  ``cmd/avm-pin`` takes the binary its PATH names.
+* **the environment.** One definition of the writer child's PATH and of the loopback origin
+  the writer reads, so the executables the boundary allowlists and the ones the writer
+  resolves cannot drift apart.
 * **the signal channel.** A suite inside the OS boundary cannot signal a writer that is
   also inside it on every platform, so an outside supervisor does it. The request and
   result are single-line documents whose *reader* owns the atomicity (#248).
@@ -51,32 +49,20 @@ sys.path.append(str(HERE.parent / 'rust-toolchain'))
 from executables import go_executables  # noqa: E402
 from scratch import remove_tree  # noqa: E402
 
-# The writer's own paths, relative to a tree root. The first is the launcher `avm-pin
-# gopls-upgrade` is handed by; the second and third are the shell writer and the two Python
-# modules the parity suite's oracle copy runs, kept under ``oracle/`` so the step-8 cutover
-# could not change what the differential compares.
+# The writer's own path, relative to a tree root: the launcher `avm-pin gopls-upgrade` is
+# handed by. A tree without ``cmd/avm-pin`` resolves the binary its PATH names.
 WRITER = 'script/dev/upgrade-gopls.sh'
-STAGER = 'script/dev/gopls-closure-update.py'
-MODEL = 'examples/layers/go-dev/gopls_closure.py'
-PUBLISHER = 'script/build/transactional-publish.sh'
 DOCKERFILE = 'examples/layers/go-dev/Dockerfile'
 DATA = 'examples/layers/go-dev/data/gopls-closure'
 # The Go writer's entry point. A tree without ``cmd/avm-pin`` takes the binary its PATH
 # names, which is how a fixture build is driven without building inside the tree.
 AVM_PIN_SH = 'script/build/avm-pin.sh'
-ORACLE = HERE / 'oracle'
 
-# What the Go writer's launcher path starts: this shell, and nothing else. The writer is a
+# What the writer's launcher path starts: this shell, and nothing else. The writer is a
 # binary, so it resolves no host tool (`avm-pin.sh` uses bash builtins and `command -v`,
 # and a tree without ``cmd/avm-pin`` takes the binary its PATH names). A missing entry is a
 # hard failure in the first case, not a silent widening.
 WRITER_TOOLS = ('bash',)
-# Everything the *oracle*'s shell children start. The parity suite's boundary covers both
-# engines until #254, so it asks for this tuple and the one above; python3 and mktemp come
-# from the ``python3`` launcher directory that suite installs, never from here.
-ORACLE_WRITER_TOOLS = ('bash', 'sh', 'cp', 'mv', 'rm', 'rmdir', 'mkdir', 'mktemp', 'cat',
-                       'cmp', 'sha256sum', 'grep', 'sed', 'head', 'tail', 'dirname',
-                       'basename', 'env', 'sleep', 'true', 'uname', 'chmod', 'stat')
 SYSTEM_SHELLS = ('/bin/bash', '/usr/bin/bash', '/bin/sh', '/usr/bin/sh', '/usr/bin/env')
 # The tail of the writer child's PATH: the base system, and deliberately nothing from the
 # suite's own PATH. A homebrew ``gnubin`` entry first there names a different build of the
@@ -99,13 +85,6 @@ UNREACHABLE_PID = 4194305
 
 # --- the tree ---------------------------------------------------------------
 
-def oracle_sources() -> dict[str, Path]:
-    """The writer files a tree takes from the frozen oracle copy."""
-    return {WRITER: ORACLE / 'upgrade-gopls.sh',
-            STAGER: ORACLE / 'gopls-closure-update.py',
-            MODEL: ORACLE / 'gopls_closure.py'}
-
-
 def live_sources() -> dict[str, Path]:
     """The one writer file a tree takes from this checkout: the launcher.
 
@@ -124,15 +103,13 @@ def repository(root: Path, *, sources: dict[str, Path] | None = None,
                go_version: str, gopls_version: str = 'v0.0.1') -> Path:
     """One checkout a writer can run against.
 
-    ``sources`` names the writer files this side carries (oracle copy or live bytes); every
-    other file is the same committed file on both sides. The Dockerfile is generated rather
-    than copied because the fixture closure's release is synthetic: its two slots are what
-    the writer asserts, and its body is never built (plan §4.4).
+    ``sources`` names the writer files the tree carries; every other file is the committed
+    one. The Dockerfile is generated rather than copied because the fixture closure's release
+    is synthetic: its two slots are what the writer asserts, and its body is never built.
     """
     root = Path(root)
-    # The checkout scaffolding both engines read: the shell engine the oracle still
-    # sources, and the locator the launcher resolves its writer through.
-    for relative in (PUBLISHER, AVM_PIN_SH):
+    # The locator the launcher resolves its writer through.
+    for relative in (AVM_PIN_SH,):
         destination = root / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPOSITORY_ROOT / relative, destination)
@@ -184,20 +161,6 @@ def build_fixture_writer(go_root: Path) -> Path:
     return binary
 
 
-def write_launcher(launcher_dir: Path) -> None:
-    """The test-owned ``python3`` the *oracle*'s PATH resolves, and its launcher.
-
-    A tree without ``cmd/avm-pin`` takes the binary its PATH names, so this is only the
-    parity suite's oracle side; the Go writer is :func:`write_pin_directory`.
-    """
-    launcher_dir.mkdir(parents=True, exist_ok=True)
-    (launcher_dir / 'launcher.py').write_text((HERE / 'launcher.py').read_text())
-    shim = launcher_dir / 'python3'
-    shim.write_text('#!/bin/sh\n'
-                    f'exec "{sys.executable}" "$(dirname "$0")/launcher.py" "$@"\n')
-    shim.chmod(0o755)
-
-
 def write_pin_directory(directory: Path, binary: Path) -> None:
     """The directory a tree's PATH resolves ``avm-pin`` from: one symlink to the build.
 
@@ -217,8 +180,7 @@ def write_pin_directory(directory: Path, binary: Path) -> None:
 def writer_path(go_root: Path, program_dir: Path) -> str:
     """The PATH a writer child runs with; the executable inventory resolves from this one.
 
-    ``program_dir`` holds the programs the launcher path resolves: the fixture ``avm-pin``
-    on the Go side, the test-owned ``python3`` on the oracle's.
+    ``program_dir`` holds the programs the launcher path resolves: the fixture ``avm-pin``.
     """
     return ':'.join([str(program_dir), str(go_root / 'bin'), *BASE_WRITER_PATH])
 
@@ -261,23 +223,15 @@ def writer_inventory(go_root: Path, program_dir: Path,
 
 def environment(*, tree_root: Path, go_root: Path, proxy_url: str, go_version: str,
                 program_dir: Path, extra: dict | None = None) -> dict:
-    """The environment a writer child runs with, on either side of the differential.
+    """The environment a writer child runs with.
 
-    ``FIXTURE_*`` is the oracle's launcher input: the origin the Python stager resolves
-    through and the tree whose modules it imports. The Go writer reads the same origin from
-    its own variable, set here, so one URL reaches both engines.
+    The loopback origin reaches the fixture build through its own variable (the
+    ``gopls_upgrade_fixture.go`` seam); a shipped build reads none of it.
     """
     env = {'PATH': writer_path(go_root, program_dir),
            'HOME': os.environ.get('HOME', '/tmp'),
            'LANG': 'C',
            'PYTHONDONTWRITEBYTECODE': '1',
-           'FIXTURE_FIXTURES': str(HERE),
-           'FIXTURE_TREE': str(tree_root),
-           'FIXTURE_GO_ROOT': str(go_root),
-           'FIXTURE_GO_VERSION': go_version,
-           'FIXTURE_PROXY_URL': proxy_url,
-           # The fixture build's own origin seam (``gopls_upgrade_fixture.go``). A shipped
-           # build reads no such variable; the oracle ignores it.
            'AVM_PIN_FIXTURE_GOPLS_PROXY': proxy_url}
     # The writer and its stager child inherit the suite's boundary; the launcher must not
     # try to build a second one. The scratch root travels with the marker because the

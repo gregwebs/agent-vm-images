@@ -61,8 +61,8 @@ jobs:
       - name: Hermetic and static gates
         run: bash script/test/contracts.sh
   writer-parity:
-    # The gopls writer differential (#253 step 7) gets its own job and its own ceiling.
-    # It is one self-contained comparison -- 31 rows, two writers, one loopback proxy --
+    # The gopls writer suite (#253 step 7, one-sided since #254) gets its own job and its own
+    # ceiling. It is one self-contained claim -- 31 rows, one writer, one loopback proxy --
     # and it must not share the contracts job's ceiling:
     #
     #   contracts / fast    43m21s, 44m31s, 45m16s measured on PR #342 against
@@ -70,16 +70,17 @@ jobs:
     #                       ceiling (#276).
     #   this suite          4m45s measured on darwin (31 rows, 38 comparisons, 275
     #                       checks). CI Linux is its first Linux run; step 9 records it.
+    #                       Re-measured after #254 S5: 5m52s on darwin, same 38 comparisons.
     #
-    # Adding 4m45s to a job whose slowest run was already at its ceiling does not make a
-    # flake more likely, it makes the ceiling certain, so the differential is budgeted
-    # here instead: 20 minutes, roughly four times the only measurement there is. The
-    # suite stays wired into `script/test/contracts.sh` -- the local full gate includes
-    # it -- and this job runs it alone.
+    # Adding that to a job whose slowest run was already at its ceiling does not make a flake
+    # more likely, it makes the ceiling certain, so the suite is budgeted here instead: 20
+    # minutes, roughly three times the only measurement there is. It stays wired into
+    # `script/test/contracts.sh` -- the local full gate includes it -- and this job runs it
+    # alone.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      # No history is read: both writers' trees are built from the committed bytes this
+      # No history is read: the writer's tree is built from the committed bytes this
       # checkout already has, and nothing here regenerates them.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -100,9 +101,9 @@ jobs:
           # The same boundary the contracts job installs for the gopls fixtures:
           # bubblewrap confines every writer child, and Ubuntu 24.04's unprivileged
           # user-namespace restriction must be lifted or the isolation control refuses
-          # rather than weakening silently (#102). coreutils gives the shell writer its
-          # sha256sum and cmp; python3 runs the shell writer's two modules and the suite.
-          bash script/ci/apt-install.sh coreutils python3 bubblewrap
+          # rather than weakening silently (#102). coreutils served the shell writer's
+          # `sha256sum`/`cmp` and is no longer needed; python3 runs the suite.
+          bash script/ci/apt-install.sh python3 bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: The gopls writer differential
         timeout-minutes: 18
