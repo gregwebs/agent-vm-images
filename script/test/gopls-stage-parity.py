@@ -24,6 +24,12 @@ over each forbidden shape and one live case whose `--go` names a compiler this h
 not have. No case claims live checksum-database authentication: the fixture's verifier
 key is off, and the record's named origins are the production ones either way.
 
+A frozen refusal line is the writer's own prefix followed, on the same line, by the `go`
+child's diagnostic -- and that diagnostic names the platform it ran on
+(`go: downloading go1.28.0 (linux/amd64)`). The platform is not a claim of this repository,
+so `FROZEN_TARGET` (`<TARGET>`) replaces it: one token, one substitution, applied by the
+same function that recorded the value. A frozen line that names a platform is red.
+
 `--same-release` stages the reviewed v0.23.0 once with the shipped build and the
 production proxy and compares the six committed paths byte for byte. It needs the
 network, so it is **opt-in and no gate runs it**.
@@ -47,6 +53,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -67,6 +74,22 @@ VERIFIED_AT = '26c0950'
 FROZEN = FIXTURES / 'frozen-stage.json'
 FROZEN_SUMMARY = (f'frozen: claims about the Go programs, last compared with a second '
                   f'implementation on {VERIFIED_ON} ({VERIFIED_AT})')
+
+# The one substitution a frozen refusal line declares, beside the date it was frozen on so
+# it cannot be read as a per-case convenience.
+#
+# A refusal line is the writer's own prefix followed by the `go` child's diagnostic on the
+# same line, and that diagnostic names the platform the child ran on
+# (`go: downloading go1.28.0 (darwin/arm64)`). The platform is not a claim of this
+# repository: the same stager on another host prints its own, and #254's Linux leg is what
+# found it. One token replaces it, and `frozen_line` is the only function that applies it --
+# the same one that recorded the value and the one that reads it, so a second grammar of
+# the same text cannot appear.
+FROZEN_TARGET = '<TARGET>'
+FROZEN_TARGET_PATTERN = re.compile(
+    r'\b(?:aix|android|darwin|dragonfly|freebsd|illumos|ios|js|linux|netbsd|openbsd|'
+    r'plan9|solaris|wasip1|windows)/(?:386|amd64|arm|arm64|loong64|mips|mips64|mips64le|'
+    r'mipsle|ppc64|ppc64le|riscv64|s390x|wasm)\b')
 
 # The families and their floors. Each floor is the count this step's own green run
 # printed (#254 S4, plan §6.2): a family below it is a rule that went missing, not a
@@ -225,14 +248,20 @@ def frozen_bytes(raw: bytes, workspace: pathlib.Path) -> bytes:
 
 
 def frozen_line(stderr: str, workspace: pathlib.Path) -> 'str | None':
-    """The first stderr line, workspace prefix normalized; None for an accepting run."""
+    """The first stderr line, normalized; None for an accepting run.
+
+    Three declared substitutions, and this is the only function that makes them -- the
+    recorder and the comparison both come through here: the case's workspace prefix becomes
+    `<WS>`, and a `GOOS/GOARCH` inside the `go` child's diagnostic becomes `FROZEN_TARGET`
+    (see the constant).
+    """
     lines = stderr.splitlines()
     if not lines:
         return ''
     line = lines[0]
     for prefix in {str(workspace), os.path.realpath(workspace)}:
         line = line.replace(prefix, '<WS>')
-    return line
+    return FROZEN_TARGET_PATTERN.sub(FROZEN_TARGET, line)
 
 
 def frozen_tree(root: pathlib.Path, workspace: pathlib.Path) -> dict[str, list[str]]:
@@ -278,10 +307,17 @@ def assert_frozen(case: Case, workspace: pathlib.Path, status: int,
     check(f'{case.name}: the status is the frozen status',
           status == frozen['status'], f'{status}, frozen {frozen["status"]}')
     compared += 1
+    observed_line = frozen_line(stderr, workspace) if status != 0 else None
     check(f'{case.name}: the refusal line is the frozen line',
-          (frozen_line(stderr, workspace) if status != 0 else None)
-          == frozen['refusal_line'],
-          f'{frozen_line(stderr, workspace)!r}, frozen {frozen["refusal_line"]!r}')
+          observed_line == frozen['refusal_line'],
+          f'{observed_line!r}, frozen {frozen["refusal_line"]!r}')
+    if observed_line is not None and FROZEN_TARGET_PATTERN.search(stderr):
+        # The token is only a normalization if it was actually applied: a frozen value
+        # re-recorded without it carries a host string, and this is what says so. It also
+        # holds the next case that appends a child diagnostic to the same rule.
+        check(f'{case.name}: the frozen refusal line carries the platform token',
+              FROZEN_TARGET in (frozen['refusal_line'] or ''),
+              f'{frozen["refusal_line"]!r}')
     if frozen['tree'] is not None:
         observed = frozen_tree(out, workspace)
         check(f'{case.name}: the staged tree is the frozen tree',

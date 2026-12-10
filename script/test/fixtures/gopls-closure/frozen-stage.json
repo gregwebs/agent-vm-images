@@ -7,7 +7,7 @@
   },
   "a compiler the host does not have asks for its toolchain": {
     "module_objects": null,
-    "refusal_line": "gopls-closure-update: go env GOVERSION failed (status 1): go: downloading go1.28.0 (darwin/arm64)",
+    "refusal_line": "gopls-closure-update: go env GOVERSION failed (status 1): go: downloading go1.28.0 (<TARGET>)",
     "status": 1,
     "tree": null
   },
