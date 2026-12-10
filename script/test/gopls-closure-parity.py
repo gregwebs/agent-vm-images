@@ -1,30 +1,37 @@
 #!/usr/bin/env python3
-"""The differential over the gopls closure reader: Go `check` against Python `check`.
+"""One-sided claims about the gopls closure reader: the layer's own Go `check` (#249).
 
-`examples/layers/go-dev/helper` is the layer's own reader (#249); the Python
-reader is the live oracle until #254 (owner ruling G5). This suite runs both over
-the committed five files and over a mutant corpus that reaches every rule of
-`load_closure`, and compares:
+The second implementation is gone. #254 deleted the Python reader
+(`examples/layers/go-dev/gopls_closure.py`), so every row here is a claim about one
+program, frozen on `VERIFIED_ON` at `VERIFIED_AT` -- the last run in which the two
+were still compared. All 68 cases were compared rows; the 7 `FIXED (#188 G3)` cases
+were two-sided witnesses of a defect this reader refuses, and are now one-sided.
+
+Each case copies the committed five files into a fresh directory, mutates the copy,
+and asserts:
 
   * the status (0 accepted, 1 refused),
-  * the exact stdout the consumer parses (`v0.23.0`), byte for byte,
-  * the parsed field that stdout carries,
-  * and, for a refusal, the rule fragment each side's own diagnostic must name.
+  * the exact stdout the consumer parses (`v0.23.0`) and an empty stderr when it
+    accepts, an empty stdout and a diagnostic naming the rule when it refuses,
+  * and, for a refusal, the fragment of that diagnostic, so a case cannot quietly
+    come to carry another rule that happens to share its verdict.
 
-A comparison over nothing is a failure (ruling R-a): the case table is declared
-here, every case runs, and the totals carry a floor per side, per verdict and for
-the declared divergences. A case that cannot run is an error, never a skip.
+A table over nothing is a failure (ruling R-a): the case table is declared here, every
+case runs, and each of the 13 families carries a floor -- its own size at the step that
+set it (#254 S3), so a deleted case is a red family line, not a smaller total.
 
-The declared divergences are the reproductions of #188's G3 defects: this reader
-refuses what the Python oracle accepted (or reads what the oracle silently
-dropped), and each is asserted with *both* verdicts by name. Changing either side
-turns its case red, which is what makes the difference a reviewed statement rather
-than a drift. They die with the oracle in #254.
+What no longer fails, and why: a rule the two readers interpreted differently on an
+input outside this table (it was never covered); a Python verdict change (there is no
+Python verdict); an "undeclared divergence" (that rule needed two verdicts, and every
+former divergence is now an ordinary row with its own fragment).
+
+The OS boundary is unchanged (#254 ruling G2). This suite starts no program of its own
+except the helper and the `go` child that builds it, and it reads only the committed
+bytes; what the boundary does and does not prove is CONTRIBUTING's paragraph, not this
+suite's claim.
 
 Paths are absolute and resolved (`Path.resolve()`), so a checkout reached through a
-symlinked prefix gives the same answer on both sides (ruling R-e). Everything is
-read-only over the committed data: each case copies the five files into a fresh
-directory and mutates the copy.
+symlinked prefix gives the same answer (ruling R-e).
 """
 from __future__ import annotations
 
@@ -43,7 +50,6 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 EXAMPLE = ROOT / 'examples/layers/go-dev'
 DATA = EXAMPLE / 'data/gopls-closure'
-PYTHON_READER = EXAMPLE / 'gopls_closure.py'
 HELPER_BUILDER = ROOT / 'script/build/example-helper.sh'
 PIN_FILE = 'pin.json'
 ROOT_EVIDENCE_FILE = 'gopls.go.mod'
@@ -61,15 +67,28 @@ VERIFIED_AT = '26c0950'
 FROZEN_SUMMARY = (f'frozen: claims about the Go programs, last compared with a second '
                   f'implementation on {VERIFIED_ON} ({VERIFIED_AT})')
 
-# Floors. A corpus that shrinks below these is not this suite any more: the numbers
-# are deliberately below today's counts so an honest edit is a diff, and above zero
-# by enough that a broken table cannot pass.
-MINIMUM_CASES = 45
-MINIMUM_AGREEMENTS = 30
-MINIMUM_GO_REFUSALS = 25
-MINIMUM_PYTHON_REFUSALS = 20
-MINIMUM_ACCEPTS = 4
-MINIMUM_DIVERGENCES = 6
+# The families and their floors. Each floor is the count this step's own green run
+# printed for that family (#254 S3, plan §6.2): a family below it, or at zero, is a
+# deleted rule rather than a smaller table.
+FAMILIES = {
+    'committed bytes accepted': 4,
+    'input set': 5,
+    'pin grammar': 10,
+    'file digests': 4,
+    'wrapper canonical form': 6,
+    'checksums': 6,
+    'root evidence h1': 1,
+    'adoption and language': 5,
+    'module list': 2,
+    'notices': 5,
+    'review scope': 10,
+    'caller assertions': 3,
+    'fixed G3': 7,
+}
+MINIMUM_CASES = sum(FAMILIES.values())
+MINIMUM_ACCEPTS = 5
+MINIMUM_REFUSALS = 63
+MINIMUM_FAMILIES = 13
 
 ACCEPT = 0
 REFUSE = 1
@@ -77,25 +96,21 @@ REFUSE = 1
 
 @dataclasses.dataclass(frozen=True)
 class Case:
-    """One comparison: a mutation, the verdicts, and the fragments that name them."""
+    """One claim: a mutation of the committed bytes, the verdict Go must reach, and
+    the fragment of the diagnostic that names the rule when it refuses."""
 
     name: str
     mutate: 'Callable[[pathlib.Path], None]'
-    go: int
-    python: int
-    # The rule fragment each side must name. Declared separately where the two
-    # readers word the same refusal differently; both are then visible here.
-    go_fragment: str = ''
-    python_fragment: str = ''
-    # The registered divergence this case witnesses, if any: its entry supplies both
-    # expected verdicts and the reason, so neither can be restated (or reversed) here.
-    divergent: 'Divergence | None' = None
+    expect: int
+    fragment: str = ''
+    # Set from CASE_FAMILY at the end of corpus(), so a deleted case lowers its family
+    # rather than leaving a table entry nobody can see.
+    family: str = ''
+    # The former divergence this case witnessed (#188 G3), if any: its entry carries the
+    # Go verdict, the diagnostic fragment and the reason, so the case cannot restate (or
+    # reverse) them.
+    former: 'Former | None' = None
     args: tuple[str, ...] = ()
-
-    @property
-    def fragments(self) -> tuple[str, str]:
-        shared = self.go_fragment or self.python_fragment
-        return (self.go_fragment or shared, self.python_fragment or shared)
 
 
 # --- mutation helpers -------------------------------------------------------
@@ -285,93 +300,90 @@ def corpus() -> list[Case]:
     add = cases.append
 
     # Accepted: the positive control, and the Dockerfile's two assertions.
-    add(Case('committed data', lambda directory: None, ACCEPT, ACCEPT))
-    add(Case('committed data with the recipe assertions', lambda directory: None, ACCEPT,
-             ACCEPT, args=('--expect-gopls', PINNED_RELEASE, '--expect-go', PINNED_GO)))
+    add(Case('committed data', lambda directory: None, ACCEPT))
+    add(Case('committed data with the recipe assertions', lambda directory: None, ACCEPT, args=('--expect-gopls', PINNED_RELEASE, '--expect-go', PINNED_GO)))
     add(Case('committed data with the release assertion alone', lambda directory: None,
-             ACCEPT, ACCEPT, args=('--expect-gopls', PINNED_RELEASE)))
+             ACCEPT, args=('--expect-gopls', PINNED_RELEASE)))
     add(Case('committed data with the compiler assertion alone', lambda directory: None,
-             ACCEPT, ACCEPT, args=('--expect-go', PINNED_GO)))
+             ACCEPT, args=('--expect-go', PINNED_GO)))
 
     # The input set: five regular files, nothing else.
     add(Case('a missing input', lambda directory: (directory / GO_SUM_FILE).unlink(),
-             REFUSE, REFUSE, 'missing input: go.sum'))
+             REFUSE, 'missing input: go.sum'))
     add(Case('an unreviewed extra input',
-             lambda directory: write(directory, '.extra', b'unexpected'), REFUSE, REFUSE,
+             lambda directory: write(directory, '.extra', b'unexpected'), REFUSE,
              'unreviewed input: .extra'))
     add(Case('a missing input beside an unreviewed one',
              lambda directory: ((directory / GO_SUM_FILE).unlink(),
                                 write(directory, '.extra', b'unexpected')),
-             REFUSE, REFUSE, 'missing input: go.sum'))
-    add(Case('a symlinked input', symlink_input, REFUSE, REFUSE, 'symlink go.sum'))
-    add(Case('a directory where an input belongs', directory_input, REFUSE, REFUSE,
+             REFUSE, 'missing input: go.sum'))
+    add(Case('a symlinked input', symlink_input, REFUSE, 'symlink go.sum'))
+    add(Case('a directory where an input belongs', directory_input, REFUSE,
              'not a regular file: pin.json'))
 
     # The pin document's grammar.
     add(Case('an unknown pin key',
              lambda directory: edit_pin(directory,
                                         lambda document: document.update(extra=True)),
-             REFUSE, REFUSE, "pin.json: unknown key 'extra'"))
+             REFUSE, "pin.json: unknown key 'extra'"))
     add(Case('a missing pin key',
              lambda directory: edit_pin(directory,
                                         lambda document: document.pop('gopls')),
-             REFUSE, REFUSE, "pin.json: missing 'gopls'"))
+             REFUSE, "pin.json: missing 'gopls'"))
     add(Case('schema written as a float',
              lambda directory: rewrite(directory, PIN_FILE,
                                        lambda raw: raw.replace(b'"schema": 1',
                                                                b'"schema": 1.0', 1)),
-             REFUSE, REFUSE, 'schema: expected an integer'))
+             REFUSE, 'schema: expected an integer'))
     add(Case('schema written as a boolean',
              lambda directory: rewrite(directory, PIN_FILE,
                                        lambda raw: raw.replace(b'"schema": 1',
                                                                b'"schema": true', 1)),
-             REFUSE, REFUSE, 'schema: expected an integer'))
+             REFUSE, 'schema: expected an integer'))
     add(Case('a duplicate pin key',
              lambda directory: rewrite(directory, PIN_FILE,
                                        lambda raw: raw.replace(
                                            b'"gopls": "v0.23.0"',
                                            b'"gopls": "v0.23.0", "gopls": "v0.23.0"', 1)),
-             REFUSE, REFUSE, "duplicate key 'gopls'"))
+             REFUSE, "duplicate key 'gopls'"))
     add(Case('a leading byte-order mark',
              lambda directory: rewrite(directory, PIN_FILE,
                                        lambda raw: b'\xef\xbb\xbf' + raw),
-             REFUSE, REFUSE, 'leading UTF-8 BOM is not accepted'))
+             REFUSE, 'leading UTF-8 BOM is not accepted'))
     add(Case('a NaN constant',
              lambda directory: rewrite(directory, PIN_FILE,
                                        lambda raw: raw.replace(b'"schema": 1',
                                                                b'"schema": NaN', 1)),
-             REFUSE, REFUSE, 'not valid JSON'))
+             REFUSE, 'not valid JSON'))
     add(Case('the wrong wrapper module',
              lambda directory: edit_pin(directory, lambda document: document.update(
                  module='agent-vm.invalid/other')),
-             REFUSE, REFUSE, 'module must be agent-vm.invalid/go-dev/gopls-closure'))
+             REFUSE, 'module must be agent-vm.invalid/go-dev/gopls-closure'))
     add(Case('a release that is not an exact version',
              lambda directory: edit_pin(directory, lambda document: document.update(
                  gopls='v0.23')),
-             REFUSE, REFUSE, 'gopls: expected an exact vX.Y.Z release version'))
+             REFUSE, 'gopls: expected an exact vX.Y.Z release version'))
     add(Case('an unsupported schema',
              lambda directory: edit_pin(directory, lambda document: document.update(
                  schema=2)),
-             REFUSE, REFUSE, 'pin.json: unsupported schema'))
+             REFUSE, 'pin.json: unsupported schema'))
 
     # The four digests the pin carries.
     for name in (GO_MOD_FILE, GO_SUM_FILE, ROOT_EVIDENCE_FILE, LICENSE_FILE):
         add(Case(f'changed bytes in {name}',
                  lambda directory, name=name: append(directory, name, b'\n'),
-                 REFUSE, REFUSE, f'{name}: bytes differ from the committed digest'))
+                 REFUSE, f'{name}: bytes differ from the committed digest'))
 
     # The wrapper's canonical form.
-    add(Case('a replace directive in the wrapper', wrapper_replace, REFUSE, REFUSE,
+    add(Case('a replace directive in the wrapper', wrapper_replace, REFUSE,
              'directive not allowed: replace'))
-    add(Case('a toolchain directive in the wrapper', wrapper_toolchain, REFUSE, REFUSE,
+    add(Case('a toolchain directive in the wrapper', wrapper_toolchain, REFUSE,
              'directive not allowed: toolchain'))
-    add(Case('an unfinished require block in the wrapper', wrapper_unfinished, REFUSE,
-             REFUSE, 'go.mod is not in the reviewed canonical form'))
-    add(Case('a wrapper module directive that is not the wrapper', wrapper_module, REFUSE,
-             REFUSE, 'go.mod: module directive must be'))
-    add(Case('a wrapper tool that is not gopls', wrapper_tool, REFUSE, REFUSE,
+    add(Case('an unfinished require block in the wrapper', wrapper_unfinished, REFUSE, 'go.mod is not in the reviewed canonical form'))
+    add(Case('a wrapper module directive that is not the wrapper', wrapper_module, REFUSE, 'go.mod: module directive must be'))
+    add(Case('a wrapper tool that is not gopls', wrapper_tool, REFUSE,
              'go.mod: tool directive must be exactly ' + ROOT_MODULE))
-    add(Case('a require block out of sorted order', wrapper_unsorted, REFUSE, REFUSE,
+    add(Case('a require block out of sorted order', wrapper_unsorted, REFUSE,
              'go.mod is not in the reviewed canonical form'))
 
     # Both checksum kinds per selected module, and Go's line order.
@@ -379,62 +391,58 @@ def corpus() -> list[Case]:
              lambda directory: (drop_line(directory, GO_SUM_FILE,
                                           f'{ROOT_MODULE} {PINNED_RELEASE} h1:'),
                                 repin(directory)),
-             REFUSE, REFUSE, f'go.sum lacks h1 for {ROOT_MODULE}@{PINNED_RELEASE}'))
+             REFUSE, f'go.sum lacks h1 for {ROOT_MODULE}@{PINNED_RELEASE}'))
     add(Case('the root go.mod h1 removed',
              lambda directory: (drop_line(directory, GO_SUM_FILE,
                                           f'{ROOT_MODULE} {PINNED_RELEASE}/go.mod h1:'),
                                 repin(directory)),
-             REFUSE, REFUSE, f'go.sum lacks go.mod hash for {ROOT_MODULE}@{PINNED_RELEASE}'))
+             REFUSE, f'go.sum lacks go.mod hash for {ROOT_MODULE}@{PINNED_RELEASE}'))
     add(Case('a module go.mod h1 moved', lambda directory: (
         replace_digest_character(directory, 'github.com/fatih/camelcase v1.0.0/go.mod h1:'),
-        repin(directory)), REFUSE, REFUSE, 'go.mod h1 differs from go.sum'))
+        repin(directory)), REFUSE, 'go.mod h1 differs from go.sum'))
     add(Case('a conflicting duplicate sum', lambda directory: (
         append(directory, GO_SUM_FILE,
                b'github.com/fatih/camelcase v1.0.0 '
                b'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n'), repin(directory)),
-             REFUSE, REFUSE, 'conflicting'))
+             REFUSE, 'conflicting'))
     add(Case('two sums out of semver order', lambda directory: (
         swap_adjacent_sums(directory), repin(directory)),
-             REFUSE, REFUSE, 'unsorted or duplicated entries'))
+             REFUSE, 'unsorted or duplicated entries'))
     add(Case('a malformed sum line', lambda directory: (
         append(directory, GO_SUM_FILE, b'mvdan.cc/gofumpt v0.10.0\n'), repin(directory)),
-             REFUSE, REFUSE, 'malformed line'))
+             REFUSE, 'malformed line'))
 
     # The independent root evidence h1.
-    add(Case('root evidence bytes moved after its digest', root_evidence_desync, REFUSE,
-             REFUSE, 'root go.mod evidence does not match go.sum'))
+    add(Case('root evidence bytes moved after its digest', root_evidence_desync, REFUSE, 'root go.mod evidence does not match go.sum'))
 
     # Adoption at matching root versions, and the compiler/language relation.
-    add(Case('a selected version the root does not require', adoption_version, REFUSE,
-             REFUSE, "differs from the root module's requirement"))
-    add(Case('a selected module the root does not name', adoption_absent, REFUSE, REFUSE,
+    add(Case('a selected version the root does not require', adoption_version, REFUSE, "differs from the root module's requirement"))
+    add(Case('a selected module the root does not name', adoption_absent, REFUSE,
              'is not required by the root module'))
     # The verdict-level adoption witness: the *root's own evidence* loses a real
     # requirement and every digest is re-bound, so only the adoption rule can refuse
     # these bytes. Deleting that rule accepts them (Go 0 / Python 1).
-    add(Case('a root requirement removed from the evidence', adoption_removed, REFUSE,
-             REFUSE, 'is not required by the root module'))
-    add(Case('a wrapper go directive that disagrees', wrapper_go_mismatch, REFUSE, REFUSE,
+    add(Case('a root requirement removed from the evidence', adoption_removed, REFUSE, 'is not required by the root module'))
+    add(Case('a wrapper go directive that disagrees', wrapper_go_mismatch, REFUSE,
              'does not equal the root module'))
-    add(Case('a language newer than the compiler', language_too_new, REFUSE, REFUSE,
+    add(Case('a language newer than the compiler', language_too_new, REFUSE,
              'is newer than the pinned compiler'))
 
     # The module list and the notice evidence.
-    add(Case('modules out of path order', modules_unsorted, REFUSE, REFUSE,
+    add(Case('modules out of path order', modules_unsorted, REFUSE,
              'pin.json: modules must be sorted by path'))
-    add(Case('the same module row twice', modules_duplicate_row, REFUSE, REFUSE,
+    add(Case('the same module row twice', modules_duplicate_row, REFUSE,
              'pin.json: duplicate module'))
-    add(Case('a notice body that breaks its frame digest', notice_body_drift, REFUSE,
-             REFUSE, 'license evidence differs from the committed digest'))
-    add(Case('an unreviewed nested notice layout', notice_nested_layout, REFUSE, REFUSE,
+    add(Case('a notice body that breaks its frame digest', notice_body_drift, REFUSE, 'license evidence differs from the committed digest'))
+    add(Case('an unreviewed nested notice layout', notice_nested_layout, REFUSE,
              'unsupported license layout'))
-    add(Case('a notice header naming another release', notice_header, REFUSE, REFUSE,
+    add(Case('a notice header naming another release', notice_header, REFUSE,
              'header disagrees with the pinned release'))
-    add(Case('a truncated final notice frame', notice_truncated, REFUSE, REFUSE,
+    add(Case('a truncated final notice frame', notice_truncated, REFUSE,
              'section is not newline-terminated'))
     # The regression for a 20-digit frame count: it used to overflow the length
     # arithmetic and panic (status 2) where the Python reader refuses.
-    add(Case('a frame count larger than the file', notice_count_overflow, REFUSE, REFUSE,
+    add(Case('a frame count larger than the file', notice_count_overflow, REFUSE,
              'truncated section for '))
 
     # The dated, scoped review.
@@ -456,107 +464,115 @@ def corpus() -> list[Case]:
         ('an authenticated provenance claim', provenance_authenticated,
          'unauthenticated metadata'),
     ]:
-        add(Case(name, lambda directory, mutate=mutate: mutate(directory), REFUSE, REFUSE,
+        add(Case(name, lambda directory, mutate=mutate: mutate(directory), REFUSE,
                  fragment))
 
     # The caller's assertions.
-    add(Case('a wrong gopls assertion', lambda directory: None, REFUSE, REFUSE,
+    add(Case('a wrong gopls assertion', lambda directory: None, REFUSE,
              f'asserted gopls version v0.24.0 != pinned {PINNED_RELEASE}',
              args=('--expect-gopls', 'v0.24.0')))
-    add(Case('a wrong Go assertion', lambda directory: None, REFUSE, REFUSE,
+    add(Case('a wrong Go assertion', lambda directory: None, REFUSE,
              f'pin generated with go{PINNED_GO}; the layer installs go1.27.4',
              args=('--expect-go', '1.27.4')))
-    add(Case('a malformed gopls assertion', lambda directory: None, REFUSE, REFUSE,
+    add(Case('a malformed gopls assertion', lambda directory: None, REFUSE,
              '--expect-gopls: expected an exact vX.Y.Z release version',
              args=('--expect-gopls', 'v0.23')))
 
-    # The declared divergences: #188 G3, reproduced and fixed here. Their verdicts
-    # come from REQUIRED_DIVERGENCES by name, so a swapped direction is a mismatch
-    # with the register rather than an edited expectation.
-    add(diverge('DIVERGE: root evidence names another module', root_evidence_module))
-    add(diverge('DIVERGE: root evidence has an unfinished require block',
+    # The former divergences: #188 G3, reproduced and fixed here. Their verdict and
+    # the rule their diagnostic must name come from FORMER_DIVERGENCES by name, so a
+    # swapped direction is a mismatch with the register rather than an edited
+    # expectation.
+    add(fixed('FIXED (#188 G3): root evidence names another module', root_evidence_module))
+    add(fixed('FIXED (#188 G3): root evidence has an unfinished require block',
                 root_evidence_unfinished))
-    add(diverge('DIVERGE: root evidence carries a tab-separated require directive',
+    add(fixed('FIXED (#188 G3): root evidence carries a tab-separated require directive',
                 root_evidence_tab))
-    add(diverge('DIVERGE: a duplicated framed notice', notice_duplicate_frame))
-    add(diverge('DIVERGE: a duplicate notice name in one module', notice_duplicate_name))
-    add(diverge('DIVERGE: two versions of one module path', module_two_versions))
-    add(diverge('DIVERGE: an explicitly empty gopls assertion', lambda directory: None,
-                args=('--expect-gopls', '')))
-    return cases
+    add(fixed('FIXED (#188 G3): a duplicated framed notice', notice_duplicate_frame))
+    add(fixed('FIXED (#188 G3): a duplicate notice name in one module', notice_duplicate_name))
+    add(fixed('FIXED (#188 G3): two versions of one module path', module_two_versions))
+    add(fixed('FIXED (#188 G3): an explicitly empty gopls assertion', lambda directory: None,
+              args=('--expect-gopls', '')))
+    unfamilied = [case.name for case in cases if case.name not in CASE_FAMILY]
+    if unfamilied:
+        raise SystemExit(f'gopls-closure-parity: {sorted(unfamilied)} belong to no family')
+    return [dataclasses.replace(case, family=CASE_FAMILY[case.name]) for case in cases]
 
 
-# The declared divergences, registered by case name. This dictionary is the
-# authority, not a set derived from whichever cases survive in `corpus()`, and each
-# entry carries the *expected Go and Python verdict*, not only prose: a swapped
-# direction or a swapped mutant is then a data mismatch rather than a paragraph
-# that still reads correctly. The entry is what `diverge()` hands the case, so a
-# divergent case cannot state its own verdicts at all.
+# The former divergences, registered by case name. This dictionary is the authority,
+# not a set derived from whichever cases survive in `corpus()`, and each entry carries
+# the Go verdict and the fragment of the Go diagnostic, so a swapped direction or a
+# swapped mutant is a data mismatch rather than a paragraph that still reads correctly.
+# The entry is what `fixed()` hands the case, so a former divergence cannot state its
+# own verdict. The register and the corpus are held to each other by name in both
+# directions in main(), which also means a deleted witness reddens there before its
+# family floor can.
+#
+# Each reason records the Python verdict *as of `VERIFIED_ON`*: the last run in which
+# the second implementation still existed, which is also the last time the sentence
+# could be checked. It is history, not a live claim.
 @dataclasses.dataclass(frozen=True)
-class Divergence:
+class Former:
     go: int
-    python: int
-    # The fragment the refusing side's own diagnostic must name, and None where that
-    # side accepts (an accepting side writes no diagnostic, which is asserted
-    # separately). Registering the fragment is what binds the *mutant*: a case whose
-    # name promises one rule cannot quietly carry another rule that happens to share
-    # the verdict pair.
+    # The fragment the Go diagnostic must name when it refuses, and None when it
+    # accepts (an accepting run writes no diagnostic, which is asserted separately).
+    # Registering the fragment is what binds the *mutant*: a case whose name promises
+    # one rule cannot quietly carry another rule that happens to share the verdict.
     go_fragment: 'str | None'
-    python_fragment: 'str | None'
+    python: int
     reason: str
 
 
-REQUIRED_DIVERGENCES = {
-    'DIVERGE: root evidence names another module': Divergence(
-        REFUSE, ACCEPT,
-        'the module directive must be ' + ROOT_MODULE, None,
+FORMER_DIVERGENCES = {
+    'FIXED (#188 G3): root evidence names another module': Former(
+        REFUSE,
+        'the module directive must be ' + ROOT_MODULE, ACCEPT,
         'the Python evidence reader never reads the module directive, so a wrong one '
-        'passed; this reader refuses it (#188 G3)'),
-    'DIVERGE: root evidence has an unfinished require block': Divergence(
-        REFUSE, ACCEPT,
-        'unterminated require block', None,
-        'the Python evidence reader never checks that a require block was closed; '
-        'this reader refuses it (#188 G3)'),
-    'DIVERGE: root evidence carries a tab-separated require directive': Divergence(
-        ACCEPT, REFUSE,
-        None, 'is not required by the root module',
+        'passed (Python accepted, 2026-12-10); this reader refuses it (#188 G3)'),
+    'FIXED (#188 G3): root evidence has an unfinished require block': Former(
+        REFUSE,
+        'unterminated require block', ACCEPT,
+        'the Python evidence reader never checks that a require block was closed '
+        '(Python accepted, 2026-12-10); this reader refuses it (#188 G3)'),
+    'FIXED (#188 G3): root evidence carries a tab-separated require directive': Former(
+        ACCEPT,
+        None, REFUSE,
         'the Python evidence reader split the directive on one space, so a '
         'tab-separated require directive was invisible and its module was then '
-        'refused as unadopted; this reader reads it as Go does (#188 G3)'),
-    'DIVERGE: a duplicated framed notice': Divergence(
-        REFUSE, ACCEPT,
-        'duplicate notice section for ', None,
+        'refused as unadopted (Python refused, 2026-12-10); this reader reads it as '
+        'Go does (#188 G3)'),
+    'FIXED (#188 G3): a duplicated framed notice': Former(
+        REFUSE,
+        'duplicate notice section for ', ACCEPT,
         'the Python loader indexed framed notices by identity, so a duplicate frame '
-        'collapsed and the notice set still balanced; this reader refuses the '
-        'duplicate (#188 G3)'),
-    'DIVERGE: a duplicate notice name in one module': Divergence(
-        REFUSE, ACCEPT,
-        'pin.json: duplicate notice ', None,
+        'collapsed and the notice set still balanced (Python accepted, 2026-12-10); '
+        'this reader refuses the duplicate (#188 G3)'),
+    'FIXED (#188 G3): a duplicate notice name in one module': Former(
+        REFUSE,
+        'pin.json: duplicate notice ', ACCEPT,
         "the Python loader keyed a module's notice rows by name, so a repeated row "
-        'collapsed; this reader refuses it (#188 G3)'),
-    'DIVERGE: two versions of one module path': Divergence(
-        REFUSE, ACCEPT,
-        'is selected at both', None,
+        'collapsed (Python accepted, 2026-12-10); this reader refuses it (#188 G3)'),
+    'FIXED (#188 G3): two versions of one module path': Former(
+        REFUSE,
+        'is selected at both', ACCEPT,
         'the Python loader keyed the selection by module path, so a second version '
-        'of one path vanished before the version comparisons; this reader refuses '
-        'it (#188 G3)'),
-    'DIVERGE: an explicitly empty gopls assertion': Divergence(
-        REFUSE, ACCEPT,
-        '--expect-gopls: expected an exact vX.Y.Z release version', None,
-        'argparse defaults --expect-gopls to None and the Python reader tests '
-        'truthiness, so an explicitly empty value means "unset"; the Go flag is a '
-        'pointer, so an empty assertion fails closed'),
+        'of one path vanished before the version comparisons (Python accepted, '
+        '2026-12-10); this reader refuses it (#188 G3)'),
+    'FIXED (#188 G3): an explicitly empty gopls assertion': Former(
+        REFUSE,
+        '--expect-gopls: expected an exact vX.Y.Z release version', ACCEPT,
+        'argparse defaulted --expect-gopls to None and the Python reader tested '
+        'truthiness, so an explicitly empty value meant "unset" (Python accepted, '
+        '2026-12-10); the Go flag is a pointer, so an empty assertion fails closed'),
 }
 
 
-def diverge(name: str, mutate: 'Callable[[pathlib.Path], None]',
-            args: tuple[str, ...] = ()) -> Case:
-    """One registered divergence: its verdicts come from the register, not here."""
-    if name not in REQUIRED_DIVERGENCES:
-        raise SystemExit(f'{name}: divergent case without a registered entry')
-    entry = REQUIRED_DIVERGENCES[name]
-    return Case(name=name, mutate=mutate, go=entry.go, python=entry.python,
-                divergent=entry, args=args)
+def fixed(name: str, mutate: 'Callable[[pathlib.Path], None]',
+          args: tuple[str, ...] = ()) -> Case:
+    """One former divergence: its verdict and fragment come from the register."""
+    if name not in FORMER_DIVERGENCES:
+        raise SystemExit(f'{name}: former divergence without a registered entry')
+    entry = FORMER_DIVERGENCES[name]
+    return Case(name=name, mutate=mutate, expect=entry.go, former=entry, args=args)
 
 
 def scope_root(directory: pathlib.Path) -> None:
@@ -886,7 +902,7 @@ def module_two_versions(directory: pathlib.Path) -> None:
     repin(directory)
 
 
-# --- running the two readers -------------------------------------------------
+# --- running the reader -------------------------------------------------
 def build_helper() -> pathlib.Path:
     """Build the layer's own reader for this host, with the stage's flags.
 
@@ -925,190 +941,201 @@ def run(program: list[str], data: pathlib.Path, args: tuple[str, ...]) -> Observ
     return Observation(result.returncode, result.stdout, result.stderr)
 
 
-def failures_for(case: Case, go: Observation, python: Observation) -> list[str]:
-    """Every way this case disagrees with what it declared."""
+def failures_for(case: Case, observed: Observation) -> list[str]:
+    """Every way this run disagrees with what the case declared."""
     problems: list[str] = []
-    if go.status != case.go:
-        problems.append(f'go status {go.status}, want {case.go} ({go.stderr.strip()})')
-    if python.status != case.python:
-        problems.append(f'python status {python.status}, want {case.python} '
-                        f'({python.stderr.strip()})')
-    if case.go == case.python:
-        # An agreement: the two readers must produce the same bytes on the stream
-        # the consumer parses, and neither may say anything on the other stream when
-        # it accepts.
-        if go.stdout != python.stdout:
-            problems.append(f'stdout differs: go {go.stdout!r}, python {python.stdout!r}')
-    for side, observation, verdict in (('go', go, case.go), ('python', python, case.python)):
-        if verdict == ACCEPT:
-            if observation.stdout != f'{PINNED_RELEASE}\n':
-                problems.append(f'{side} accepted with stdout {observation.stdout!r}, want '
-                                f'the selected release {PINNED_RELEASE!r}')
-            if observation.stderr != '':
-                problems.append(f'{side} accepted but wrote stderr {observation.stderr!r}')
-        else:
-            if observation.stdout != '':
-                problems.append(f'{side} refused but wrote stdout {observation.stdout!r}')
-    if case.divergent is not None:
-        # The register's fragments, not the case's: this is what makes the identity of
-        # the *rule* bound, so a case cannot describe one rule in its name and carry
-        # another rule that shares the same verdict pair.
-        go_fragment = case.divergent.go_fragment or ''
-        python_fragment = case.divergent.python_fragment or ''
+    if observed.status != case.expect:
+        problems.append(f'go status {observed.status}, want {case.expect} '
+                        f'({observed.stderr.strip()})')
+    if case.expect == ACCEPT:
+        if observed.stdout != f'{PINNED_RELEASE}\n':
+            problems.append(f'go accepted with stdout {observed.stdout!r}, want the '
+                            f'selected release {PINNED_RELEASE!r}')
+        if observed.stderr != '':
+            problems.append(f'go accepted but wrote stderr {observed.stderr!r}')
     else:
-        go_fragment, python_fragment = case.fragments
-    if case.go == REFUSE and go_fragment and go_fragment not in go.stderr:
-        problems.append(f'go refusal {go.stderr.strip()!r} does not name {go_fragment!r}')
-    if case.python == REFUSE and python_fragment and python_fragment not in python.stderr:
-        problems.append(f'python refusal {python.stderr.strip()!r} does not name '
-                        f'{python_fragment!r}')
-    if go.status != python.status and not case.divergent:
-        problems.append('an undeclared divergence: the table declares the two verdicts equal')
+        if observed.stdout != '':
+            problems.append(f'go refused but wrote stdout {observed.stdout!r}')
+        fragment = (case.former.go_fragment if case.former is not None
+                    else case.fragment) or ''
+        if fragment and fragment not in observed.stderr:
+            problems.append(f'go refusal {observed.stderr.strip()!r} does not name '
+                            f'{fragment!r}')
     return problems
 
 
 def check_wrong_expectation_control(helper: pathlib.Path, scratch: pathlib.Path) -> str:
-    """The comparator must be able to report a disagreement.
+    """The comparator must be able to report a wrong verdict.
 
-    This control runs one case whose expected verdicts contradict *both* readers and
+    This control runs one case whose expected verdict contradicts the reader and
     requires the comparator to report it. It proves the comparison can fail; it does
     **not** prove the runner is the program it claims to be. What catches a runner
-    substitution is the corpus itself: every case asserts each side's own status and
-    its own diagnostic fragment, so a table that ran one binary twice would fail the
-    first case where the two readers must disagree, and the Python invocations name
-    `sys.executable` and the committed path in this file.
+    substitution is the table itself: every case asserts the status and the diagnostic
+    fragment, and a table that ran another binary would fail the first case whose
+    fragment it does not print.
     """
     directory = scratch / 'control'
     shutil.copytree(DATA, directory)
-    go = run([str(helper)], directory, ())
-    python = run([sys.executable, str(PYTHON_READER)], directory, ())
-    wrong = Case('control', lambda path: None, REFUSE, ACCEPT)
-    if not failures_for(wrong, go, python):
+    observed = run([str(helper)], directory, ())
+    wrong = Case('control', lambda path: None, REFUSE)
+    if not failures_for(wrong, observed):
         raise SystemExit('gopls-closure-parity: the comparator accepted a case whose '
-                         'expectations contradict both readers; it cannot fail, so it '
+                         'expectation contradicts the reader; it cannot fail, so it '
                          'cannot pass')
-    return ('control: a wrong expected verdict is reported (the corpus, not this '
+    return ('control: a wrong expected verdict is reported (the table, not this '
             'control, is what catches a runner substitution)')
+
+
+# Which family each case belongs to, by the name the case and the plan use. One list of
+# rules, so a case that moves out of its family is a table edit rather than a comment.
+CASE_FAMILY = {
+    'committed data': 'committed bytes accepted',
+    'committed data with the recipe assertions': 'committed bytes accepted',
+    'committed data with the release assertion alone': 'committed bytes accepted',
+    'committed data with the compiler assertion alone': 'committed bytes accepted',
+    'a missing input': 'input set',
+    'an unreviewed extra input': 'input set',
+    'a missing input beside an unreviewed one': 'input set',
+    'a symlinked input': 'input set',
+    'a directory where an input belongs': 'input set',
+    'an unknown pin key': 'pin grammar',
+    'a missing pin key': 'pin grammar',
+    'schema written as a float': 'pin grammar',
+    'schema written as a boolean': 'pin grammar',
+    'a duplicate pin key': 'pin grammar',
+    'a leading byte-order mark': 'pin grammar',
+    'a NaN constant': 'pin grammar',
+    'the wrong wrapper module': 'pin grammar',
+    'a release that is not an exact version': 'pin grammar',
+    'an unsupported schema': 'pin grammar',
+    f'changed bytes in {GO_MOD_FILE}': 'file digests',
+    f'changed bytes in {GO_SUM_FILE}': 'file digests',
+    f'changed bytes in {ROOT_EVIDENCE_FILE}': 'file digests',
+    f'changed bytes in {LICENSE_FILE}': 'file digests',
+    'a replace directive in the wrapper': 'wrapper canonical form',
+    'a toolchain directive in the wrapper': 'wrapper canonical form',
+    'an unfinished require block in the wrapper': 'wrapper canonical form',
+    'a wrapper module directive that is not the wrapper': 'wrapper canonical form',
+    'a wrapper tool that is not gopls': 'wrapper canonical form',
+    'a require block out of sorted order': 'wrapper canonical form',
+    'the root zip h1 removed': 'checksums',
+    'the root go.mod h1 removed': 'checksums',
+    'a module go.mod h1 moved': 'checksums',
+    'a conflicting duplicate sum': 'checksums',
+    'two sums out of semver order': 'checksums',
+    'a malformed sum line': 'checksums',
+    'root evidence bytes moved after its digest': 'root evidence h1',
+    'a selected version the root does not require': 'adoption and language',
+    'a selected module the root does not name': 'adoption and language',
+    'a root requirement removed from the evidence': 'adoption and language',
+    'a wrapper go directive that disagrees': 'adoption and language',
+    'a language newer than the compiler': 'adoption and language',
+    'modules out of path order': 'module list',
+    'the same module row twice': 'module list',
+    'a notice body that breaks its frame digest': 'notices',
+    'an unreviewed nested notice layout': 'notices',
+    'a notice header naming another release': 'notices',
+    'a truncated final notice frame': 'notices',
+    'a frame count larger than the file': 'notices',
+    'a scope naming another root': 'review scope',
+    'a scope that does not cover the committed sums': 'review scope',
+    'a date that is not a calendar day': 'review scope',
+    'an unsupported determination': 'review scope',
+    'a sumdb that is not the reviewed key': 'review scope',
+    'empty evidence': 'review scope',
+    'a signature claimed as verified': 'review scope',
+    'a signature row that outlived its version': 'review scope',
+    'an origin that is not this release': 'review scope',
+    'an authenticated provenance claim': 'review scope',
+    'a wrong gopls assertion': 'caller assertions',
+    'a wrong Go assertion': 'caller assertions',
+    'a malformed gopls assertion': 'caller assertions',
+    'FIXED (#188 G3): root evidence names another module': 'fixed G3',
+    'FIXED (#188 G3): root evidence has an unfinished require block': 'fixed G3',
+    'FIXED (#188 G3): root evidence carries a tab-separated require directive':
+        'fixed G3',
+    'FIXED (#188 G3): a duplicated framed notice': 'fixed G3',
+    'FIXED (#188 G3): a duplicate notice name in one module': 'fixed G3',
+    'FIXED (#188 G3): two versions of one module path': 'fixed G3',
+    'FIXED (#188 G3): an explicitly empty gopls assertion': 'fixed G3',
+}
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--keep-scratch', action='store_true',
-                       help='keep the mutant trees for inspection')
+                        help='keep the mutant trees for inspection')
     arguments = parser.parse_args(argv)
     print(FROZEN_SUMMARY)
-    for required in (PYTHON_READER, DATA / PIN_FILE):
-        if not required.is_file():
-            raise SystemExit(f'gopls-closure-parity: missing {required}')
+    if not (DATA / PIN_FILE).is_file():
+        raise SystemExit(f'gopls-closure-parity: missing {DATA / PIN_FILE}')
     helper = build_helper()
     scratch = pathlib.Path(tempfile.mkdtemp(prefix='gopls-closure-parity.'))
     cases = corpus()
-    # The table is a declared set: a duplicated name would run one comparison twice
-    # and hide a missing rule.
+    # The table is a declared set: a duplicated name would run one claim twice and hide
+    # a missing rule.
     names = [case.name for case in cases]
     if len(set(names)) != len(names):
         raise SystemExit('gopls-closure-parity: duplicate case names')
-    # The register is the authority for the divergences, and the corpus is held to
-    # it by identity in both directions: a deleted witness leaves a registered name
-    # with no case, and a case that stopped diverging leaves a case with no
-    # witness. A count cannot do either job, because a count can agree with a set
-    # derived from whatever survived.
-    registered = set(REQUIRED_DIVERGENCES)
-    present = {case.name for case in cases if case.divergent}
-    for missing in sorted(registered - present):
-        raise SystemExit(f'gopls-closure-parity: the registered divergence {missing!r} has '
-                         f'no case: a witness was deleted')
-    for extra in sorted(present - registered):
-        raise SystemExit(f'gopls-closure-parity: {extra!r} declares a divergence that is not '
-                         f'in REQUIRED_DIVERGENCES')
-    for name, entry in REQUIRED_DIVERGENCES.items():
-        if entry.go == entry.python:
-            raise SystemExit(f'{name}: a registered divergence must differ between the '
-                             f'sides, and both read {entry.go}')
-        for side, verdict, fragment in (('go', entry.go, entry.go_fragment),
-                                        ('python', entry.python, entry.python_fragment)):
-            if verdict == REFUSE and not fragment:
-                raise SystemExit(f'{name}: the {side} side refuses but registers no '
-                                 f'diagnostic fragment, so the rule is unnamed')
-            if verdict == ACCEPT and fragment is not None:
-                raise SystemExit(f'{name}: the {side} side accepts and must register '
-                                 f'None, not {fragment!r}')
-    for case in cases:
-        if case.divergent is None:
-            if case.name in REQUIRED_DIVERGENCES:
-                raise SystemExit(f'{case.name}: registered as a divergence but the case '
-                                 f'does not declare one')
-            continue
-        entry = REQUIRED_DIVERGENCES[case.name]
-        # The case's verdicts are the register's, so this can only fail if a case
-        # were built by hand instead of through diverge(). Kept because that is the
-        # mutation this check exists for.
-        if (case.go, case.python) != (entry.go, entry.python):
-            raise SystemExit(f'{case.name}: expected verdicts Go {case.go}/Python '
-                             f'{case.python} differ from the register\'s Go {entry.go}/'
-                             f'Python {entry.python}: the direction was swapped')
-        if case.divergent is not entry:
-            raise SystemExit(f'{case.name}: the case carries a different register entry')
+    # The family table and the corpus are held to each other by name in both
+    # directions: a case with no family cannot be counted, and a family entry with no
+    # case would silently lower a floor.
+    if {case.family for case in cases} != set(FAMILIES):
+        raise SystemExit(f'gopls-closure-parity: the corpora use '
+                         f'{sorted({case.family for case in cases} - set(FAMILIES))} and '
+                         f'the floors use {sorted(set(FAMILIES) - {case.family for case in cases})}')
+    # A former divergence's entry is the authority: a register entry with no case would
+    # be a rule nobody witnesses, and a case with no entry could not be built at all.
+    registered = set(FORMER_DIVERGENCES)
+    witness = {case.name for case in cases if case.former is not None}
+    if registered != witness:
+        raise SystemExit(f'gopls-closure-parity: the former-divergence register and the '
+                         f'cases differ: {sorted(registered ^ witness)}')
+    for name, entry in FORMER_DIVERGENCES.items():
+        if entry.go == REFUSE and not entry.go_fragment:
+            raise SystemExit(f'{name}: the registered refusal names no fragment, so the '
+                             f'rule it binds is unnamed')
+        if entry.go == ACCEPT and entry.go_fragment is not None:
+            raise SystemExit(f'{name}: the registered acceptance carries a fragment '
+                             f'{entry.go_fragment!r}')
     try:
         control = check_wrong_expectation_control(helper, scratch)
-        comparisons = 0
-        agreements = 0
-        divergences = 0
-        go_refusals = python_refusals = 0
-        accepts = 0
+        counts = {family: 0 for family in FAMILIES}
+        accepts = refusals = 0
         problems: list[str] = []
         for index, case in enumerate(cases, start=1):
             directory = scratch / f'case-{index:03d}'
             shutil.copytree(DATA, directory)
             case.mutate(directory)
-            go = run([str(helper)], directory, case.args)
-            python = run([sys.executable, str(PYTHON_READER)], directory, case.args)
-            comparisons += 1
-            if go.status == ACCEPT:
+            observed = run([str(helper)], directory, case.args)
+            counts[case.family] += 1
+            if case.expect == ACCEPT:
                 accepts += 1
-            if go.status == REFUSE:
-                go_refusals += 1
-            if python.status == REFUSE:
-                python_refusals += 1
-            if case.go == case.python:
-                agreements += 1
             else:
-                divergences += 1
-            found = failures_for(case, go, python)
-            verdict = 'agree' if case.go == case.python else 'diverges'
-            detail = (f'go={go.status} python={python.status}')
+                refusals += 1
+            found = failures_for(case, observed)
+            detail = f'go={observed.status}'
             if found:
-                problems.append(f'{case.name} ({verdict} {detail})')
+                problems.append(f'{case.name} ({detail})')
                 problems.extend(f'  {problem}' for problem in found)
                 print(f'case {index}/{len(cases)} FAIL {case.name} [{detail}]')
             else:
-                print(f'case {index}/{len(cases)} ok   {case.name} [{verdict} {detail}]')
+                print(f'case {index}/{len(cases)} ok   {case.name} [{detail}]')
         print(control)
-        print(f'cases {comparisons} agreements {agreements} declared divergences '
-              f'{divergences} go-refusals {go_refusals} python-refusals {python_refusals} '
-              f'accepts {accepts}')
-        # Floors. A comparison over nothing is a failure, not a pass (ruling R-a).
-        if comparisons < MINIMUM_CASES:
-            problems.append(f'compared {comparisons} cases, want at least {MINIMUM_CASES}')
-        if comparisons != len(cases):
-            problems.append(f'compared {comparisons} of {len(cases)} cases')
-        if agreements < MINIMUM_AGREEMENTS:
-            problems.append(f'{agreements} agreements, want at least {MINIMUM_AGREEMENTS}')
-        if go_refusals < MINIMUM_GO_REFUSALS:
-            problems.append(f'{go_refusals} Go refusals, want at least {MINIMUM_GO_REFUSALS}')
-        if python_refusals < MINIMUM_PYTHON_REFUSALS:
-            problems.append(f'{python_refusals} Python refusals, want at least '
-                            f'{MINIMUM_PYTHON_REFUSALS}')
+        # Floors. A table over nothing is a failure, not a pass (ruling R-a).
+        for family, floor in FAMILIES.items():
+            print(f"family '{family}': {counts[family]} cases, floor {floor}")
+            if counts[family] < floor or counts[family] == 0:
+                problems.append(f"family '{family}': {counts[family]} cases, floor {floor}")
+        if len(FAMILIES) < MINIMUM_FAMILIES:
+            problems.append(f'{len(FAMILIES)} families, want at least {MINIMUM_FAMILIES}')
+        if len(cases) < MINIMUM_CASES:
+            problems.append(f'{len(cases)} cases, want at least {MINIMUM_CASES}')
         if accepts < MINIMUM_ACCEPTS:
-            problems.append(f'{accepts} Go accepts, want at least {MINIMUM_ACCEPTS}: a corpus '
-                            f'whose every case refuses proves only that both refuse')
-        if divergences != len(REQUIRED_DIVERGENCES):
-            problems.append(f'{divergences} divergences observed, '
-                            f'{len(REQUIRED_DIVERGENCES)} registered: the #188 G3 witnesses '
-                            f'must both still diverge')
-        if len(REQUIRED_DIVERGENCES) < MINIMUM_DIVERGENCES:
-            problems.append(f'{len(REQUIRED_DIVERGENCES)} registered divergences, want at '
-                            f'least {MINIMUM_DIVERGENCES}')
+            problems.append(f'{accepts} accepts, want at least {MINIMUM_ACCEPTS}: a table '
+                            f'whose every case refuses proves only that it refuses')
+        if refusals < MINIMUM_REFUSALS:
+            problems.append(f'{refusals} refusals, want at least {MINIMUM_REFUSALS}')
         if problems:
             print('gopls-closure-parity: FAIL', file=sys.stderr)
             for problem in problems:
@@ -1118,8 +1145,8 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         if not arguments.keep_scratch and sys.exc_info()[0] is None:
             shutil.rmtree(scratch, ignore_errors=True)
-    print(f'gopls-closure-parity: {comparisons} comparisons, {divergences} declared '
-          f'divergences, all agreements and floors held')
+    print(f'gopls-closure-parity: {len(cases)} cases, {accepts} accepted, {refusals} '
+          f'refused, all floors held')
     return 0
 
 
