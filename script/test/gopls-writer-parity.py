@@ -1139,27 +1139,25 @@ def published_no_scratch_paths(run: RowRun, expect) -> None:
                    found.group(0) if found is not None else '')
 
 
-def directories(run: RowRun, expect, *, oracle: bool = False, go: bool = True) -> None:
-    """The Go writer's data-directory set is as the row declares."""
-    del oracle  # S5b-1: the oracle's declaration is no longer asserted.
+def directories(run: RowRun, expect, *, kept: bool = True) -> None:
+    """The Go writer's data-directory set is what the row declares.
+
+    ``kept=False`` is a real claim (R02's failed first adoption must leave no data
+    directory), not a discarded flag: the parameter names the expectation.
+    """
+    state = 'is' if kept else 'is not'
     for name in ('examples/layers/go-dev/data', DATA):
-        expect(f'the Go directory set is as declared for {name}',
-               run.go.kept(name) == go, f'{run.go.kept(name)}, declared {go}')
+        expect(f'the Go data directory {state} kept: {name}',
+               run.go.kept(name) == kept, f'{run.go.kept(name)}, declared {kept}')
 
 
-def untouched(run: RowRun, expect, names=DESTINATIONS, oracle=False, go=True) -> None:
-    del oracle
+def untouched(run: RowRun, expect, names=DESTINATIONS) -> None:
     for relative in names:
-        if not go:
-            expect(f'the Go writer touched {relative}', not run_unchanged(run.go, relative),
-                   'the row declares a touch the writer did not make')
-            continue
         expect(f'the Go writer left {relative} untouched', run_unchanged(run.go, relative),
                f'{run.go.tree_before.get(relative)} -> {run.go.tree_after.get(relative)}')
 
 
-def restored(run: RowRun, expect, names=DESTINATIONS, oracle=False, go=True) -> None:
-    del oracle, go
+def restored(run: RowRun, expect, names=DESTINATIONS) -> None:
     for relative in names:
         before = run.go.tree_before.get(relative)
         after = run.go.tree_after.get(relative)
@@ -1175,14 +1173,12 @@ def run_unchanged(run: Run, relative: str) -> bool:
     return run.tree_before.get(relative) == run.tree_after.get(relative)
 
 
-def prints(run: RowRun, expect, kinds, *, oracle: bool = True, go: bool = True) -> None:
-    """The Go side printed these tokens — or, with ``go=False``, printed none of them.
+def prints(run: RowRun, expect, kinds, *, go: bool = True) -> None:
+    """The Go side printed these tokens -- or, with ``go=False``, printed none of them.
 
-    ``go=False`` used to mean "only the oracle printed this", which was D1/D8/D13's evidence.
-    One-sided it stays the same claim about the remaining writer: the Go side does not print
-    it. ``oracle=True`` is now inert and is deleted with the oracle in S5b-2.
+    ``go=False`` was "only the oracle printed this" (D1/D8/D13); one-sided it is the same
+    claim about the remaining writer, that the Go side does not print it.
     """
-    del oracle
     for kind in kinds:
         printed = bool(tokens_of_kind(run.go.tokes(), kind))
         if go:
@@ -1193,15 +1189,13 @@ def prints(run: RowRun, expect, kinds, *, oracle: bool = True, go: bool = True) 
                    describe(run.go.tokes()))
 
 
-def refuses_with(run: RowRun, expect, text: str, *, oracle: bool = True,
-                 go: bool = True) -> None:
-    """The Go writer refused, and its own text says why (or did not, with ``go=False``).
+def refuses_with(run: RowRun, expect, text: str, *, go: bool = True) -> None:
+    """The Go writer refused and its text says why -- or, with ``go=False``, does not.
 
     Searched in the normalized streams rather than in one token kind: a refusal is a
     printed sentence, and the row declares which sentence means it, not which token kind
     carries it.
     """
-    del oracle
     printed = run.go.normalized_stdout() + run.go.normalized_stderr()
     if go:
         expect(f'the Go refusal names {text!r}', text in printed,
@@ -1339,14 +1333,13 @@ def first_retained(run: Run, name: str):
     return None
 
 
-def stop_names(run: RowRun, expect, *, oracle: bool = True, go: bool = True) -> None:
+def stop_names(run: RowRun, expect, *, go: bool = True) -> None:
     """The STOP sentence the Go writer prints, and the material it tells you to recover.
 
     D4: the Go writer keeps its publication work directory and the invocation scratch, and
-    names both. ``go=False`` used to mean "only the oracle prints STOP"; one-sided it asserts
-    the Go writer prints none.
+    names both. ``go=False`` was "only the oracle prints STOP"; one-sided it asserts the Go
+    writer prints none.
     """
-    del oracle
     expected = ('STOP: recover <TMP>/<PUBWORK> together with <TMP>/<WORK> before further '
                 'edits/builds/commits',)
     printed = (run.go.normalized_stdout() + run.go.normalized_stderr()).splitlines()
@@ -1518,15 +1511,13 @@ def rows(go_root: pathlib.Path, workspace: pathlib.Path) -> list[Row]:
         directories(run, expect)
         prints(run, expect, ('diagnostic',))
 
-    def retained_backups(run, expect, *, oracle=True, go=True) -> None:
+    def retained_backups(run, expect) -> None:
         """D4: the Go writer kept a numbered backup of every destination."""
-        del oracle
         kept = sorted(entry.split('/', 1)[1] for entry in run.go.tmp_after
                       if '/' in entry and
                       entry.split('/', 1)[1].startswith('backup/'))
-        if go:
-            expect('the Go writer retained its backups under backup/ (D4)', bool(kept),
-                   str(sorted(run.go.tmp_after)[:6]))
+        expect('the Go writer retained its backups under backup/ (D4)', bool(kept),
+               str(sorted(run.go.tmp_after)[:6]))
 
     table = [
         Row('01', 'first adoption', arguments=['v0.0.1', *REVIEW], go_status=0, publishes=True, checks=[first_adoption_checks]),
@@ -1536,8 +1527,7 @@ def rows(go_root: pathlib.Path, workspace: pathlib.Path) -> list[Row]:
             cases=[
                 {'label': 'leg1', 'seams': 'fail-write=5',
                  'checks': [lambda run, expect: untouched(run, expect),
-                            lambda run, expect: directories(run, expect, oracle=False,
-                                                           go=False),
+                            lambda run, expect: directories(run, expect, kept=False),
                             lambda run, expect: prints(run, expect, ('publish-failed',)),
                             lambda run, expect: expect(
                                 'the Go writer attempted at least one copy',
@@ -1595,8 +1585,7 @@ def rows(go_root: pathlib.Path, workspace: pathlib.Path) -> list[Row]:
                                                go=False),
                     lambda run, expect: refuses_with(
                         run, expect,
-                        'the reviewed proposal changed since it was retained: go.sum',
-                        oracle=False),
+                        'the reviewed proposal changed since it was retained: go.sum'),
                     lambda run, expect: touched_by_neither(run, expect)]),
 
         Row('08', 'supplied proposal missing on the no-op route', copy_from='R05',
@@ -1711,8 +1700,7 @@ def rows(go_root: pathlib.Path, workspace: pathlib.Path) -> list[Row]:
                     lambda run, expect: prints(run, expect, ('pause-observed',)),
                     lambda run, expect: prints(run, expect, ('stop-recover', 'undecided'),
                                                go=False),
-                    lambda run, expect: prints(run, expect, ('report-published',),
-                                               oracle=False)]),
+                    lambda run, expect: prints(run, expect, ('report-published',))]),
 
         Row('13g', 'signal during refusal cleanup (D9)', copy_from='R04',
             arguments=['v0.0.3'], go_seams='pause-at=cleanup',
