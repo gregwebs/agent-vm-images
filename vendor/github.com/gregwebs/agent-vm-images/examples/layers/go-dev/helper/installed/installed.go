@@ -2,11 +2,10 @@
 // which path the verifier inspects, what its mode and its notice file must be, and
 // the order in which those rules and the build-info check fire.
 //
-// The rule table, in the order the rules fire, with the Python reader
-// (examples/layers/go-dev/gopls_closure.py at 335fd30) as the oracle until #254;
-// the line ranges are that file's. Every rule names the test that fails when it is
-// deleted (run for every row in the #250 PR), so a deletion mutation that leaves
-// the suite green is a rule without a witness.
+// The rule table, in the order the rules fire. The Python column is the *historical*
+// reader #254 deleted: the line ranges are that file's. Every rule names the test
+// that fails when it is deleted (run for every row in the #250 PR), so a deletion
+// mutation that leaves the suite green is a rule without a witness.
 //
 //	rule                                                Python                    test
 //	--go-root absolute with bin/go                      _target 1730-1734         TestTargetRulesRefuse
@@ -39,10 +38,11 @@
 //     check without deciding either verdict. It is not a claim about which files the
 //     Go command opens.
 //
-// The two G3 fixes this verb owns are declared divergences while the Python oracle
-// lives: a binary mode is compared with its special bits included (Python masked
+// The two G3 fixes this verb owns were declared divergences while the Python reader
+// lived: a binary mode is compared with its special bits included (Python masked
 // them, so 01755 read as 0755), and the installed notice file's mode is checked at
-// all (Python did not). script/test/gopls-closure-pins.py carries both sides of each.
+// all (Python did not). #254 deleted that reader; the rows keep this verb's verdict
+// and name what the Python accepted.
 package installed
 
 import (

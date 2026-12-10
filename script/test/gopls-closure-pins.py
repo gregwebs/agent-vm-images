@@ -4,9 +4,9 @@
 Every row is a claim about one program, and the programs are the layer's own Go
 ones: ``go-dev-helper check`` (the offline reader), ``avm-pin gopls stage`` (the
 stager, through the fixture build's documented seam), ``go-dev-helper install`` and
-``go-dev-helper verify-installed``, plus the pinned ``go``. The Python reader
-(``examples/layers/go-dev/gopls_closure.py``), its stager and the frozen shell
-writer were deleted by #254; no row here runs, imports or compares them.
+``go-dev-helper verify-installed``, plus the pinned ``go``. The Python reader, its
+stager and the frozen shell writer were deleted by #254; no row here runs, imports or
+compares them, and the deletion guard in ``gopls-closure-parity.py`` holds that.
 
 The last run in which a second implementation existed was ``VERIFIED_ON`` at
 ``VERIFIED_AT``. Every row below is that claim, re-aimed at the Go program and
@@ -41,7 +41,7 @@ The suite starts inside the OS boundary in ``fixtures/rust-toolchain/sandbox.py`
 before importing anything under test: a native ``go`` child is not covered by any
 in-process control. A host that cannot provide the boundary exits 3
 ``ISOLATION-UNAVAILABLE`` rather than running unconfined. There is no Python audit
-hook any more (#254 retired ``guards.py``): no Python program under test runs in
+hook any more (#254 retired the Python audit hook): no Python program under test runs in
 this process, and every child this suite starts is either allowlisted by the
 boundary or refused by it. What the boundary does not prove is unchanged and is
 stated in CONTRIBUTING.

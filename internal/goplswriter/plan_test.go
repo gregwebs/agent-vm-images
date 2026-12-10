@@ -141,8 +141,10 @@ func TestTheReportNamesTheSixDestinations(t *testing.T) {
 			t.Fatalf("the report does not name %s:\n%s", destination, joined)
 		}
 	}
-	// D17: the hint names Go commands, never the Python tools #254 deletes.
-	for _, forbidden := range []string{"python3", "gopls_closure.py", "gopls-closure-update.py"} {
+	// D17: the hint names Go commands, never `python3`. The two deleted Python file
+	// names that used to be listed here are now the deletion guard's subject
+	// (script/test/gopls-closure-parity.py), which is their one owner.
+	for _, forbidden := range []string{"python3"} {
 		if strings.Contains(joined, forbidden) {
 			t.Fatalf("the report still names %q:\n%s", forbidden, joined)
 		}

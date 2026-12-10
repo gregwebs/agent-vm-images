@@ -22,7 +22,10 @@ REVIEWED_ARGS_FILE=${CHECKER%/*}/reviewed-args.txt
 HELPER_BUILD=${CHECKER%/*}/../build/example-helper.sh
 # Known space-free paths, explicitly moved from agent-vm's ci-contracts.sh:
 # deletion/rename must fail rather than silently leave lint coverage.
-GUARDED='chrome-devtools/agent-vm-chrome-mcp chrome-devtools/chrome-devtools-mcp.sh go-dev/gopls_closure.py go-dev/install-go.sh go-dev/install-golangci-lint.sh go-dev/install-gopls.sh go-dev/verify-toolchain.sh roc-dev/install-roc.sh roc-dev/verify-toolchain.sh rust-dev/install-kache.sh rust-dev/install-rust.sh rust-dev/install-verus.sh rust-dev/verify-toolchain.sh'
+GUARDED='chrome-devtools/agent-vm-chrome-mcp chrome-devtools/chrome-devtools-mcp.sh go-dev/install-go.sh go-dev/install-golangci-lint.sh go-dev/install-gopls.sh go-dev/verify-toolchain.sh roc-dev/install-roc.sh roc-dev/verify-toolchain.sh rust-dev/install-kache.sh rust-dev/install-rust.sh rust-dev/install-verus.sh rust-dev/verify-toolchain.sh'
+# #254 deleted the go-dev layer's Python reader from this list with the file: a Python
+# file reintroduced at a layer root fails the sweep as `unguarded example script`
+# (self-test case 101 plants one), which is why no Python file is guarded here.
 # A layer may also carry its own Go module under `helper/` (ADR 0017, example
 # layers stay self-contained). Both layers that do are listed below; rust-dev's is
 # linked into the root module (#232) and go-dev's is not (#249, owner ruling G1),
@@ -1145,7 +1148,7 @@ self_test() {
     SCRATCH=$(mktemp -d)
     trap 'rm -rf "$SCRATCH"' EXIT
     local n tree chrome go rust wrapper expected rc telemetry file pnpmdir bundle lock
-    local godir godocker goplsdir goplshelper rusttool rustdocker rustverify
+    local godir godocker goplsdir rusttool rustdocker rustverify
     local rocdir rocdocker rocinstall rocverify
     check_self_test_table "$CHECKER" "$SELF_TEST_CASES" "$SCRATCH"
     self_test_label_controls "$SCRATCH"

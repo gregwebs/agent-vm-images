@@ -1,11 +1,11 @@
 package goplsstage
 
-// The staging writer's own witnesses. The differential in
-// script/test/gopls-stage-parity.py holds this writer and the Python stager to each
-// other over the fixture closure and the real release; these tests hold the rules that
-// a differential over accepted runs cannot see: the refusal before any child, the
-// compiler that is not the pin, the release whose language is too new, the retained
-// proposal, the carried review and the two Linux targets.
+// The staging writer's own witnesses. script/test/gopls-stage-parity.py held this
+// writer and the Python stager to each other over the fixture closure and the real
+// release until #254 deleted that stager; these tests hold the rules that a comparison
+// over accepted runs could not see: the refusal before any child, the compiler that is
+// not the pin, the release whose language is too new, the retained proposal, the
+// carried review and the two Linux targets.
 //
 // The Go child is a fake here on purpose: no test in this file reaches the network or
 // compiles gopls. What it records is the request the writer would have made, which is

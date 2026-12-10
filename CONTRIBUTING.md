@@ -123,7 +123,7 @@ bash script/dev/upgrade-rust-toolchain.sh 1.98.1    # expected: unchanged
 bash script/dev/upgrade-rust-toolchain.sh --check   # offline verification
 python3 script/test/rust-toolchain-pins.py
 python3 script/test/rust-toolchain-maintenance.py
-bash script/test/example-layers.sh --self-test       # 180 cases
+bash script/test/example-layers.sh --self-test
 bash script/test/rust-example.sh --self-test          # harness controls, no daemon
 ```
 
@@ -165,14 +165,14 @@ bash script/dev/upgrade-gopls.sh --check    # offline verification
 python3 script/test/gopls-closure-pins.py --go-root /abs/native/go1.27.3
 python3 script/test/gopls-closure-maintenance.py --go-root /abs/native/go1.27.3
 python3 script/test/gopls-stage-parity.py --go-root /abs/native/go1.27.3 \
-  --same-release                                     # the real release, both writers
-bash script/test/example-layers.sh --self-test       # 180 cases
+  --same-release                                     # the real release, frozen trees
+bash script/test/example-layers.sh --self-test
 bash script/test/go-example.sh --self-test           # harness controls, no daemon
 ```
 
 Staging is `avm-pin gopls stage` since #252 and publication is
 `avm-pin gopls-upgrade` since #253: `script/dev/upgrade-gopls.sh` locates that
-writer and hands the run to it, and the shell engine it used to source is no longer
+writer and hands the run to it, and the Python engine it used to source is no longer
 on this path. The staging verb alone (it writes a candidate directory and publishes
 nothing):
 
@@ -191,9 +191,10 @@ with the layer's pinned Go (`GOTOOLCHAIN=go<GO_VERSION>`, asserted), so `--go` i
 never a free choice. No Python is involved in a writer run. The staging rules are
 the layer's own `closure` package, which the image compiles too, so the maintainer's
 writer and the image's installer cannot disagree; `script/test/gopls-stage-parity.py`
-compares the Go staging verb with the Python stager (kept as a host-only oracle until
-#254) over the synthetic fixture, and
-`--same-release` repeats the comparison on the reviewed release with the real proxy. The run regenerates the module graph
+held the Go staging verb and the Python stager (a host-only oracle until #254 deleted
+it) to each other over the synthetic fixture, and `--same-release` repeats that
+comparison on the reviewed release with the real proxy. The staged trees are frozen in
+`frozen-stage.json`, recorded on the last date both programs existed. The run regenerates the module graph
 and sums through the checksum database, cross-builds both Linux targets from the
 staged files with `GOPROXY=off`, and publishes the five closure files plus the
 Dockerfile assertion as one transaction. A changed root, sum set, notice layout,
@@ -807,14 +808,16 @@ byte store reaches it, and not something a maintainer run or an image build can
 pass. They run no Python under test and install no audit hook: the programs under
 test are Go and shell. Since #245 they no longer compare two implementations
 either; each suite's header states which claims it froze and what a drift can no
-longer be caught by. gpg-agent's socket path is a unix socket of at most 104 bytes
+longer be caught by. #254 did the same for the gopls closure suites, which drove the
+last two Python programs under test. gpg-agent's socket path is a unix socket of at most 104 bytes
 on macOS, so each row gets a short `TMPDIR` of its own; a deep temp path fails with
 `can't connect to the gpg-agent: File name too long`.
 
 The OS boundary in `script/test/fixtures/rust-toolchain/sandbox.py` -- network
 isolation, a filesystem view and, on macOS, an executable allowlist -- is used by
 the **gopls closure** suites, which run the real `go` inside it: a native child is
-not covered by the Python audit hook in `guards.py` beside it. Off-host traffic is
+not covered by any Python control in the parent, which is why the boundary is the
+operating system's. Off-host traffic is
 denied and only loopback is usable on both platforms. Executable allowlisting is
 macOS-only: `sandbox-exec` checks every `exec` against the declared paths, so a
 copy of an allowed binary does not start. Linux needs `bubblewrap`
@@ -826,11 +829,12 @@ job sets it) or bubblewrap cannot configure its network namespace. The network
 namespace and the filesystem view are the OS layer's guarantee, and Landlock's
 `EXECUTE` rules refuse a *direct* `exec` outside the list -- but a listed ELF
 loader can start another program without a kernel `exec` of that file, so this is
-not an executable allowlist. On Linux the in-process audit hook in `guards.py`
-(installed in every fixture child before the modules under test are imported) is
-the authority for which programs run. The kernel-side gap is follow-up work, not a
-property the suites claim. On a host with neither sandbox tool, the gopls suites
-exit nonzero before running anything under test.
+not an executable allowlist. On Linux the authority for which programs run is the
+reviewed executable list plus review — #254 retired the in-process Python audit hook,
+because no Python program under test runs in a fixture child any more and a hook with
+no subject is not evidence. The kernel-side loader gap is follow-up work (#114), not a
+property the suites claim. On a host with neither sandbox tool, the gopls suites exit
+nonzero before running anything under test.
 
 The dsh upgrade suite's refused runs need the same kind of prerequisite, and it is
 not optional: `script/test/pinsuite/harness/confine.go` runs those rows under an OS

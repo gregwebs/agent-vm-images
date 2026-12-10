@@ -13,7 +13,7 @@ package main
 // internal/goplsstage.
 //
 // The diagnostic prefix is frozen at `gopls-closure-update: `, the prefix of the
-// Python stager this ports: both writer suites match it.
+// Python stager this ports (deleted by #254): both writer suites match it.
 
 import (
 	"context"

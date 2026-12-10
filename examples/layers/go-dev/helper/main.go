@@ -7,10 +7,9 @@
 //
 // This slice (#249) shipped one verb. `check` reads the committed gopls closure
 // and proves it offline: the same five files, the same rules and the same printed
-// release as examples/layers/go-dev/gopls_closure.py, which stays live as the
-// oracle until #254 deletes it. It runs no Go command and makes no network
-// request, which is why the recipe runs it with `--network=none` and only the
-// binary and the data mounted.
+// release the Python reader gave before #254 deleted it. It runs no Go command and
+// makes no network request, which is why the recipe runs it with `--network=none`
+// and only the binary and the data mounted.
 //
 // #250 adds the second verb, `verify-installed`: the same load, then the installed
 // binary at exactly the requested path, its notice file, and the build information

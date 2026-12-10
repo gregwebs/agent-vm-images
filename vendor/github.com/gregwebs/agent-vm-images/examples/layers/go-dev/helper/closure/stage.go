@@ -8,12 +8,11 @@ package closure
 // committed bytes: that the wrapper is in the reviewed canonical form, that both
 // checksum kinds exist for every selected module, that the selection obeys the
 // reviewed adoption restriction, that the notice layout is the one the ADR
-// inspected, and that the signature inventory names this selection. The Python
-// stager answered those questions in its own code, which is a second authority over
-// the same rules; this file is the single answer both sides call. `stage.go` in
-// script/dev/gopls-closure-update.py is gone when #254 lands; until then the
-// differential in script/test/gopls-stage-parity.py holds both answers to each
-// other.
+// inspected, and that the signature inventory names this selection. The deleted
+// Python stager answered those questions in its own code, which was a second
+// authority over the same rules; this file is now the single answer both sides call
+// (#254 deleted that stager, and script/test/gopls-stage-parity.py holds the staged
+// trees frozen against this package).
 //
 // Nothing here runs a command or makes a request. Resolution (`go get -tool`, `mod
 // tidy`, `mod download`) and the two offline cross-builds live in the writer's own

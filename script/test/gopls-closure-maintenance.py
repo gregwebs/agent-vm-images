@@ -11,8 +11,8 @@ What runs is the shipped code: the preflight, the staging, the review determinat
 publication transaction and its rollback, the refusal rules and the signal states. The faults
 are the ones the Go writer itself reads: ``AVM_PIN_FIXTURE_SEAMS`` (``pause-at=``,
 ``fail-write=``, ``fail-restore=``) and the loopback proxy's ``hold()``. Nothing patches a
-script, and no Python code under test runs in this process -- so the audit hook that used to
-guard it (`guards.py`) is gone; the OS boundary is what confines the children.
+script, and no Python code under test runs in this process -- so the Python audit hook that
+used to guard it is gone (#254); the OS boundary is what confines the children.
 
 Two harness pieces used to read the deleted Python reader and no longer do: the settings
 probe builds its own stdlib module in a stated environment and compares against a literal

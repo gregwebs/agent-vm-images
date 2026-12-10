@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """One-sided claims about the gopls closure reader: the layer's own Go `check` (#249).
 
-The second implementation is gone. #254 deleted the Python reader
-(`examples/layers/go-dev/gopls_closure.py`), so every row here is a claim about one
-program, frozen on `VERIFIED_ON` at `VERIFIED_AT` -- the last run in which the two
-were still compared. All 68 cases were compared rows; the 7 `FIXED (#188 G3)` cases
-were two-sided witnesses of a defect this reader refuses, and are now one-sided.
+The second implementation is gone. #254 deleted the Python reader that preceded this
+one, so every row here is a claim about one program, frozen on `VERIFIED_ON` at
+`VERIFIED_AT` -- the last run in which the two were still compared. All 68 cases were
+compared rows; the 7 `FIXED (#188 G3)` cases were two-sided witnesses of a defect this
+reader refuses, and are now one-sided.
+
+This file also carries the repository's deletion guard (`test_deleted_oracle_is_absent`):
+the seven deleted paths, the names and digests of their bytes, the API names they
+defined and the machinery that only ran them are absent from every tracked file, and
+twelve reintroduction controls prove the guard is not stuck green.
 
 Each case copies the committed five files into a fresh directory, mutates the copy,
 and asserts:
@@ -48,6 +53,9 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'script' / 'test' / 'fixtures'))
+import deletion_guard  # noqa: E402 - after the fixture path is importable
+
 EXAMPLE = ROOT / 'examples/layers/go-dev'
 DATA = EXAMPLE / 'data/gopls-closure'
 HELPER_BUILDER = ROOT / 'script/build/example-helper.sh'
@@ -84,11 +92,16 @@ FAMILIES = {
     'review scope': 10,
     'caller assertions': 3,
     'fixed G3': 7,
+    # The deletion guard's own rows: the twelve reintroduction controls, the control
+    # that the guard is not stuck red, and one row per live table entry. Counted here
+    # so a guard that stopped running is a red family line like any other.
+    'deleted oracle': 70,
 }
-MINIMUM_CASES = sum(FAMILIES.values())
+# The corpus families only: the deletion guard's family is counted from its own rows.
+MINIMUM_CASES = sum(size for family, size in FAMILIES.items() if family != 'deleted oracle')
 MINIMUM_ACCEPTS = 5
 MINIMUM_REFUSALS = 63
-MINIMUM_FAMILIES = 13
+MINIMUM_FAMILIES = 14
 
 ACCEPT = 0
 REFUSE = 1
@@ -1061,6 +1074,241 @@ CASE_FAMILY = {
 }
 
 
+# --- the deleted oracle -------------------------------------------------------
+# The prohibition table is the only exempt region: everything outside it is scanned
+# like any other file, including this file's own prose. #254 deleted the Python
+# reader, its stager, the frozen shell writer with its two modules and the test
+# launcher, and retired the Python audit hook; these are their names, bytes and the
+# machinery that only ran them.
+DELETED_FILES = (
+    'examples/layers/go-dev/gopls_closure.py',
+    'script/dev/gopls-closure-update.py',
+    'script/test/fixtures/gopls-closure/oracle',
+    'script/test/fixtures/gopls-closure/oracle/gopls_closure.py',
+    'script/test/fixtures/gopls-closure/oracle/gopls-closure-update.py',
+    'script/test/fixtures/gopls-closure/oracle/upgrade-gopls.sh',
+    'script/test/fixtures/gopls-closure/launcher.py',
+    'script/test/fixtures/rust-toolchain/guards.py',
+)
+# Names banned in every tracked file, vendor/ and docs included. `gopls_closure`
+# also covers `gopls_closure_update` and every `import gopls_closure`.
+DELETED_NAMES = (
+    'gopls_closure',
+    'gopls-closure-update.py',
+    'gopls-closure/oracle',
+    'gopls-closure/launcher.py',
+    'guards.py',
+)
+# An import does not have to spell a file name: every tracked Python file is parsed and
+# its imported modules *and bound names* read, so the parenthesised form, a
+# line-continued import and any alias are one rule.
+DELETED_MODULES = ('gopls_closure', 'gopls_closure_update', 'guards', 'launcher')
+# A renamed copy that keeps the deleted API is a reintroduction too: every tracked
+# Python file's function and class definitions at any depth.
+DELETED_DEFINITIONS = (
+    'ClosureError', 'load_closure', 'render_go_mod', 'parse_wrapper_go_mod',
+    'parse_root_go_mod', 'parse_go_sum', 'render_licenses', 'parse_licenses',
+    'verify_module_build_info', 'verify_module_licenses', 'check_adoption_restriction',
+    'GoEnvironment', 'StageRequest', 'MaintenanceEnvironment', 'write_candidate',
+    '_carried',
+)
+# The five distinct sha256 values of the deleted bytes: an exact copy is the deletion
+# coming back with a new name. One changed byte evades this on purpose (a copy is what
+# it looks for, not a rewrite).
+DELETED_DIGESTS = (
+    'd90e43da9148daca2a0923157f7212bdd74c5f2d8d7037beb25e875353a2f0af',
+    '06c94ed470ccb1d1e2111474e87584d6786afe12739decb8c207f9058cb34483',
+    '7961aee3998622024a81b560452f31d9efd5974f3ae5eaffd0897af0da8227dd',
+    '9ce364b2943719565fa8e6ff327bb48c1bfb4cf8b5e29d7899b31909c9251a29',
+    '247e9ff4720c0f3c00a7ab6e9160a1679cb7038bb437fb63bd861cf13455b584',
+)
+# The machinery that only ran or guarded the deleted programs. Scoped, because the
+# Rust guard keeps `guards.install` in its own table.
+DELETED_MACHINERY = (
+    'guards.install', 'oracle_sources', 'write_launcher', 'ORACLE_WRITER_TOOLS',
+    'python_stage', 'PYTHON_READER', 'PYTHON_STAGER', 'bypass_checker',
+    'mutant_module', 'run_install', 'recording_runner',
+)
+MACHINERY_SCOPE = (
+    'script/test/gopls-',
+    'script/test/fixtures/gopls-closure/',
+    'script/test/go-example.sh',
+    'script/test/example-layers.sh',
+)
+MACHINERY_LABEL = 'the gopls suites and fixtures'
+MACHINERY_TABLE_START = '# --- the deleted oracle'
+MACHINERY_TABLE_END = '\ndef test_deleted_oracle_is_absent'
+# The floors of the live scan. Loose on purpose: an unrelated file deletion must not
+# redden the guard, and the sentinels below carry "this is the checkout".
+MINIMUM_TRACKED_FILES = 1000
+MINIMUM_TRACKED_PYTHON = 100
+SENTINELS = ('go.mod', 'script/test/gopls-closure-parity.py',
+             'examples/layers/go-dev/Dockerfile')
+
+DELETION_TABLE = deletion_guard.Table(
+    files=DELETED_FILES,
+    names=DELETED_NAMES,
+    modules=DELETED_MODULES,
+    definitions=DELETED_DEFINITIONS,
+    digests=DELETED_DIGESTS,
+    machinery=DELETED_MACHINERY,
+    machinery_scope=MACHINERY_SCOPE,
+    machinery_label=MACHINERY_LABEL,
+    exemption=('script/test/gopls-closure-parity.py', MACHINERY_TABLE_START,
+               MACHINERY_TABLE_END),
+)
+
+
+def tracked_bodies() -> list[tuple[str, str]]:
+    """Every tracked file, decoded with replacement: the guard's whole input."""
+    bodies = []
+    for relative in deletion_guard.tracked(ROOT):
+        try:
+            body = (ROOT / relative).read_bytes().decode('utf-8', 'replace')
+        except OSError:
+            continue
+        bodies.append((relative, body))
+    return bodies
+
+
+def reintroduction_controls() -> list[tuple[str, bool, str]]:
+    """The guard's own controls: one plant each, plus the clean tree.
+
+    Each control is a synthetic file set passed to the same ``scan`` the live run
+    calls, so a control cannot pass on a second code path. C0 is the control that the
+    guard is not stuck red; C1-C12 are the reintroductions it must catch.
+    """
+    base = [('README.md', '# fixture\n'), ('script/test/ok.py', 'import os\n')]
+    results: list[tuple[str, bool, str]] = []
+
+    def control(name: str, plant: 'list[tuple[str, str]]',
+                rule: str, *, table: 'deletion_guard.Table' | None = None) -> None:
+        findings = [str(finding) for finding in
+                    deletion_guard.scan(base + plant, table or DELETION_TABLE)]
+        results.append((name, any(rule in finding for finding in findings),
+                        f'({findings})'))
+
+    clean = [finding for finding in deletion_guard.scan(base, DELETION_TABLE)]
+    results.append(('the clean control tree has no finding', clean == [], f'({clean})'))
+    control('C1 a tracked copy of the deleted reader is reported', [
+        ('examples/layers/go-dev/gopls_closure.py', 'the reader\n')],
+        'examples/layers/go-dev/gopls_closure.py is absent')
+    control('C2 a doc line naming the reader is reported', [
+        ('docs/x.md', 'the reader `gopls_closure.py`\n')],
+        "no tracked file names 'gopls_closure'")
+    control('C3 an aliased import of the reader is reported', [
+        ('a.py', 'import gopls_closure as model\n')],
+        "no tracked Python file imports 'gopls_closure'")
+    control('C4 a parenthesised from-import binds the hook name', [
+        ('a.py', 'from x import (\n    guards,\n)\n')],
+        "no tracked Python file imports 'guards'")
+    control('C5 an aliased import of the launcher is reported', [
+        ('a.py', 'import launcher as l\n')],
+        "no tracked Python file imports 'launcher'")
+    control('C6 a path assembled for spec_from_file_location is reported', [
+        ('a.py', "importlib.util.spec_from_file_location('m', "
+                 "'script/dev/gopls-closure-update.py')\n")],
+        "no tracked file names 'gopls-closure-update.py'")
+    control('C7 a Dockerfile mount naming the reader is reported', [
+        ('Dockerfile', 'RUN --mount=type=bind,source=gopls_closure.py,target=/tmp/r.py '
+                       'python3 /tmp/r.py\n')],
+        "no tracked file names 'gopls_closure'")
+    copied = [('script/test/fixtures/x/reader.py', 'synthetic bytes\n')]
+    digest = hashlib.sha256(b'synthetic bytes\n').hexdigest()
+    control('C8 a byte copy of a deleted file is reported', copied,
+            'no tracked file is a byte copy of a deleted file',
+            table=dataclasses.replace(DELETION_TABLE,
+                                      digests=DELETED_DIGESTS + (digest,)))
+    control('C9 a renamed copy that keeps the deleted API is reported', [
+        ('b.py', 'def load_closure(directory):\n    ...\n')],
+        "no tracked Python file defines 'load_closure'")
+    owner = ROOT / 'script/test/gopls-closure-parity.py'
+    planted = owner.read_text() + '# see gopls_closure\n'
+    control('C10 this file is exempt only inside its table region', [
+        ('script/test/gopls-closure-parity.py', planted)],
+        "no tracked file names 'gopls_closure'")
+    control('C11 an unparseable tracked Python file is red', [
+        ('c.py', 'def broken(:\n')],
+        'every tracked Python file parses, so the import scan covers it')
+    control('C12 the retired hook machinery in a fixture is reported', [
+        ('script/test/fixtures/gopls-closure/x.py', 'guards.install([])\n')],
+        "the gopls suites and fixtures do not name 'guards.install'")
+    return results
+
+
+def test_deleted_oracle_is_absent() -> list[tuple[str, bool, str]]:
+    """The row: the controls first, then the live scan over the whole checkout.
+
+    Its static limits, so the claim is not wider than the check:
+
+    * a name assembled at run time (`__import__('gopls_' + 'closure')`, a computed exec
+      path) is out of reach of the text and the AST scan;
+    * a reimplementation with different names and changed bytes passes: the
+      definition ban covers the deleted API's names, the digest ban exact copies only;
+    * a reimplementation in another language is not looked for. For the layer, the
+      example-layers sweep (`unguarded example script`, exact RUN shapes) refuses a
+      new script or mount; for Go code the guarded-import register and review are the
+      controls, not this row;
+    * only tracked files are scanned — an untracked copy is invisible, which is also
+      why it cannot be productive in CI (a checkout has only tracked files);
+    * content is decoded as UTF-8 with replacement, so a name inside a compressed or
+      encoded blob is invisible;
+    * the row runs in full `contracts.sh` (CI `contracts / fast`), not in
+      `--guard-only`;
+    * it proves absence of the deleted implementations, not that nothing else reaches
+      the network or executes a program: that is the OS boundary's job in the suites,
+      and the image's `--network=none` and RUN-shape gates in the layer.
+    """
+    print('deleted oracle: absent, and unnamed anywhere in the tree')
+    results: list[tuple[str, bool, str]] = []
+    for relative in DELETED_FILES:
+        results.append((f'{relative} is absent', not (ROOT / relative).exists(), ''))
+    results.extend(reintroduction_controls())
+
+    bodies = tracked_bodies()
+    findings = {finding.rule: finding for finding in
+                deletion_guard.scan(bodies, DELETION_TABLE)}
+    for relative in DELETED_FILES:
+        rule = f'{relative} is absent'
+        results.append((rule, rule not in findings, f'({findings[rule]})'
+                        if rule in findings else ''))
+    for name in DELETED_NAMES:
+        rule = f"no tracked file names {name!r}"
+        results.append((rule, rule not in findings,
+                        f'({findings[rule]})' if rule in findings else ''))
+    for name in DELETED_MODULES:
+        rule = f"no tracked Python file imports {name!r}"
+        results.append((rule, rule not in findings,
+                        f'({findings[rule]})' if rule in findings else ''))
+    for name in DELETED_DEFINITIONS:
+        rule = f"no tracked Python file defines {name!r}"
+        results.append((rule, rule not in findings,
+                        f'({findings[rule]})' if rule in findings else ''))
+    rule = 'no tracked file is a byte copy of a deleted file'
+    results.append((rule, rule not in findings,
+                    f'({findings[rule]})' if rule in findings else ''))
+    rule = 'every tracked Python file parses, so the import scan covers it'
+    results.append((rule, rule not in findings,
+                    f'({findings[rule]})' if rule in findings else ''))
+    for name in DELETED_MACHINERY:
+        rule = f'{MACHINERY_LABEL} do not name {name!r}'
+        results.append((rule, rule not in findings,
+                        f'({findings[rule]})' if rule in findings else ''))
+    python_files = [relative for relative, _body in bodies if relative.endswith('.py')]
+    results.append((f'the scan covered at least {MINIMUM_TRACKED_FILES} tracked files',
+                    len(bodies) >= MINIMUM_TRACKED_FILES, f'({len(bodies)})'))
+    results.append((f'the scan covered at least {MINIMUM_TRACKED_PYTHON} tracked Python '
+                    f'files', len(python_files) >= MINIMUM_TRACKED_PYTHON,
+                    f'({len(python_files)})'))
+    listing = {relative for relative, _body in bodies}
+    missing = [path for path in SENTINELS if path not in listing]
+    results.append(('the listing is this checkout, not an empty or foreign answer',
+                    missing == [], f'({missing})'))
+    for name, passed, detail in results:
+        print(f'  {"ok  " if passed else "FAIL"} {name} {detail}'.rstrip())
+    return results
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--keep-scratch', action='store_true',
@@ -1080,10 +1328,11 @@ def main(argv: list[str] | None = None) -> int:
     # The family table and the corpus are held to each other by name in both
     # directions: a case with no family cannot be counted, and a family entry with no
     # case would silently lower a floor.
-    if {case.family for case in cases} != set(FAMILIES):
+    corpus_families = {case.family for case in cases} | {'deleted oracle'}
+    if corpus_families != set(FAMILIES):
         raise SystemExit(f'gopls-closure-parity: the corpora use '
-                         f'{sorted({case.family for case in cases} - set(FAMILIES))} and '
-                         f'the floors use {sorted(set(FAMILIES) - {case.family for case in cases})}')
+                         f'{sorted(corpus_families - set(FAMILIES))} and '
+                         f'the floors use {sorted(set(FAMILIES) - corpus_families)}')
     # A former divergence's entry is the authority: a register entry with no case would
     # be a rule nobody witnesses, and a case with no entry could not be built at all.
     registered = set(FORMER_DIVERGENCES)
@@ -1101,6 +1350,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         control = check_wrong_expectation_control(helper, scratch)
         counts = {family: 0 for family in FAMILIES}
+        guard = test_deleted_oracle_is_absent()
+        counts['deleted oracle'] = len(guard)
         accepts = refusals = 0
         problems: list[str] = []
         for index, case in enumerate(cases, start=1):
@@ -1122,8 +1373,13 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(f'case {index}/{len(cases)} ok   {case.name} [{detail}]')
         print(control)
-        # Floors. A table over nothing is a failure, not a pass (ruling R-a).
+        # Floors. A table over nothing is a failure, not a pass (ruling R-a), and no
+        # family may *declare* floor 0: a floor that could be zero is a family that may
+        # empty silently, which is the defect the floor exists to catch.
         for family, floor in FAMILIES.items():
+            if floor <= 0:
+                problems.append(f"family '{family}': floor {floor}, and a floor must be "
+                                f"positive")
             print(f"family '{family}': {counts[family]} cases, floor {floor}")
             if counts[family] < floor or counts[family] == 0:
                 problems.append(f"family '{family}': {counts[family]} cases, floor {floor}")
@@ -1136,6 +1392,9 @@ def main(argv: list[str] | None = None) -> int:
                             f'whose every case refuses proves only that it refuses')
         if refusals < MINIMUM_REFUSALS:
             problems.append(f'{refusals} refusals, want at least {MINIMUM_REFUSALS}')
+        for name, passed, detail in guard:
+            if not passed:
+                problems.append(f'{name} {detail}')
         if problems:
             print('gopls-closure-parity: FAIL', file=sys.stderr)
             for problem in problems:

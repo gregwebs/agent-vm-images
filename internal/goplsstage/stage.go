@@ -14,16 +14,17 @@
 // Publication is not in this package. Since #253 it is `avm-pin gopls-upgrade`
 // (internal/goplswriter), and `script/dev/upgrade-gopls.sh` is that verb's launcher;
 // everything this package writes is under the caller's `--out` plus an
-// invocation-owned scratch tree it removes. The Python stager
-// (`script/dev/gopls-closure-update.py`) is a host-only oracle for the differentials
-// (script/test/gopls-stage-parity.py, gopls-writer-parity.py) and is deleted by #254;
-// script/test/gopls-closure-maintenance.py drives the Go writer.
+// invocation-owned scratch tree it removes. The Python stager that was this package's
+// host-only oracle for the differentials (script/test/gopls-stage-parity.py,
+// gopls-writer-parity.py) was deleted by #254; both suites now hold the staged trees
+// frozen against this package, and script/test/gopls-closure-maintenance.py drives the
+// Go writer.
 //
 // # Rule table
 //
-// In order, with the Python stager (script/dev/gopls-closure-update.py at 236b8b7)
-// as the oracle until #254; line ranges are that file's. Every rule names the test
-// that fails when it is deleted, and the deletion mutation is run in the #252 PR.
+// In order. The Python column is the *historical* stager #254 deleted (at 236b8b7);
+// line ranges are that file's. Every rule names the test that fails when it is
+// deleted, and the deletion mutation is run in the #252 PR.
 //
 //	rule                                                       Python                    test
 //	CI refuses staging before any child                        333-336, 699-709          TestStageRefusesInGitHubActions; cmd: TestGoplsStageGitHubActions

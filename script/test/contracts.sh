@@ -214,7 +214,9 @@ if [ "$guard_only" = false ]; then
     # Both are hermetic and drive built Go programs; the real updater and the
     # native installer are never run here. Since #245 each is a frozen table of
     # claims about one implementation -- see each suite's header for what that
-    # costs -- and the pins suite refuses a reference to a deleted reader.
+    # costs -- and the pins suite refuses a reference to a deleted reader. Each one
+    # still scans its fixtures for the names of the machinery that ran the deleted
+    # programs (`guards.install`, the OS re-exec and its program list).
     python3 script/test/rust-toolchain-pins.py
     python3 script/test/rust-toolchain-maintenance.py
     # The Go example's gopls closure (#103): the real-go pin/install table and the

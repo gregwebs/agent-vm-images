@@ -31,9 +31,9 @@
 # `verify-installed` proves the installed binary against them (#250).
 #
 # This layer installs and runs no Python (#251, owner ruling G8b). Its build used to
-# mount `gopls_closure.py` and apt-install python3 so that file could install the
-# closure; install is Go now, and the Python reader stays host-only as the live
-# oracle until #254. Inherited guest Python may still be present in the parent
+# mount a Python reader and apt-install python3 so that file could install the
+# closure; install is Go now, and #254 deleted that reader, whose only remaining trace
+# was the host-side oracle role. Inherited guest Python may still be present in the parent
 # image as a user feature — that is the parent's, not this layer's, and nothing here
 # depends on it. `script/test/go-example.sh` proves the canary that used to run on
 # this image's Python now runs in an explicit digest-pinned test runtime.
@@ -69,10 +69,10 @@ ARG BASE_IMAGE=ghcr.io/gregwebs/agent-vm-standard@sha256:04701db70ef6c2c75078ca3
 #
 # The host check in `script/test/example-layers.sh` (the same module, built with the
 # same flags, over the same data the image mounts) and the parity suite
-# (`script/test/gopls-closure-parity.py`, this reader against the Python oracle over
-# the committed bytes and a mutant corpus) bind the reader's *behaviour*, not its
-# source: they fail when the rules or their verdicts change, and they stay green for
-# an edit that changes neither. Binding source bytes for a product image is #233's
+# (`script/test/gopls-closure-parity.py`, this reader over the committed bytes and a
+# mutant corpus) bind the reader's *behaviour*, not its source: they fail when the
+# rules or their verdicts change, and they stay green for an edit that changes
+# neither. Binding source bytes for a product image is #233's
 # question, and it is a different one.
 #
 # This stage is a closed instruction set: exactly the FROM below and the RUN below,

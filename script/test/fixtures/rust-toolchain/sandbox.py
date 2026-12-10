@@ -3,10 +3,10 @@
 
 Every fixture child this repository runs is native (the real gpg, the pinned
 ``go``, a compiled witness program), so its authority is the operating system, not
-a Python control in the parent. Until #254 a ``guards.py`` audit hook covered
-Python code in the process that installed it; no Python program under test runs in
-a fixture child any more, and that hook is deleted. This module builds the
-strongest boundary the host offers and never pretends when it cannot.
+a Python control in the parent. Until #254 a Python audit hook covered code in the
+process that installed it; no Python program under test runs in a fixture child any
+more, so that hook was retired. This module builds the strongest boundary the host
+offers and never pretends when it cannot.
 
 What each platform actually enforces, because they are not the same thing:
 

@@ -21,10 +21,9 @@
 //
 // # Rule table
 //
-// In the order the rules fire, with the Python reader
-// (examples/layers/go-dev/gopls_closure.py at 335fd30) as the live oracle until #254;
-// the line ranges are that file's. Every rule names the test that fails when it is
-// deleted, and the deletion mutation is run in the #251 PR.
+// In the order the rules fire. The Python column is the *historical* reader #254
+// deleted: the line ranges are that file's. Every rule names the test that fails when
+// it is deleted, and the deletion mutation is run in the #251 PR.
 //
 //	rule                                                     Python                    test
 //	the closure is loaded and its pin assertions hold        main 1738-1757            main: TestStatusMatrix (wrong --expect-gopls, refused before a child)
@@ -47,10 +46,11 @@
 //	a same-target retry after a late failure succeeds (G3)   absent in Python          TestLateWriteRetryThroughInstall; pins: the declared divergence
 //	status 0 with the release on stdout, 1 on refusal         main 1738-1765            main: TestStatusMatrix
 //
-// The two G3 fixes this verb owns are declared divergences while the Python oracle
-// lives: the oracle leaves the directories it created behind (so a retry over the
-// same target is refused by its own preflight), and its temporary file name is fixed,
-// not invocation-owned. script/test/gopls-closure-pins.py carries both sides of each.
+// The two G3 fixes this verb owns were declared divergences while the Python reader
+// lived: it left the directories it created behind (so a retry over the same target
+// was refused by its own preflight), and its temporary file name was fixed, not
+// invocation-owned. #254 deleted that reader, so only this verb's half is asserted
+// now — in script/test/gopls-closure-pins.py.
 //
 // # What this package is not
 //

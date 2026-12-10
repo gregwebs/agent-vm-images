@@ -525,7 +525,7 @@ installer shape, the kache policy file, the two ENVs that select it (including
 the store's path outside `$HOME`) and that it is installed after the verifier,
 the kache evidence hashing to its ARGs, banned live-bootstrap or
 mutable-channel tokens, and the Verus smoke shape — by
-`script/test/example-layers.sh` (150 cases). Hermetic behaviour:
+`script/test/example-layers.sh`. Hermetic behaviour:
 `python3 script/test/rust-toolchain-pins.py` and
 `python3 script/test/rust-toolchain-maintenance.py`. Native evidence:
 `bash script/test/rust-example.sh --platform linux/arm64|linux/amd64` on a
@@ -548,8 +548,9 @@ layer's language server, and the example owns it:
   (root, `go.mod`, `go.sum`), the dated module-channel determination, the
   unauthenticated proxy provenance and the partial VCS signature inventory.
 
-`examples/layers/go-dev/gopls_closure.py` is the only program that verifies or
-installs this. Ordinary builds run one `go build -mod=readonly` in an environment
+The layer's own Go helper is the only program that verifies or installs this (#251;
+#254 deleted the Python reader that preceded it). Ordinary builds run one
+`go build -mod=readonly` in an environment
 the helper constructs (no inherited `GOFLAGS`/`GOPROXY`/`GONOSUMDB`/`GOENV`,
 `GOTOOLCHAIN=local`, proxy without `,direct`, explicit sumdb key, private caches,
 `CGO_ENABLED=0`, `GOOS=linux` and the image's `GOARCH`), then require the
@@ -590,8 +591,8 @@ Machine-checked here: the committed closure (file set, digests, canonical
 all four ARG-derived assertions), the exact installer/verifier RUN shapes and
 mounts, `--network=none` on the verifier, exactly one `ENV GOTOOLCHAIN=local`, the
 absence of any other `GO*` policy ENV, and banned unpinned-install /
-graph-regeneration / checksum-bypass tokens — by `script/test/example-layers.sh`
-(150 cases). Hermetic behaviour on a pinned native Go:
+graph-regeneration / checksum-bypass tokens — by `script/test/example-layers.sh`.
+Hermetic behaviour on a pinned native Go:
 `python3 script/test/gopls-closure-pins.py --go-root PATH` and
 `python3 script/test/gopls-closure-maintenance.py --go-root PATH`. Native
 evidence: `bash script/test/go-example.sh --platform linux/arm64|linux/amd64

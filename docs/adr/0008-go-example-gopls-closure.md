@@ -47,11 +47,12 @@ Commit the selection, then let one deep helper compile from it.
   Go program. Since #249 the reader is `go-dev-helper check`; since #251 the
   installer is `go-dev-helper install`, and the recipe's separate `check` RUN is
   gone because `install` owns the same pre-fetch check over the same five committed
-  files. `examples/layers/go-dev/gopls_closure.py` is now a **host-only oracle**:
-  nothing in the layer mounts it, the layer installs no interpreter, and it stays
-  live until #254 deletes it. The duplicate reader exists for one slice at a time and
-  its differences are recorded per case in `script/test/gopls-closure-parity.py`;
-  the defects the Go reader fixes (#188 G3) are listed there too.
+  files. The Python reader was a **host-only oracle** until #254 deleted it: nothing
+  in the layer mounted it, the layer installs no interpreter, and its differences from
+  the Go reader were recorded per case in `script/test/gopls-closure-parity.py` — where
+  the defects the Go reader fixes (#188 G3) are still listed as the cases that witness
+  them. After #254 that suite is a one-sided table over the Go reader, frozen on the
+  last date the two were compared.
 - What the layer installs and runs (#251): one Go binary built by the pinned
   `golang:` stage, and that binary installs gopls. No Python is installed by this
   layer (the `python3` token is gone from its apt line) and no Python runs in its
@@ -88,13 +89,14 @@ Commit the selection, then let one deep helper compile from it.
   path, its mode and the installed notice file, proves the pinned compiler and Go
   root with `go env`, and compares the binary's own build info with the reviewed
   selection and Linux target settings. The verifier runs it under
-  `--network=none`; the Python reader stays the oracle on the host for the
-  installed state too, compared per case in
-  `script/test/gopls-closure-pins.py`, and the two defects this verb owns (a mode
-  compared with its special bits, and the notice file's mode) are declared
-  divergences with both verdicts asserted; the strict build-info decoder is a third
-  and a fourth (a duplicate key whose value agrees, a non-JSON constant in a member
-  the oracle does not read), asserted from both sides on the same document. The verb
+  `--network=none`; while the Python reader lived it was the oracle on the host for
+  the installed state too, compared per case in `script/test/gopls-closure-pins.py`, and
+  the two defects this verb owns (a mode compared with its special bits, and the notice
+  file's mode) were declared divergences with both verdicts asserted; the strict
+  build-info decoder added a third and a fourth (a duplicate key whose value agrees, a
+  non-JSON constant in a member the Python reader did not read). #254 deleted that
+  reader, so each row now carries this verb's verdict and names what the Python
+  accepted. The verb
   uses the caller's path spelling rather than a lexical clean, because `..` after a
   symlink resolves at the kernel: cleaning would inspect a file the caller did not
   name. Non-execution is observed by the candidate's own side effect — a marker the
@@ -106,7 +108,8 @@ Commit the selection, then let one deep helper compile from it.
   smoke in `verify-toolchain.sh` stays a separate check, because an
   absolute-path verification answers a different question than "does the guest's
   `PATH` resolve these tools and can they analyse code".
-- The Python oracle (host-only since #251), and what the Go installer ports:
+- The Python reader (host-only since #251, deleted by #254), and what the Go installer
+  ports:
   1. checks the committed data **offline** — exact file set, per-file digests,
      canonical `go.mod`, both checksum kinds for every pinned module, the root
      `go.mod` evidence hash, the reviewed notice sections, the record's review
@@ -122,9 +125,10 @@ Commit the selection, then let one deep helper compile from it.
   against the committed framed evidence (both directions), re-reads and re-checks
   the inputs it copies and publishes, publishes through an invocation-owned
   temporary file, and withdraws **only** the paths and directories that invocation
-  created — so a same-target retry after a late failure succeeds where the oracle's
-  leftover `share/gopls` made its own preflight refuse. Both of those are declared
-  divergences with both verdicts asserted in `script/test/gopls-closure-pins.py`.
+  created — so a same-target retry after a late failure succeeds where the Python
+  installer's leftover `share/gopls` made its own preflight refuse. Both of those were
+  declared divergences with both verdicts asserted in `script/test/gopls-closure-pins.py`
+  until #254 deleted that installer.
 
   Destination ownership is exclusive, not merely preflighted: the binary is hard-linked
   into place (`os.Link` refuses an existing name) and the notice is created with
@@ -180,14 +184,14 @@ Commit the selection, then let one deep helper compile from it.
   stdout/stderr, and every written file's bytes and mode) and, with `--same-release`,
   over the reviewed `v0.23.0` with the real proxy. That run reproduced all six committed
   paths byte for byte from the Go writer, including `pin.json`, so the record's renderer
-  (Go's JSON encoder with HTML escaping off) is held to the Python `json.dumps(indent=2)`
-  output on the committed bytes rather than argued about; a non-ASCII origin field is
+  (Go's JSON encoder with HTML escaping off) was held to the Python `json.dumps(indent=2)`
+  output on the committed bytes rather than argued about; a non-ASCII origin field was
   the one shape the two would spell differently. The stage-time rules themselves are
-  unchanged: the writer's own resolution commands stay out of the layer, and the
-  Python stager's `check`/`current`/`compare` are thin projections over the same loader.
-  The Python writer lives on only as the differential's oracle
-  (`script/test/fixtures/gopls-closure/oracle/`) and is deleted by #254;
-  `script/test/gopls-closure-maintenance.py` drives the Go writer.
+  unchanged: the writer's own resolution commands stay out of the layer, and the Python
+  stager's `check`/`current`/`compare` were thin projections over the same loader.
+  #254 deleted that stager and the shell writer with it; the staged trees are frozen in
+  `frozen-stage.json` and `script/test/gopls-closure-maintenance.py` drives the Go
+  writer.
   The stager regenerates the graph and sums with the layer's **pinned Go**
   (`GOTOOLCHAIN=go<GO_VERSION>`, asserted via `go env GOVERSION`), fetches and
   log-verifies every new sum under the explicit key, cross-builds both Linux
@@ -327,10 +331,10 @@ not claim.
   sentence that a Go-only bump carries the review is therefore not satisfied as
   written — a bump requires a deliberate code change and a renewed review *when
   the reviewed settings differ*, not merely because the version moved. The carry
-  predicate itself still exists and is exercised case by case: `_carried` in
-  `script/dev/gopls-closure-update.py` is driven by `test_carry_matrix` in
-  `script/test/gopls-closure-pins.py` and by the maintenance suite's Go-only-bump
-  case. The maintenance suite measures the refusal with a second real compiler
+  predicate itself is still exercised case by case: `closure.Carried` in the layer's
+  own module is witnessed by `TestCarriedRefusesADifferentSelection` (#254 S2) and by
+  the maintenance suite's Go-only-bump case. The `test_carry_matrix` that drove the
+  deleted Python `_carried` went with it. The maintenance suite measures the refusal with a second real compiler
   whose settings differ (go1.26.5) and records `NOT RUN` for one whose settings
   match (go1.27.0 on a hosted runner), because a compiler the tripwire cannot
   distinguish is not a control for the tripwire.
@@ -385,7 +389,7 @@ python3 script/test/fixtures/gopls-closure/sandbox-feasibility.py --go-root /abs
 ```
 
 Static: `bash script/test/example-layers.sh` and
-`bash script/test/example-layers.sh --self-test` (150 cases, including the
+`bash script/test/example-layers.sh --self-test` (including the
 numeric label-sequence guard), plus the repository-wide `contracts.sh`. Native
 evidence: `bash script/test/go-example.sh --platform linux/arm64|linux/amd64
 --no-cache` on a native daemon, whose phases are the build with the retained
