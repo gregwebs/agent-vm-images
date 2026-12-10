@@ -303,6 +303,59 @@ func TestCarriedRefusesADifferentSelection(t *testing.T) {
 	if Carried(nil, data.Pin.Gopls, candidate) {
 		t.Fatal("a first adoption carried a review")
 	}
+	// The remaining conjuncts the deleted Python carry matrix witnessed, moved here in
+	// #254 so each rule still names the test that fails when it is deleted.
+	//
+	// The transported notice bytes are reviewed evidence: a record whose notice file
+	// digest changed describes bytes no reviewer has seen.
+	changedLicences := *data
+	changedLicences.Pin.Files = map[Filename]SHA256{}
+	for name, digest := range data.Pin.Files {
+		changedLicences.Pin.Files[name] = digest
+	}
+	changedLicences.Pin.Files[FileLicenses] = SHA256("0" +
+		string(data.Pin.Files[FileLicenses])[1:])
+	if Carried(&changedLicences, data.Pin.Gopls, candidate) {
+		t.Fatal("a different notice file digest did not stop the carry")
+	}
+	// The signature inventory is part of the reviewed scope in both directions: a
+	// candidate carrying a record the review does not is new evidence, and a review
+	// carrying a record the candidate dropped no longer describes this selection.
+	addedSignature := *candidate
+	addedSignature.Signatures = append([]SignatureEvidence{}, candidate.Signatures...)
+	addedSignature.Signatures = append(addedSignature.Signatures, SignatureEvidence{
+		ID: ModuleID{Path: "example.test/dep", Version: "v1.0.0"}})
+	if Carried(data, data.Pin.Gopls, &addedSignature) {
+		t.Fatal("an added signature record did not stop the carry")
+	}
+	droppedSignature := *data
+	droppedSignature.Pin.Review.Signatures = nil
+	if len(data.Pin.Review.Signatures) == 0 {
+		t.Fatal("the committed review carries no signature record, so the drop is not witnessed")
+	}
+	if Carried(&droppedSignature, data.Pin.Gopls, candidate) {
+		t.Fatal("a dropped signature record did not stop the carry")
+	}
+	// The determination's own sentence and the signature policy are reviewed
+	// constants: a record that changed either was not taken under this rule.
+	revisedReason := *data
+	revisedReason.Pin.Review.Reason = data.Pin.Review.Reason + " (revised)"
+	if Carried(&revisedReason, data.Pin.Gopls, candidate) {
+		t.Fatal("a revised determination reason did not stop the carry")
+	}
+	revisedRule := *data
+	revisedRule.Pin.Review.SignatureRule = VcsSignaturePolicy + "-other"
+	if Carried(&revisedRule, data.Pin.Gopls, candidate) {
+		t.Fatal("a revised signature policy did not stop the carry")
+	}
+	// The pinned compiler is not reviewed module content: `Carried` takes no compiler
+	// input, so a bump of the record's own `go` slot alone still carries. That is held
+	// here rather than left as a comment, because deleting the field would be silent.
+	bumpedCompiler := *data
+	bumpedCompiler.Pin.Go = GoVersion("1.26.5")
+	if !Carried(&bumpedCompiler, data.Pin.Gopls, candidate) {
+		t.Fatal("a pinned compiler bump alone stopped the carry")
+	}
 }
 
 // TestProjectSignaturesRefusesAVersionTheInventoryHasNotSeen: a selected path at
