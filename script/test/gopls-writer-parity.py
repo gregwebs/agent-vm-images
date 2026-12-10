@@ -249,19 +249,6 @@ MAPPING = [
     # invocation one level off its own directory); the Go writer names the Go commands.
     # Each side's block is dropped here and asserted whole by `declared_gates`, so a change
     # to either engine's hint reddens rather than passing as an unrelated difference.
-    ('oracle', re.compile(r'^  bash script/dev/upgrade-gopls\.sh --check$'), None),
-    ('oracle', re.compile(r'^  python3 examples/layers/go-dev/gopls_closure\.py check '
-                          r'\\$'), None),
-    ('oracle', re.compile(r'^    examples/layers/go-dev/data/gopls-closure --expect-gopls '
-                          r'VERSION --expect-go GOVERSION$'), None),
-    ('oracle', re.compile(r'^  python3 script/dev/gopls-closure-update\.py compare '
-                          r'PROPOSAL_DIR DATA_DIR$'), None),
-    ('oracle', re.compile(r'^  python3 script/test/gopls-closure-pins\.py --go-root '
-                          r'PATH$'), None),
-    ('oracle', re.compile(r'^  python3 script/test/gopls-closure-maintenance\.py '
-                          r'--go-root PATH$'), None),
-    ('oracle', re.compile(r'^  bash script/test/example-layers\.sh --self-test$'), None),
-    ('oracle', re.compile(r'^  bash script/test/contracts\.sh$'), None),
     ('go', re.compile(r'^  avm-pin gopls-upgrade --root "\$PWD" --check$'), None),
     ('go', re.compile(r'^  go test -count=1 \./internal/publication/\.\.\. '
                       r'\./internal/goplsstage/\.\.\. \./internal/goplswriter/\.\.\.$'),
@@ -271,27 +258,11 @@ MAPPING = [
     # stager's transcript line and the Go writer's refusal. One token, carrying the file
     # that drifted, so the wording is declared and the subject still compared; R06 is the
     # row that prints both.
-    ('oracle', re.compile(r'^gopls-closure-update: the reviewed proposal changed since it '
-                          r'was retained: (\S+)$'), 'proposal-drift'),
     ('go', re.compile(r'^gopls-closure: refusing the reviewed proposal changed since it '
                       r'was retained: (\S+)$'), 'proposal-drift'),
     # D16: the stager transcript's run-local line. The shell stager prints that it bound
     # the supplied proposal; the Go writer carries the same fact in its publication
     # result and prints nothing. The row asserts the oracle's line directly.
-    ('oracle', re.compile(r'^proposal bound: .*$'), None),
-    # D16: the stager transcript's missing-input line. The shell stager names the file it
-    # could not read; the Go writer reports the partial state without it. R17 asserts both.
-    ('oracle', re.compile(r'^gopls-closure-update: missing input: (\S+)$'), None),
-    # D15: the one Dockerfile-slot refusal, in two engine vocabularies (the shell stager
-    # names the file, the Go writer does not). One token, no groups: the row's own check
-    # names the sentence. R19 witnesses both.
-    ('oracle', re.compile(r'^gopls-closure-update: Dockerfile: expected exactly one ARG '
-                          r'GOPLS_VERSION line$'), 'dockerfile-slot'),
-    # D15: one sentence, two prefixes (the staging transcript vs the writer's own
-    # diagnostic) for the committed-bytes drift R14b provokes. The file it names is
-    # compared; the prefix is declared.
-    ('oracle', re.compile(r'^gopls-closure-update: (\S+: bytes differ from the committed '
-                          r'digest)$'), 'bytes-drifted'),
     ('go', re.compile(r'^gopls-closure: (\S+: bytes differ from the committed digest)$'),
      'bytes-drifted'),
     ('go', re.compile(r'^gopls-closure-update: expected exactly one ARG GOPLS_VERSION '
@@ -300,48 +271,27 @@ MAPPING = [
     # writer names itself, wrapped across two lines (the argv is the launcher's, the line
     # break is the shell's); the Go writer names the verb on one line. Both are dropped
     # here and each side's shape is asserted by `rerun_hint`, so a rewritten hint reddens.
-    ('oracle', re.compile(r'^    bash <ROOT>/script/dev/upgrade-gopls\.sh v0\.0\.3 '
-                          r'--review-determination YYYY-MM-DD --reviewer NAME \\$'), None),
-    ('oracle', re.compile(r'^      --proposal <TMP>/<PROPOSAL>$'), None),
-    # D4/D15, the incomplete-recovery texts. The shell writer reports the failed rollback
-    # copy and names the backup, then says the outcome is undecided. The Go writer reports
-    # the same refused copy, then names *two* retained scratch directories (its publication
-    # work dir and the invocation scratch, D4) where the shell writer names one.
-    ('oracle', re.compile(r'^error: rollback failed: (\S+); recovery backup: '
-                          r'<TMP>/<WORK>/publish-backup/\d+$'), 'rollback-failed'),
     ('go', re.compile(r'^restore incomplete \((\S+): .*\)$'), 'rollback-failed'),
     # D3/D4: what each engine says about the material it kept. The shell writer folds the
     # retention into the sentence that reports the interruption; the Go writer prints it as
     # its own line, naming both directories it kept (D4). Both lines are dropped -- what is
     # retained is asserted by the row's `retains` declaration and `retained_recovery` -- so
     # the sentences that *are* compared stay one-to-one.
-    ('oracle', re.compile(r'^error: publication result undecided; recovery\.json and '
-                          r'publish-backup are retained$'), None),
     ('go', re.compile(r'^recovery material retained at <TMP>/<PUBWORK>$'), None),
     ('go', re.compile(r'^owner scratch retained at <TMP>/<WORK>$'), None),
     # The STOP sentence is one token either way; the directory names in it are D4's
     # (one work dir against a work dir plus the invocation scratch), so the token carries
     # no groups and `stop_names` asserts each side's sentence where a row names it.
-    ('oracle', re.compile(r'^STOP: recover <TMP>/<WORK> before further '
-                          r'edits/builds/commits$'), 'stop-recover'),
     ('go', re.compile(r'^STOP: recover <TMP>/<PUBWORK> together with <TMP>/<WORK> before '
                       r'further edits/builds/commits$'), 'stop-recover'),
     # D15, the interrupted-run texts: a pause seam is one observed event in two vocabularies
     # (the oracle patch's `pause observed:` line, classified above, and the Go seam's own), and
     # the three outcomes a signal can land in are one sentence each per engine.
     ('go', re.compile(r'^avm-pin-fixture: paused at .*$'), 'pause-observed'),
-    ('oracle', re.compile(r'^error: interrupted while taking backups; sources unchanged; '
-                          r'recovery material retained at <TMP>/<WORK>$'),
-     'interrupted-before-publication'),
     ('go', re.compile(r'^interrupted before publication; sources unchanged$'),
      'interrupted-before-publication'),
-    ('oracle', re.compile(r'^error: publication interrupted; sources restored '
-                          r'\(originally absent files removed\); recovery material '
-                          r'retained at <TMP>/<WORK>$'), 'interrupted-restored'),
     ('go', re.compile(r'^publication interrupted; sources restored$'),
      'interrupted-restored'),
-    ('oracle', re.compile(r'^error: publication result undecided when the signal arrived; '
-                          r'recovery material retained at <TMP>/<WORK>$'), 'undecided'),
     ('go', re.compile(r'^publication result undecided when the signal arrived$'),
      'undecided'),
 
@@ -352,8 +302,6 @@ MAPPING = [
     # destination and the inclusive restore; the Go writer narrates the refusal and its
     # reason. Both map to one token carrying the destination, which is what the row compares;
     # the wording is declared here and witnessed by R02's first leg, the row that prints it.
-    ('oracle', re.compile(r'^error: failed to publish (\S+); restoring attempted files '
-                          r'inclusively$'), 'publish-failed'),
     ('go', re.compile(r'^publication failed \((\S+): the fixture refused the write\); '
                       r'restoring$'), 'publish-failed'),
 ]
@@ -1984,9 +1932,8 @@ def normalizer_controls(run: RowRun) -> None:
 def mapping_control() -> None:
     """Every declared text difference of the writer is witnessed by a line it printed.
 
-    The oracle's entries are no longer witnessed: S5b-1 stopped classifying the oracle's
-    streams, and S5b-2 deletes both the entries and the oracle. Requiring them here would
-    be a claim over text nothing produces.
+    One writer, so one side: #254 deleted the shell writer and its declarations with it.
+    An entry nothing produces would be a claim about text no program prints.
     """
     for index, (side, pattern, token) in enumerate(MAPPING):
         if side != 'go':
@@ -2068,8 +2015,6 @@ def run_inside(go_root: pathlib.Path, root: pathlib.Path, workspace: pathlib.Pat
           proof.allowed_copy == 'denied', proof.allowed_copy)
     check('a copied unlisted executable cannot be executed either',
           proof.unlisted_copy == 'denied', proof.unlisted_copy)
-    import guards
-    guards.install(inventory)
     return run_suite(go_root, root, workspace, binary)
 
 

@@ -116,8 +116,8 @@ class Proxy:
 
         class Server(http.server.ThreadingHTTPServer):
             # http.server resolves the bound address with a reverse DNS lookup,
-            # which a fixture child must not make: it is an off-host query, and
-            # the audit hook in guards.py refuses it for exactly that reason.
+            # which a fixture child must not make: it is an off-host query, and the
+            # OS boundary refuses it for exactly that reason.
             def server_bind(self) -> None:
                 socketserver.TCPServer.server_bind(self)
                 self.server_name = '127.0.0.1'

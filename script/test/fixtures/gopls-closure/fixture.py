@@ -2,9 +2,11 @@
 """Synthetic module closure for the gopls-closure fixtures.
 
 The modules here exist only for the hermetic suites. They are served by
-``proxy.py`` and the canonical candidate record is produced by the *real*
-maintenance stager, so the checker, the stager and the build agree on one model
-instead of on a hand-written expectation.
+``proxy.py`` and the canonical candidate record is produced by the *real* Go
+stager (``avm-pin gopls stage``, through its documented fixture seam), so the
+reader, the stager and the build agree on one record instead of on a hand-written
+expectation. This module imports no implementation: after #254 the Python reader
+and its stager are deleted, and nothing here is a second copy of a rule.
 
 Two deliberate fixture-only properties, both labelled everywhere they appear:
 
@@ -17,7 +19,6 @@ Two deliberate fixture-only properties, both labelled everywhere they appear:
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import io
 import os
 import subprocess
@@ -33,7 +34,6 @@ for _path in (Path(__file__).resolve().parent, MODEL_DIRECTORY):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
-import gopls_closure as model  # noqa: E402
 import proxy as proxy_module  # noqa: E402
 from executables import go_executables  # noqa: E402,F401 - re-exported for the suites
 
@@ -55,21 +55,14 @@ REVIEWED_ON = '2026-01-02'
 REVIEWER = 'fixture-reviewer'
 
 
-def load_module(name: str, path: Path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    previous = sys.dont_write_bytecode
-    sys.dont_write_bytecode = True
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.dont_write_bytecode = previous
-    return module
+def escaped_module_path(path: str) -> str:
+    """Go's module-cache escaping: an upper-case letter becomes ``!`` + lower case.
 
-
-updater = load_module('gopls_closure_update', REPOSITORY_ROOT / 'script' / 'dev'
-                      / 'gopls-closure-update.py')
+    One function, here, because the loopback proxy is served under the escaped
+    spelling the `go` child asks for: a fixture that escaped differently would 404
+    its own modules.
+    """
+    return ''.join('!' + letter.lower() if letter.isupper() else letter for letter in path)
 
 
 def module_zip(path: str, version: str, files: dict[str, bytes]) -> bytes:
@@ -213,14 +206,6 @@ class Fixture:
     # global: the suite that builds it is the suite that allowlists it.
     writer: Path
 
-    def environment(self) -> 'updater.MaintenanceEnvironment':
-        return updater.MaintenanceEnvironment(
-            proxy=self.proxy.url(), sumdb='off', toolchain=f'go{PINNED_GO}',
-            host_go=self.go_root / 'bin' / 'go', transport={}, in_github_actions=False)
-
-    def build_environment(self) -> model.GoEnvironment:
-        return model.GoEnvironment(self.proxy.url(), 'off')
-
     def stage(self, gopls: str = 'v0.0.1', *, name: str | None = None,
               current: Path | None = None, reviewed_on: str | None = REVIEWED_ON,
               reviewer: str | None = REVIEWER) -> Path:
@@ -256,10 +241,10 @@ def build(workspace: Path, go_root: Path, *, writer: Path | None = None) -> Fixt
     proxy = proxy_module.Proxy()
     for (path, version), files in modules().items():
         # The proxy speaks escaped paths, exactly as the Go command asks for them.
-        proxy.add_module(model.escape_module(path), version,
+        proxy.add_module(escaped_module_path(path), version,
                          zip_bytes=module_zip(path, version, files),
                          mod_bytes=files['go.mod'])
-    proxy.add_list(model.escape_module(ROOT),
+    proxy.add_list(escaped_module_path(ROOT),
                    ['v0.0.1', 'v0.0.2', 'v0.0.3', 'v0.0.4', 'v0.0.5', 'v0.0.6', 'v0.0.7'])
     dockerfile = workspace / 'Dockerfile'
     dockerfile.write_text(f'ARG GO_VERSION={PINNED_GO}\nARG GOPLS_VERSION=v0.0.1\n'

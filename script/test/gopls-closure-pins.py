@@ -122,7 +122,7 @@ ARCHITECTURES = ('amd64', 'arm64')
 FAMILIES = {
     'reader on synthetic records': 44,
     'exact-tree predicate': 8,
-    'stager': 10,
+    'stager': 11,
     'go install': 34,
     'installer environment and dependencies': 11,
     'installed state': 33,
@@ -987,7 +987,14 @@ def test_fixture_stage(fixture, helper: Path) -> Path:
     """The shipped stager's candidate, read back by the shipped reader and this suite."""
     block('stager: the shipped stager produces a verifiable synthetic candidate')
     fixture.proxy.clear_requests()
-    candidate = fixture.stage('v0.0.1')
+    try:
+        candidate = fixture.stage('v0.0.1')
+    except SystemExit as error:
+        # A stager that cannot produce the candidate is the first row's failure, not an
+        # unlabelled exception: the rest of the table has nothing to read.
+        check('the Go stager staged the fixture candidate', False, str(error))
+        raise
+    check('the Go stager staged the fixture candidate', True)
     accepted = check_record(helper, candidate)
     check('the staged candidate passes the strict offline reader',
           accepted.returncode == 0 and accepted.stdout == RELEASE_LINE
@@ -1064,6 +1071,8 @@ def build_info_of(binary: Path, go_root: Path) -> dict:
 def test_go_install(fixture, staged: Path, root: Path, fixture_helper: Path,
                     shipped_helper: Path) -> None:
     """One real loopback build per Linux target, and the rows the issue names."""
+    import fixture as fixture_module
+
     block('go install: one real build per Linux target')
     minimum_requests = 3
     requests_by_arch: dict[str, 'list[str]'] = {}
@@ -1086,7 +1095,7 @@ def test_go_install(fixture, staged: Path, root: Path, fixture_helper: Path,
               and (base / 'share' / 'gopls' / LICENSE_FILE).stat().st_mode & 0o777
               == 0o644)
         go_requests = fixture.proxy.requested_paths()
-        selected_paths = {escaped_module_path(module['path'])
+        selected_paths = {fixture_module.escaped_module_path(module['path'])
                           for module in document['modules']}
         observed_paths = {path.split('/@v/')[0].lstrip('/') for path in go_requests}
         check(f'{arch}: the Go build requested module objects and nothing else',
@@ -1117,8 +1126,6 @@ def test_go_install(fixture, staged: Path, root: Path, fixture_helper: Path,
 
     block('go install: the checksum layer, not the checker, stops replaced content')
     for kind, fragment in (('zip', 'checksum mismatch'), ('mod', 'checksum mismatch')):
-        import fixture as fixture_module
-
         if kind == 'zip':
             original = fixture_module.module_zip(DEP, 'v1.0.0', {
                 'go.mod': b'module example.test/dep\n', 'dep.go': b'package dep\n'})
@@ -1269,7 +1276,10 @@ def test_hostile_ambient(fixture, staged: Path, fixture_helper: Path) -> None:
           (base / 'bin' / 'gopls').is_file()
           and (base / 'bin' / 'gopls').read_bytes()[:4] == b'\x7fELF')
     document = pin_document(staged)
-    reviewed = {escaped_module_path(module['path']) for module in document['modules']}
+    import fixture as fixture_module
+
+    reviewed = {fixture_module.escaped_module_path(module['path'])
+                for module in document['modules']}
     observed = {path.split('/@v/')[0].lstrip('/')
                 for path in fixture.proxy.requested_paths()}
     check('the hostile run requested only reviewed identities',
@@ -1813,11 +1823,6 @@ def copy_candidate(source: Path, directory: Path) -> Path:
     for name in (*FILE_KEYS, 'pin.json'):
         shutil.copyfile(source / name, directory / name)
     return directory
-
-
-def escaped_module_path(path: str) -> str:
-    """Go's module-path escaping: an upper-case letter becomes `!` + lower case."""
-    return ''.join('!' + letter.lower() if letter.isupper() else letter for letter in path)
 
 
 def test_wrong_selection_binary(fixture, staged: Path, root: Path,

@@ -86,10 +86,10 @@ UNREACHABLE_PID = 4194305
 # --- the tree ---------------------------------------------------------------
 
 def live_sources() -> dict[str, Path]:
-    """The one writer file a tree takes from this checkout: the launcher.
+    """The one writer file a tree takes from this checkout: the entry point.
 
     The policy is compiled into the fixture ``avm-pin`` the suite puts first on PATH, so
-    the checkout contributes no stager and no model file to the tree any more.
+    the checkout contributes no stager and no implementation file to the tree.
     """
     return {WRITER: REPOSITORY_ROOT / WRITER}
 
