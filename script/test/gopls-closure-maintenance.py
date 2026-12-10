@@ -1695,27 +1695,33 @@ def main() -> int:
         remove_tree(root)
 
     print()
+    # The zero rule must not exempt itself. No family may *declare* floor 0 -- the table's
+    # floors are all positive -- so the only way a family escapes `count >= floor` is the
+    # NOT RUN predicate below, which is itself asserted: a NOT RUN family must be one of
+    # CONDITIONAL, and it must have run no checks. A floor the table could set to 0 would be
+    # a family that may empty silently, which is the defect this rule exists to catch.
+    for name, floor in FAMILIES.items():
+        if floor <= 0:
+            Failures.append(f"family '{name}': floor {floor}, and only a conditional NOT RUN "
+                            f"may have no floor")
+    for name in sorted(NOT_RUN_FAMILIES):
+        if name not in CONDITIONAL:
+            Failures.append(f"family '{name}' printed NOT RUN but is not conditional")
+        if FAMILY_COUNTS[name] != 0:
+            Failures.append(f"family '{name}' printed NOT RUN but ran "
+                            f"{FAMILY_COUNTS[name]} checks")
     expected_total = 0
     for name, floor in FAMILIES.items():
         if name in NOT_RUN_FAMILIES:
-            floor = 0
-            expected_total += 0
-        else:
-            expected_total += FAMILIES[name]
-        if name in NOT_RUN_FAMILIES:
-            # A conditional family whose prerequisite is absent: the floor is 0, so the
-            # "a family at zero is a deleted rule" clause must not fire on it. Linux CI has
-            # no second compiler, which is where this line was first printed.
-            line = f"family '{name}': NOT RUN, floor 0"
+            line = (f"family '{name}': NOT RUN, {FAMILY_COUNTS[name]} checks, no floor "
+                    f"(the table's is {FAMILIES[name]})")
             print(line)
             continue
+        expected_total += FAMILIES[name]
         line = f"family '{name}': {FAMILY_COUNTS[name]} checks, floor {floor}"
         print(line)
         if FAMILY_COUNTS[name] < floor or FAMILY_COUNTS[name] == 0:
             Failures.append(line)
-    for name in NOT_RUN_FAMILIES:
-        if name not in CONDITIONAL:
-            Failures.append(f"family '{name}' printed NOT RUN but is not conditional")
     if Passed < expected_total:
         Failures.append(f'{Passed} checks, floor {expected_total}')
     if Failures:
