@@ -912,12 +912,49 @@ def main() -> int:
               'ARG GOPLS_VERSION=v0.0.1' in (work / dockerfile_relative).read_text())
         check('the writer staged the release itself through the fixture proxy',
               'gopls: (none) -> v0.0.1' in result.stdout, result.stdout[-600:])
+        # --- G6: `--check` writes nothing, and is not vacuous -------------------
+        print('--check touches nothing (G6)')
+        destinations = ([data / name for name in
+                         ('go.mod', 'go.sum', 'gopls.go.mod', 'THIRD_PARTY_LICENSES',
+                          'pin.json')] + [work / dockerfile_relative])
+        mtimes = {path: path.stat().st_mtime_ns for path in destinations}
+        fixture_root.proxy.clear_requests()
         result = writer_check(fixture_root, work, pin_dir)
         check('--check passes on the published tree', result.returncode == 0,
               result.stderr[-400:])
         check('--check prints the committed selection',
               'gopls=v0.0.1' in result.stdout and 'go=' + fixture_module.PINNED_GO
               in result.stdout, result.stdout[-300:])
+        changed = [str(path) for path in destinations
+                   if path.stat().st_mtime_ns != mtimes[path]]
+        check("all six committed destinations keep their mtime across --check",
+              not changed, f'({changed})')
+        check('--check asked the loopback proxy for nothing',
+              fixture_root.proxy.requested_paths() == [],
+              f'({fixture_root.proxy.requested_paths()})')
+
+        # The control: the same run reddens on a mutated pin, so the six unchanged
+        # mtimes above are the check refusing to write, not a check that reads nothing.
+        # The record is written back by the same round-trip ``re_notice`` uses and the
+        # notice row proves ``--check`` accepts, so only the gopls release differs.
+        print('--check against a mutated pin (G6 control)')
+        mutated = tree(root / 'repo-mutated-pin')
+        shutil.copytree(data, mutated / data_relative)
+        record = json.loads((mutated / data_relative / 'pin.json').read_text())
+        record['gopls'] = 'v0.0.4'
+        (mutated / data_relative / 'pin.json').write_text(
+            json.dumps(record, indent=2) + '\n')
+        before = snapshot(mutated / data_relative)
+        result = writer_check(fixture_root, mutated, pin_dir)
+        check('a mutated pin makes --check exit 1', result.returncode == 1,
+              (result.stdout + result.stderr)[-400:])
+        check('the mutated-pin refusal names the pin it read',
+              'golang.org/x/tools/gopls@v0.0.1 != golang.org/x/tools/gopls@v0.0.4'
+              in result.stdout + result.stderr,
+              (result.stdout + result.stderr)[-400:])
+        check('the mutated-pin refusal changed no committed byte',
+              snapshot(mutated / data_relative) == before)
+        remove_tree(mutated)
 
         # --- idempotent repeat ------------------------------------------------
         print('idempotent repeat')
