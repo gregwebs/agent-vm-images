@@ -324,15 +324,23 @@ def consume_request(root: Path, child_pid: int) -> str:
 
 
 def signal_in_session(child_pid: int, request: str) -> str:
-    """SIGTERM to a process in a session this supervisor created, or nothing.
+    """SIGTERM -- or, with a ``kill`` prefix, SIGKILL -- to one of this supervisor's children.
 
     Inside the Linux boundary the pid is namespace-local, so it is translated through
     ``NSpid`` before anything else; and "a session I created" is the *leader*: the child
     this supervisor started, or a descendant of it, because ``bwrap --new-session`` makes
     one of its own on the way in.
+
+    The suite cannot do this itself on every platform: its own ``os.kill`` is refused by the
+    OS boundary (the macOS profile denies it), which is the same reason every signal in a
+    row travels through this channel.
     """
+    document = request.strip()
+    sig = signal.SIGTERM
+    if document.startswith('kill '):
+        sig, document = signal.SIGKILL, document[len('kill '):]
     try:
-        requested = int(request.strip())
+        requested = int(document)
     except ValueError:
         return MALFORMED_REQUEST
     if requested == child_pid:
@@ -341,10 +349,20 @@ def signal_in_session(child_pid: int, request: str) -> str:
     if pid is None:
         return 'refused: pid is not in a session the supervisor created'
     try:
-        os.kill(pid, signal.SIGTERM)
+        os.kill(pid, sig)
     except OSError as error:
         return f'refused: {error}'
     return 'sent'
+
+
+def kill_child(root: Path, pid: int) -> str:
+    """SIGKILL a writer the deadline ran out on, through the supervisor that can."""
+    result_path = Path(root) / SIGNAL_RESULT
+    if result_path.exists():
+        result_path.unlink()
+    (Path(root) / SIGNAL_REQUEST).write_text(f'kill {pid}\n')
+    verdict = await_line(result_path, bound=120)
+    return 'no answer from the supervisor' if verdict is None else verdict
 
 
 def supervised_pid(requested: int, child_pid: int) -> int | None:

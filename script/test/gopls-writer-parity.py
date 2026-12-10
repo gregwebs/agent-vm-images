@@ -90,10 +90,12 @@ MINIMUM_CHILDREN = 1
 SYNC_BOUND = 180.0
 # A row that has not produced its observation in this long fails, quoting the writer's own
 # stdout/stderr and the proxy's request log. A suite that hangs reports nothing, and a hang
-# over a failed row is worse than a red row.
-ROW_DEADLINE = 900.0
+# over a failed row is worse than a red row. The environment may shorten them, which is how
+# the deadline itself is demonstrated (see the commit that added it); a green run never
+# needs to.
+ROW_DEADLINE = float(os.environ.get('GOPLS_WRITER_PARITY_ROW_DEADLINE') or 900.0)
 # One writer invocation inside a row.
-CASE_DEADLINE = 300.0
+CASE_DEADLINE = float(os.environ.get('GOPLS_WRITER_PARITY_CASE_DEADLINE') or 300.0)
 # How long a drain thread is given to hand over the tail of a stream before the suite stops
 # waiting for it. A descendant that outlives its writer holds the pipe open; the row must not.
 DRAIN_GRACE = 5.0
@@ -1115,7 +1117,7 @@ class Context:
             label=label, side='go', umask=row.umask, mutate=mutate)
         logged = read_lines(children)
         copies = read_lines(capture / 'copies.log')
-        self.save_stream(row, 'go', stem, stdout, stderr)
+        go_stream = self.save_stream(row, 'go', stem, stdout, stderr)
         self.children_logged += len(logged)
         self.copy_entries += len(copies)
         go = Run('go', root=root, tmpdir=tmpdir, status=status, stdout=stdout,
@@ -1123,7 +1125,7 @@ class Context:
                  tmp_before=tmp_before, tmp_after=self.tmpdir_entries(tmpdir),
                  requests=self.proxy.requested_paths(),
                  extra={'children': logged, 'label': label, 'copies': copies,
-                        'capture': capture,
+                        'capture': capture, 'stream': go_stream,
                         'proposal': proposal_of(stdout + stderr, tmpdir)})
         go.proxy_url = self.proxy.url()
         go.supervisor_root = self.supervisor_root
@@ -1131,12 +1133,13 @@ class Context:
 
     # --- the scratch root -------------------------------------------------
     def save_stream(self, row: Row, side: str, stem: str, stdout: str,
-                    stderr: str) -> None:
+                    stderr: str) -> pathlib.Path:
         """Keep each run's own output beside its tree: a red row has to be readable."""
         directory = self.workspace / 'streams' / row.name
         directory.mkdir(parents=True, exist_ok=True)
         (directory / f'{side}-{stem}.stdout').write_text(stdout)
         (directory / f'{side}-{stem}.stderr').write_text(stderr)
+        return directory / f'{side}-{stem}.stdout'
 
     def tmpdir(self, row: Row, side: str, label: str, case: dict) -> pathlib.Path:
         """The side's TMPDIR for this case: fresh, inside the tree, or relative."""
@@ -1256,7 +1259,12 @@ class Context:
                 process.wait(timeout=CASE_DEADLINE)
             except subprocess.TimeoutExpired:
                 timed_out = True
-                process.kill()
+                # The kill goes through the supervisor for the same reason the row's signal
+                # does: the suite's own `os.kill` is refused by the OS boundary.
+                verdict = wt.kill_child(self.supervisor_root, process.pid)
+                if verdict != 'sent':
+                    progress(f'--- {where} the supervisor did not kill the writer: '
+                             f'{verdict}')
                 try:
                     process.wait(timeout=DRAIN_GRACE)
                 except subprocess.TimeoutExpired:
@@ -2309,37 +2317,62 @@ def stub_control(runs: list[RowRun]) -> None:
 
 
 def comparator_controls(run: RowRun) -> None:
-    """SC-2: a flipped byte, a flipped mode and an added file each redden a green row."""
+    """SC-2: a flipped byte, a flipped mode and an added file each redden a green row.
+
+    The mutations are made to the files a green row published, in its own checkout, and
+    the observation is taken again with the same walker the row used: this is the
+    comparator's sensitivity, not a bookkeeping test.
+    """
     green = compare(run)
     check('SC-2 the control row is green before it is mutated', not green, str(green[:2]))
-    published = run.go.file(f'{DATA}/go.sum')
-    check('SC-2 the control row published the file it mutates', published is not None)
+    relative = f'{DATA}/go.sum'
+    published = run.go.root / relative
+    check('SC-2 the control row published the file it mutates', published.is_file())
 
-    def mutated(**changes):
+    def observed():
         clone = Run('go', root=run.go.root, tmpdir=run.go.tmpdir, status=run.go.status,
                     stdout=run.go.stdout, stderr=run.go.stderr,
                     tree_before=run.go.tree_before,
-                    tree_after=dict(run.go.tree_after), tmp_before=run.go.tmp_before,
+                    tree_after=wt.entries(run.go.root), tmp_before=run.go.tmp_before,
                     tmp_after=run.go.tmp_after, requests=run.go.requests,
                     extra=run.go.extra)
-        for relative, value in changes.items():
-            clone.tree_after[relative] = value
+        clone.proxy_url = run.go.proxy_url
+        clone.supervisor_root = run.go.supervisor_root
         return RowRun(run.row, run.label, run.oracle, clone, run.reminder)
 
-    name = f'{DATA}/go.sum'
-    original = run.go.tree_after[name]
-    flipped = (original[0], original[1],
-               'flipped' + original[2][7:])
-    for label, change in (('one published byte', {name: flipped}),
-                          ('one published mode', {name: (original[0], original[1] ^ 0o020,
-                                                         original[2])}),
-                          ('one extra file', {f'{DATA}/extra.txt':
-                                              ('file', 0o644, '0' * 64)})):
-        failures = compare(mutated(**change))
-        check(f'SC-2 the comparator reddens on {label}', bool(failures),
-              'a mutated publication passed')
+    original = published.read_bytes()
+    original_mode = published.stat().st_mode & 0o777
+    extra = run.go.root / DATA / 'extra.txt'
+    try:
+        published.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+        failures = compare(observed())
+        check('SC-2 the comparator reddens on one published byte', bool(failures),
+              'a flipped byte passed')
         if failures:
-            print(f'    SC-2 {label}: red on {failures[0].split(" (")[0]}')
+            print(f'    SC-2 one published byte: red on {failures[0].split(" (")[0]}')
+
+        published.write_bytes(original)
+        published.chmod(original_mode ^ 0o020)
+        failures = compare(observed())
+        check('SC-2 the comparator reddens on one published mode', bool(failures),
+              'a flipped mode passed')
+        if failures:
+            print(f'    SC-2 one published mode: red on {failures[0].split(" (")[0]}')
+
+        published.chmod(original_mode)
+        extra.write_text('an extra published file\n')
+        failures = compare(observed())
+        check('SC-2 the comparator reddens on one added file', bool(failures),
+              'an extra file passed')
+        if failures:
+            print(f'    SC-2 one extra file: red on {failures[0].split(" (")[0]}')
+    finally:
+        published.write_bytes(original)
+        published.chmod(original_mode)
+        if extra.exists():
+            extra.unlink()
+    check('SC-2 the control row is green again after the mutations are undone',
+          not compare(observed()), 'the control row did not come back')
 
 
 def normalizer_controls(run: RowRun) -> None:
@@ -2359,16 +2392,33 @@ def normalizer_controls(run: RowRun) -> None:
     check('SC-3 an undeclared path fragment stays unnormalized',
           normalize(undeclared, root=root, tmpdir=tmpdir, proxy=proxy) == undeclared,
           undeclared)
-    # And the row reddens when that fragment reaches a stream: the normalizer cannot hide a
-    # difference the classifier did not declare.
-    clone = Run('go', root=run.go.root, tmpdir=run.go.tmpdir, status=run.go.status,
-                stdout=run.go.stdout + undeclared + '\n', stderr=run.go.stderr,
-                tree_before=run.go.tree_before, tree_after=run.go.tree_after,
-                tmp_before=run.go.tmp_before, tmp_after=run.go.tmp_after,
-                requests=run.go.requests, extra=run.go.extra)
-    failures = compare(RowRun(run.row, run.label, run.oracle, clone, run.reminder))
-    check('SC-3 an undeclared path fragment reddens the row', bool(failures),
-          'the mutant stream passed')
+    # And the row reddens when that fragment reaches its output: the fragment is appended to
+    # the stream file this row wrote and read back, so the mutant is the row's own output
+    # and not a string assembled here. The normalizer cannot hide a difference the
+    # classifier did not declare.
+    stream = run.go.extra.get('stream')
+    check('SC-3 the control row saved its own output', stream is not None and
+          pathlib.Path(stream).is_file(), str(stream))
+    if stream is not None:
+        saved = pathlib.Path(stream)
+        original = saved.read_text()
+        try:
+            saved.write_text(original + undeclared + '\n')
+            mutant = saved.read_text()
+        finally:
+            saved.write_text(original)
+        clone = Run('go', root=run.go.root, tmpdir=run.go.tmpdir, status=run.go.status,
+                    stdout=mutant, stderr=run.go.stderr,
+                    tree_before=run.go.tree_before, tree_after=run.go.tree_after,
+                    tmp_before=run.go.tmp_before, tmp_after=run.go.tmp_after,
+                    requests=run.go.requests, extra=run.go.extra)
+        clone.proxy_url = run.go.proxy_url
+        clone.supervisor_root = run.go.supervisor_root
+        failures = compare(RowRun(run.row, run.label, run.oracle, clone, run.reminder))
+        check('SC-3 an undeclared path fragment reddens the row', bool(failures),
+              'the mutant stream passed')
+        if failures:
+            print(f'    SC-3 the undeclared fragment: red on {failures[0].split(" (")[0]}')
 
 
 def mapping_control() -> None:
