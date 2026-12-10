@@ -16,6 +16,7 @@ Two deliberate fixture-only properties, both labelled everywhere they appear:
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import io
 import os
@@ -267,6 +268,48 @@ def build(workspace: Path, go_root: Path, *, writer: Path | None = None) -> Fixt
         raise SystemExit('the fixture needs the writer it stages with')
     return Fixture(workspace=workspace, go_root=go_root, proxy=proxy, dockerfile=dockerfile,
                    writer=writer)
+
+
+def frame_notices(header: bytes, notices: 'Iterable[tuple[str, str, str, bytes]]') -> bytes:
+    """The committed notice file's own format: header lines, then one framed body each.
+
+    `=== <path> <version> <name> bytes=<n> sha256=<hex>` followed by the body and a
+    newline -- the grammar the Go loader reads and the one `gopls-closure-parity.py` writes
+    independently. One framer, so a suite that edits the evidence cannot invent a second
+    spelling of it.
+    """
+    out = [header]
+    for path, version, name, body in notices:
+        digest = hashlib.sha256(body).hexdigest()
+        out.append(f'=== {path} {version} {name} bytes={len(body)} sha256={digest}\n'.encode())
+        out.append(body)
+        out.append(b'\n')
+    return b''.join(out)
+
+
+def read_notices(raw: bytes) -> 'tuple[bytes, list[tuple[str, str, str, bytes]]]':
+    """The header and the framed notices of a committed evidence file.
+
+    The inverse of :func:`frame_notices`, and it refuses a file whose frames do not rejoin
+    byte for byte: an edit built on a mis-split file would publish bytes nobody framed.
+    """
+    marker = b'=== '
+    first = raw.index(marker)
+    header, rest = raw[:first], raw[first:]
+    notices = []
+    while rest:
+        following = rest.find(marker, len(marker))
+        frame = rest if following < 0 else rest[:following]
+        rest = b'' if following < 0 else rest[following:]
+        line, _, body = frame.partition(b'\n')
+        fields = line.decode().split(' ')
+        if len(fields) != 6 or body[-1:] != b'\n':
+            raise ValueError(f'a notice frame is not in the framed format: {line[:80]!r}')
+        path, version, name = fields[1], fields[2], fields[3]
+        notices.append((path, version, name, body[:-1]))
+    if frame_notices(header, notices) != raw:
+        raise ValueError('the notice frames do not rejoin into the file they came from')
+    return header, notices
 
 
 def digest_tree(directory: Path) -> dict[str, str]:
