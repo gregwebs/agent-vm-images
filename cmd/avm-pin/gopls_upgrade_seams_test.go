@@ -26,6 +26,16 @@ var goplsUpgradeSeamNames = []string{"AVM_PIN_FIXTURE_SEAMS", "AVM_PIN_FIXTURE_G
 	"AVM_PIN_FIXTURE_CHILDREN", "fixture-seams", "pause-at", "fail-write",
 	"fail-restore", "keep-owner"}
 
+// runSeamEnv is runAVMPinEnv with the CI variable cleared. On a runner, GITHUB_ACTIONS=true
+// would answer every publishing leg below with the writer's own CI refusal before the refusal
+// the leg is about, so the environment is stated here rather than inherited: the variable
+// these legs vary is the seam, and the runner's CI variable is not part of the subject. The
+// shipped and fixture builds are driven with the same cleared environment on both sides.
+func runSeamEnv(t *testing.T, binary string, extra []string, args ...string) (string, int) {
+	t.Helper()
+	return runAVMPinEnv(t, binary, append([]string{"GITHUB_ACTIONS="}, extra...), args...)
+}
+
 func TestShippedGoplsUpgradeCarriesNoFixtureSeam(t *testing.T) {
 	shippedPath := buildAVMPin(t, "")
 	taggedPath := buildAVMPin(t, "example_fixture")
@@ -60,7 +70,7 @@ func TestTheShippedGoplsUpgradeCannotBeReachedByTheSeamVariables(t *testing.T) {
 	// `--check` writes nothing, so the shipped side's refusal is the missing committed
 	// data — a refusal no seam can produce.
 	env := []string{"AVM_PIN_FIXTURE_SEAMS=bogus-seam"}
-	output, status := runAVMPinEnv(t, shippedPath, env, "gopls-upgrade", "--root", root,
+	output, status := runSeamEnv(t, shippedPath, env, "gopls-upgrade", "--root", root,
 		"--check")
 	if status != 1 || !strings.Contains(output,
 		"gopls-closure: refusing to continue without committed gopls closure data") {
@@ -70,7 +80,7 @@ func TestTheShippedGoplsUpgradeCannotBeReachedByTheSeamVariables(t *testing.T) {
 	if strings.Contains(output, "fixture seam") {
 		t.Fatalf("the shipped binary read the fixture seam: status %d\n%s", status, output)
 	}
-	output, status = runAVMPinEnv(t, taggedPath, env, "gopls-upgrade", "--root", root,
+	output, status = runSeamEnv(t, taggedPath, env, "gopls-upgrade", "--root", root,
 		"--check")
 	if status != 2 || !strings.Contains(output, `unknown fixture seam "bogus-seam"`) {
 		t.Fatalf("the fixture binary did not refuse the seam: status %d\n%s", status, output)
@@ -94,7 +104,7 @@ func TestTheShippedGoplsUpgradeCannotBeReachedByTheSeamVariables(t *testing.T) {
 	}
 	env = []string{"AVM_PIN_FIXTURE_GOPLS_PROXY=https://proxy.golang.org"}
 	writeRoot := writeCopy(t.TempDir())
-	output, status = runAVMPinEnv(t, shippedPath, env, "gopls-upgrade", "--root", writeRoot,
+	output, status = runSeamEnv(t, shippedPath, env, "gopls-upgrade", "--root", writeRoot,
 		"v1.2.3")
 	if status != 1 || !strings.Contains(output,
 		"expected exactly one ARG GO_VERSION line in examples/layers/go-dev/Dockerfile") {
@@ -106,7 +116,7 @@ func TestTheShippedGoplsUpgradeCannotBeReachedByTheSeamVariables(t *testing.T) {
 			output)
 	}
 	writeRoot = writeCopy(t.TempDir())
-	output, status = runAVMPinEnv(t, taggedPath, env, "gopls-upgrade", "--root", writeRoot,
+	output, status = runSeamEnv(t, taggedPath, env, "gopls-upgrade", "--root", writeRoot,
 		"v1.2.3")
 	if status != 2 || !strings.Contains(output,
 		"AVM_PIN_FIXTURE_GOPLS_PROXY must be http://IP:PORT") {
@@ -117,7 +127,7 @@ func TestTheShippedGoplsUpgradeCannotBeReachedByTheSeamVariables(t *testing.T) {
 	// refusal: the seam that is refused above is the value, not every value.
 	env = []string{"AVM_PIN_FIXTURE_GOPLS_PROXY=http://127.0.0.1:1"}
 	writeRoot = writeCopy(t.TempDir())
-	output, status = runAVMPinEnv(t, taggedPath, env, "gopls-upgrade", "--root", writeRoot,
+	output, status = runSeamEnv(t, taggedPath, env, "gopls-upgrade", "--root", writeRoot,
 		"v1.2.3")
 	if status != 1 || !strings.Contains(output, "expected exactly one ARG GO_VERSION line") {
 		t.Fatalf("the fixture build refused its own loopback origin: status %d\n%s", status,
