@@ -28,6 +28,10 @@ const (
 	Dockerfile = "images/standard/Dockerfile"
 )
 
+// PrepareLock is the preparation child the writer runs when the selection did not move, by
+// the case-relative name a row names it with.
+const PrepareLock = "images/tools/dsh/" + "prepare-lock.sh"
+
 // ReviewedOverrides is the reviewed Cordis map the committed fixture carries, in the
 // order the fixture was written in: the order is the map's bytes, and the map is
 // published.
@@ -463,6 +467,32 @@ func (f *Case) RequireAbsent(t *testing.T, relative, what string) {
 // FastGate substitutes the trivial harness for the real focused one.
 func (f *Case) FastGate() {
 	harness.WriteFile(f.t, filepath.Join(f.root, "script/test/standard-node-consumers.sh"), []byte(fastGate))
+}
+
+// prepareLockStatus is the stand-in preparation child: it returns one status and does
+// nothing else. See PrepareLockStatus for what that substitution is and is not.
+const prepareLockStatus = `#!/bin/sh
+# Stand-in preparation child: see PrepareLockStatus in staging.go.
+exit %d
+`
+
+// PrepareLockStatus replaces the case's preparation child with one that returns status and
+// nothing else.
+//
+// The subject of #351's row is the *writer's* handling of prepare-lock.sh's retained
+// status: it prints the path it kept and concludes. The real child returns 3 only for an
+// incomplete rollback inside the Python four-input publication, which has no seam, and
+// whose destinations are in the invocation scratch this writer only creates at run time --
+// so a case cannot stage that failure without naming a directory it does not have yet. The
+// status is therefore substituted at the child boundary the writer itself reads, the way
+// FastGate substitutes the focused harness for cases that are not about it.
+//
+// Declared limit: a row that uses this says nothing about how prepare-lock.sh reaches 3,
+// and everything about what the writer does with it. What the retained directory holds is
+// the writer's own staging, so it is still a real measurement.
+func (f *Case) PrepareLockStatus(t *testing.T, status int) {
+	t.Helper()
+	f.Write(t, PrepareLock, []byte(fmt.Sprintf(prepareLockStatus, status)))
 }
 
 // recordAdapter makes the native adapter invocation an event, then runs the real

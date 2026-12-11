@@ -24,6 +24,10 @@ const (
 	retainedPrefix = "recovery material retained at "
 	ownerPrefix    = "owner scratch retained at "
 	cleanupPrefix  = "owner scratch cleanup failed ("
+	// diagnosticPrefix is the dsh writer's own line prefix. The publication prints the two
+	// retention lines bare; a writer that decides a retention itself prints the same
+	// sentence under its diagnostic prefix, so the one reader reads both owners' words.
+	diagnosticPrefix = "error: "
 )
 
 // requireRecord reads a record a case asserts on, refusing a missing, unreadable or
@@ -196,7 +200,8 @@ func (r Report) RequireOwnerFile(t *testing.T, name string) {
 func ownerLines(output string) (Report, []string) {
 	var report Report
 	var problems []string
-	for _, line := range strings.Split(output, "\n") {
+	for _, raw := range strings.Split(output, "\n") {
+		line := strings.TrimPrefix(raw, diagnosticPrefix)
 		switch {
 		case strings.HasPrefix(line, retainedPrefix):
 			if report.retained != "" {
@@ -412,6 +417,27 @@ func (f *Case) RequireNoScratchAtRoot(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("the refused run left scratch at the case root: %v", entries)
+	}
+}
+
+// RequireOnlyRetainedScratch requires the printed retained directory to be the only
+// `dsh-upgrade.*` directory left at the case root.
+//
+// The tail keeps the directories the caller names and removes every other one it
+// registered; this writer registers exactly one scratch, so "the named one survives and
+// nothing else does" is measured as one survivor -- and it is the directory the product
+// printed, not one the row composed.
+func (f *Case) RequireOnlyRetainedScratch(t *testing.T, report Report) {
+	t.Helper()
+	if report.retained == "" {
+		t.Fatalf("the run named no retained directory, so its survival is not measured")
+	}
+	entries, err := filepath.Glob(filepath.Join(f.root, "dsh-upgrade.*"))
+	if err != nil {
+		t.Fatalf("cannot list the case root: %v", err)
+	}
+	if len(entries) != 1 || entries[0] != report.retained {
+		t.Fatalf("the case root holds %v, want exactly the retained scratch %s", entries, report.retained)
 	}
 }
 
@@ -1063,6 +1089,23 @@ func (f *Case) RequireBackups(t *testing.T, report Report) {
 		body := harness.ReadFile(t, filepath.Join(report.retained, "backup", fmt.Sprint(index)))
 		if string(body) != string(original) {
 			t.Fatalf("backup/%d does not hold the committed bytes: %s", index, diffBody(original, body))
+		}
+	}
+}
+
+// RequireRetainedInputs compares the four staged inputs under the retained directory with
+// the bytes the case started with. It is RequireBackups' claim for a retained
+// *preparation*: a retained directory is the way back only if its inputs are the committed
+// ones, and the names are the ones the writer stages them under.
+func (f *Case) RequireRetainedInputs(t *testing.T, report Report) {
+	t.Helper()
+	if report.retained == "" {
+		t.Fatalf("the run named no retained directory, so its material is not measured")
+	}
+	for index, name := range inputs {
+		body := harness.ReadFile(t, filepath.Join(report.retained, "final", name))
+		if string(body) != string(f.before[index]) {
+			t.Fatalf("final/%s does not hold the committed bytes: %s", name, diffBody(f.before[index], body))
 		}
 	}
 }
