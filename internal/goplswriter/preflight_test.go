@@ -103,12 +103,14 @@ func TestPreflightRefusesASymlinkedDestination(t *testing.T) {
 		"symlinked destination: "+DataRelative+"/go.mod")
 }
 
-func TestPreflightRefusesANonDirectoryDestination(t *testing.T) {
+// TestPreflightRefusesAFileWhereTheClosureBelongs is the only refusal a file at the
+// closure directory's own path gets: the ancestor walk, one component up, which is what
+// #347 found when it deleted the destination's own non-directory branch. The name says
+// which rule answers rather than which branch the case was written for, because the
+// branch it was written for could not be reached by any case.
+func TestPreflightRefusesAFileWhereTheClosureBelongs(t *testing.T) {
 	root := newRoot(t)
 	writeFile(t, filepath.Join(root, DataRelative), "one file where the closure belongs\n")
-	// The ancestor walk reaches the closure directory as an ancestor of go.mod, so its
-	// refusal is the one a caller sees; preflight's own non-directory test is the same
-	// rule one component up.
 	refusalOf(t, preflight(root, loadCommitted),
 		"non-directory destination ancestor: "+DataRelative)
 }

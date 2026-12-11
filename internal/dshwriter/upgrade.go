@@ -297,9 +297,28 @@ func (u *upgrade) createScratch() (int, bool) {
 	return 0, false
 }
 
-// abandon reports a failure before publication. The invocation scratch is removed by
-// the guard's tail on the writer goroutine, after the status is decided; this writer has
-// no removal of its own.
+// abandon reports a failure before publication. This writer removes nothing of its own:
+// the guard's tail removes the invocation scratch on the writer goroutine, after the
+// ownership word has moved to this writer's decision, so #253 step 2's ordering holds
+// here too -- that removal is the guard's own, made with its notification still
+// installed, and a signal during it loses the word and keeps the status decided here.
+//
+// Restoring a removal in this function (`u.discard()`, deleted in 8222d12, which called
+// `removeVerified(u.work)` before returning the status) is the inversion #347 witnesses:
+// pinsuite/dshupgrade TestAbandonRemovesNothing then fails with two cleanup-failure
+// lines, because the writer's removal runs before Conclude and the tail repeats it.
+//
+// What that case covers, and what it does not. It witnesses that no removal of this
+// writer's reports, and that the tail's removal reached a scratch this writer had not
+// touched: one cleanup-failure line, naming the owner scratch with the directory the
+// writer could not empty still inside it. It cannot witness the notification state inside
+// a writer-side removal window, because this writer has no such window; a silent,
+// successful removal here would leave that count at one. That half -- a signal during the
+// decided cleanup cannot undo the decided status -- is internal/publication's
+// TestASignalDuringDecidedCleanupKeepsTheDecidedStatus, over the tail both callers share.
+// No publication case distinguishes a caller that removed before its own decision -- the
+// tail removes after the decision on either order -- so only a caller-side case can, and
+// this one does it through the count of the lines the run printed.
 func (u *upgrade) abandon(status int) int {
 	return status
 }

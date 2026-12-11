@@ -52,9 +52,16 @@ func ownedDirectory(relative string) bool {
 	return false
 }
 
-// preflight is the shell writer's ancestor walk and its partial-state refusal: every destination ancestor is a real directory inside the checkout, only an
-// owned directory may be missing, and committed data that exists must load. A partial
-// pinned state is recovered by a human, never overwritten.
+// preflight is the shell writer's ancestor walk and its partial-state refusal: every destination
+// ancestor is a real directory inside the checkout, only an owned directory may be missing,
+// and committed data that exists must load. A partial pinned state is recovered by a human,
+// never overwritten.
+//
+// The closure directory has no non-directory refusal of its own: it is an ancestor of every
+// closure file, one component up from each of them, so the walk refuses a file there with
+// the ancestor line before this function reaches it. The branch that would have tested it
+// here could not run and was deleted (#347), rather than kept as defence in depth that no
+// mutation can redden.
 func preflight(root string, load loadDirectory) error {
 	for _, destination := range destinations() {
 		if err := checkAncestors(root, destination); err != nil {
@@ -62,14 +69,12 @@ func preflight(root string, load loadDirectory) error {
 		}
 	}
 	data := filepath.Join(root, DataRelative)
-	info, err := os.Lstat(data)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	_, err := os.Lstat(data)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
-	case err != nil:
+	}
+	if err != nil {
 		return refusal("cannot inspect %s: %v", DataRelative, err)
-	case !info.IsDir():
-		return refusal("non-directory destination: %s", DataRelative)
 	}
 	if _, err := load(data); err != nil {
 		return refusal("partial or unrecognized gopls closure data; recover or restore it " +

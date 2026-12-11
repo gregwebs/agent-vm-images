@@ -35,8 +35,8 @@
 //	one ARG line per slot, shared by the preflight and the rewrite :209-215        goplsstage: TestSlotRefusesAnAbsentOrDuplicatedLine
 //	the pinned Go is the Dockerfile's GO_VERSION slot             :255-260         TestTheRunRefusesASecondDockerfileSlot
 //	the only program a run starts is the pinned go (plan §4.4)    —               goplsstage: TestGuardRunnerRefusesEveryOtherProgram, TestResolveToolchainNamesThePinnedProgram; TestTheRunnerGetsThePinnedCompiler
-//	every ancestor is a real directory; only owned dirs may miss  :265-287         TestPreflightRefusesASymlinkedAncestor, TestPreflightRefusesANonDirectoryAncestor, TestPreflightRefusesAMissingAncestorItDoesNotOwn, TestPreflightAllowsAMissingOwnedDirectory, TestPreflightRefusesASymlinkedDestination
-//	a partial pinned state is refused                              :292-304         TestPreflightRefusesAPartialPinnedState, TestPreflightRefusesANonDirectoryDestination
+//	every ancestor is a real directory; only owned dirs may miss  :265-287         TestPreflightRefusesASymlinkedAncestor, TestPreflightRefusesANonDirectoryAncestor, TestPreflightRefusesAMissingAncestorItDoesNotOwn, TestPreflightAllowsAMissingOwnedDirectory, TestPreflightRefusesASymlinkedDestination, TestPreflightRefusesAFileWhereTheClosureBelongs
+//	a partial pinned state is refused                              :292-304         TestPreflightRefusesAPartialPinnedState
 //	the preimage is presence, kind and bytes, and a change refuses :306-316, :464-468 TestTheSnapshotSeesEveryDestinationKindAndByte, TestAChangedDestinationDuringStagingRefuses
 //	the bind precedes the no-op decision (D2)                     :455-459         TestABoundProposalIsComparedBeforeTheNoOpDecision
 //	the no-op route publishes nothing and says so                 :439-453         TestAnUnchangedRunPublishesNothing
