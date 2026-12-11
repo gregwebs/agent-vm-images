@@ -66,13 +66,13 @@ const partialRunAcknowledgement = "AGENT_VM_DSHUPGRADE_ALLOW_PARTIAL_RUN"
 // because several directories shared one line), six harness controls -- the
 // skip scan, its control, the event-log control, the owner-lines control, the
 // offline scan and the confinement control -- and one row that ported nothing because
-// no row reached its subject (#347's TestAbandonRemovesNothing): 87. Stated twice, as
-// here and as the roster: a rotation must complete exactly the roster *and* reach
-// this number.
+// no row reached its subject (#347's TestAbandonRemovesNothing): 87, and #351's
+// retained-preparation row: 88. Stated twice, as here and as the roster: a rotation must
+// complete exactly the roster *and* reach this number.
 //
 // A control that moved into the fixture package did not move this number: it is
 // still one case, invoked from the row that keeps its name.
-const caseFloor = 87
+const caseFloor = 88
 
 // matrixCells is the inclusive rollback matrix: a forward failure at each of the
 // five destinations and a restore failure at each destination up to and including
@@ -121,6 +121,7 @@ var roster = []string{
 	"TestRefresh/refresh-orphan",
 	"TestRefresh/refresh-retains-changed-metadata",
 	"TestRefresh/reviewed-map-retains-changed-metadata",
+	"TestRetainedRecovery/preparation-retained",
 	"TestRefusals/ambiguous",
 	"TestRefusals/duplicate",
 	"TestRefusals/effective-peer",

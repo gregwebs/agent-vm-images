@@ -745,7 +745,9 @@ The supplied map must match independent derivation; real native install/web/
 subprocess gates run before publication. A failed compatible changed-selection
 leg remains blocked, not a synthetic success. The four inputs and central
 Dockerfile publish transactionally; rollback status 3 retains recovery material
-and requires recovery before further work.
+and requires recovery before further work, and the retained path the developer
+upgrade prints is the directory it leaves behind: the upgrade's own scratch,
+holding the staged inputs under `final/`.
 
 Lock work on a host without the Linux launcher (macOS) authenticates the stock
 distribution instead of using PATH pnpm: the host manager

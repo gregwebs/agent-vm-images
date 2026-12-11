@@ -112,8 +112,20 @@ func (u *upgrade) run() int {
 	}
 	// The guard's tail disposes of the invocation scratch and ends the process with the
 	// status this writer decided. A signal that arrives during that cleanup keeps the
-	// decided status instead of reporting 143 over it (the A2 window).
-	return u.guard.Conclude(status, nil, nil)
+	// decided status instead of reporting 143 over it (the A2 window). What it must not
+	// dispose of is the directory a retained status printed as the way back.
+	return u.guard.Conclude(status, u.keptScratch(status), nil)
+}
+
+// keptScratch is what survives the exit: the invocation scratch when this run retained it,
+// and nothing otherwise. It is the same path resolveFinal prints, so the line and the
+// surviving directory cannot name different things; the tail removes every other registered
+// directory as it did before (#351).
+func (u *upgrade) keptScratch(status int) []string {
+	if status != retainedStatus {
+		return nil
+	}
+	return []string{u.work}
 }
 
 // refuseBeforeAnyChild is the ordering contract: runtime injection, the CI refusal,
