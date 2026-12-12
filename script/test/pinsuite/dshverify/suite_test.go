@@ -119,15 +119,9 @@ func TestMain(m *testing.M) {
 	os.Exit(status)
 }
 
-// caseWord keeps the report's grammar from claiming "1 cases".
-func caseWord(count int) string {
-	if count == 1 {
-		return "case"
-	}
-	return "cases"
-}
-
-// rotationWord is caseWord for iterations of the whole package.
+// rotationWord is caseWord for iterations of the whole package. It stays beside its
+// only caller here: moving a helper into the non-test build with no non-test call
+// site would trade #341's defect for its mirror image.
 func rotationWord(count int) string {
 	if count == 1 {
 		return "rotation"

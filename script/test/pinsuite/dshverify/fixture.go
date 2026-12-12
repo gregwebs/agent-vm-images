@@ -198,6 +198,18 @@ func (c *census) complete(name string) {
 	c.completed = append(c.completed, name)
 }
 
+// caseWord keeps the report's grammar from claiming "1 cases".
+//
+// It lives here, not with the tests, because gradeLocked calls it: a helper in a
+// _test.go file is invisible to `go build`, which is how this package stopped
+// compiling without a gate noticing (#341).
+func caseWord(count int) string {
+	if count == 1 {
+		return "case"
+	}
+	return "cases"
+}
+
 // gradeLocked grades the rotation that just ended and starts the next one.
 func (c *census) gradeLocked() {
 	c.rotations++
