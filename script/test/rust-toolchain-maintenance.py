@@ -359,6 +359,26 @@ def main() -> int:
         result = run_writer(fixture_root, work, writer, [])
         check('missing channel is usage (status 2)', result.returncode == 2)
 
+        # --- a file where the closure directory belongs ----------------------
+        # The refusal is the ancestor walk's: the closure directory is one
+        # component above every destination, so the walk reaches it first.
+        print('non-directory closure directory')
+        closure = tree(root / 'repo-closure-file', fixture_root)
+        closure_file = closure / 'examples/layers/rust-dev/data/rust-toolchain'
+        closure_file.parent.mkdir(parents=True)
+        closure_file.write_text('not the closure directory\n')
+        result = run_writer(fixture_root, closure, writer, [fixture.CHANNEL])
+        check('a file where the closure directory belongs is refused with status 1',
+              result.returncode == 1, f'({result.returncode}) {result.stderr[-300:]}')
+        check('the refusal is the ancestor rule, naming the path',
+              'non-directory destination ancestor: '
+              'examples/layers/rust-dev/data/rust-toolchain' in result.stderr,
+              repr(result.stderr))
+        check('the refused run left the file where it was',
+              closure_file.is_file()
+              and closure_file.read_text() == 'not the closure directory\n',
+              str(closure_file))
+
         # --- partial pinned state --------------------------------------------
         print('partial state')
         broken = tree(root / 'repo-partial', fixture_root)

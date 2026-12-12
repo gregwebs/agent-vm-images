@@ -293,7 +293,6 @@ preflight() {
         check_ancestors "$relative"
     done
     if [ -e "$ROOT/$DATA" ] || [ -L "$ROOT/$DATA" ]; then
-        [ -d "$ROOT/$DATA" ] || refuse "non-directory destination: $DATA"
         if ! ( cd "$ROOT" && PATH=$child_path "$AVM_PIN" rust-toolchain check "$DATA" >/dev/null ); then
             refuse 'partial or unrecognized Rust toolchain data; recover or restore it before publishing'
         fi
