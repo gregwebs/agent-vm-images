@@ -1310,7 +1310,12 @@ def t12(root):
 
 def t13(root):
     """A changed Debian digest refreshes visibly and keeps the reviewed exception."""
-    case = Case(root, 't13')
+    note = with_a_stable_utc_date('T13', root, _refresh_a_changed_debian_digest)
+    report('T13', 'refreshes a changed Debian digest and keeps the reviewed exception', note)
+
+
+def _refresh_a_changed_debian_digest(case_root, today):
+    case = Case(case_root, 't13')
     case.adopt()
     review = {'reviewed_on': '2026-01-01',
               'reason': 'reviewer-edited rationale for the committed digest',
@@ -1327,8 +1332,6 @@ def t13(root):
     case.shift_debian()
     case.commit('shift the Debian fixture')
     assert case.run(['debian']) == 0, case.output
-    # Read after the run: a case must not straddle midnight UTC.
-    today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     case.published_only(DEBIAN_DESTINATIONS)
     pin = case.inventory()['pins']['debian']
     new = pin['reference']
@@ -1370,19 +1373,22 @@ def t13(root):
     assert 'unchanged' in case.output, case.output
     case.unchanged()
     case.no_work()
-    report('T13', 'refreshes a changed Debian digest and keeps the reviewed exception')
 
 
 def t14(root):
     """A released-standard version refresh moves the recipes, comments and README."""
-    case = Case(root, 't14')
+    note = with_a_stable_utc_date('T14', root, _refresh_the_released_standard)
+    report('T14', 'refreshes a released-standard version across every recipe and the README',
+           note)
+
+
+def _refresh_the_released_standard(case_root, today):
+    case = Case(case_root, 't14')
     case.adopt()
     before = case.inventory()['pins']['standard-release']
     old = before['reference']
     new = case.publish_release('0.1.4')
     assert case.run(['standard-release', '0.1.4']) == 0, case.output
-    # Read after the run: a case must not straddle midnight UTC.
-    today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     case.published_only(RELEASE_DESTINATIONS)
     pin = case.inventory()['pins']['standard-release']
     assert pin['reference'] == new, pin['reference']
@@ -1413,7 +1419,6 @@ def t14(root):
     assert case.run(['standard-release', '0.1.4']) == 0, case.output
     assert 'unchanged' in case.output, case.output
     case.unchanged()
-    report('T14', 'refreshes a released-standard version across every recipe and the README')
 
 
 def t15(root):
