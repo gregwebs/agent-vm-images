@@ -763,6 +763,21 @@ assert_status_fail
 assert_contains "$RUN_OUTPUT" "runtime injection is unsupported"
 assert_files_unchanged pi
 
+# The bridge script carries its own copy of the line, and the pi case cannot witness it:
+# both scripts print the same sentence, so a row driving upgrade-pi.sh is satisfied by
+# that script's own line. This row drives the bridge script, with all three names set
+# because the guard concatenates them into one test.
+new_case bridge-upgrade-runtime-injection
+set +e
+RUN_OUTPUT="$(env -i "PATH=$STUB_BIN:/usr/bin:/bin" "HOME=$CASE/home" "TMPDIR=$CASE" \
+    "NODE_OPTIONS=--require=/tmp/evil.js" "NODE_PATH=/tmp" "BUN_OPTIONS=--preload=/tmp/evil.js" \
+    "$BASH_BIN" "$CASE/images/tools/pi/bridge/upgrade-bridge.sh" 2>&1)"
+RUN_STATUS=$?
+set -e
+assert_status_fail
+assert_contains "$RUN_OUTPUT" "runtime injection is unsupported"
+assert_files_unchanged bridge
+
 # Print an ISO-8601 UTC timestamp DAYS ago (plus optional HOURS), portable to
 # GNU and BSD date.
 iso_ago() { # $1 days, $2 hours
