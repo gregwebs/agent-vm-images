@@ -411,8 +411,9 @@ class Case:
         self.write_state()
 
 
-def report(identifier, description):
-    print('parent-pins: ' + identifier + ' ' + description + ' PASS')
+def report(identifier, description, note=None):
+    print('parent-pins: ' + identifier + ' ' + description + ' PASS'
+          + (' (%s)' % note if note else ''))
 
 
 def refused(status, case, fragment, frozen=True):
@@ -420,6 +421,128 @@ def refused(status, case, fragment, frozen=True):
     assert fragment in case.output, 'expected %r in:\n%s' % (fragment, case.output)
     if frozen:
         case.unchanged()
+
+
+# --- the UTC-date retry ------------------------------------------------------
+#
+# `parent_pins.py` stamps `resolved_on` with the UTC date at the moment it writes, so
+# a case that samples the date after its run can compare the stamp against a day the
+# process no longer agrees with. The Go suites solved this once, by retrying a case
+# that really straddled UTC midnight instead of weakening the assertion
+# (`script/test/pinsuite/claude/clock_test.go`, `atAStableUTCDate`); this is that
+# helper.
+
+def utc_today():
+    """The UTC date in the inventory's own spelling, which is what the writer stamps."""
+    return datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+
+
+def with_a_stable_utc_date(what, root, call, clock=utc_today):
+    """Run `call` against the UTC date sampled before it, retrying once on a rollover.
+
+    `call` is handed a fresh attempt root and that sampled date; it reports its
+    behavioural assertions as `AssertionError`, which is what a retry outlives. Any
+    other exception is a fixture or harness defect and still stops the case. Each
+    attempt gets its own root because `Case` writes a tree that a retry must not
+    inherit.
+
+    A pass is retried as well as a failure: a pass taken across the rollover compared
+    against a date the process no longer agrees with, so it is no more trustworthy.
+    A failure under a date that held still is that attempt's answer and is raised
+    unchanged -- only a date that really moved discounts an attempt, so a mutant
+    cannot hide behind the retry.
+
+    The clock is the argument, and that injection is the only seam this needs: the
+    writer's stamp cannot be faked because it reads the real clock, so what is faked
+    here is this helper's clock, and by the suite's own control (t0) rather than by
+    any case.
+
+    Returns the note for the case's one report line: None, or why it retried.
+    """
+    note = None
+    for attempt in (1, 2):
+        today = clock()
+        attempt_root = root / ('%s-attempt-%d' % (what, attempt))
+        attempt_root.mkdir()
+        failure = None
+        try:
+            call(attempt_root, today)
+        except AssertionError as error:
+            failure = error
+        if clock() == today:
+            if failure is not None:
+                raise failure
+            return note
+        note = 'retried: the UTC date rolled over'
+    raise AssertionError('%s: the UTC date rolled over twice while this case ran' % what)
+
+
+class FakeClock:
+    """A planned sequence of UTC-date samples, repeating the last one.
+
+    Repeating rather than running out means an unexpected extra sample cannot look
+    like a rollover; each control row counts its own samples anyway.
+    """
+
+    def __init__(self, days):
+        self.days = list(days)
+
+    def __call__(self):
+        return self.days.pop(0) if len(self.days) > 1 else self.days[0]
+
+
+def t0(root):
+    """The retry helper's own controls: what it retries, what it refuses to retry.
+
+    No fixture tree and no host tools: the injected clock is the seam, and the writer
+    is not touched.
+    """
+    seen = []
+
+    def fresh(case_root, today):
+        assert not any(case_root.iterdir()), 'the retry inherited the previous attempt'
+        (case_root / 'tree').write_text(today)
+        seen.append(today)
+
+    note = with_a_stable_utc_date(
+        'T0a', root, fresh, clock=FakeClock(['2026-12-10', '2026-12-11', '2026-12-11']))
+    assert seen == ['2026-12-10', '2026-12-11'], seen
+    assert note == 'retried: the UTC date rolled over', note
+    assert (root / 'T0a-attempt-1/tree').read_text() == '2026-12-10', \
+        'the first attempt did not keep its own tree'
+    report('T0a', 'retries a passing attempt across one UTC rollover and accepts the next',
+           note)
+
+    seen = []
+    failure = AssertionError('resolved_on is 2026-12-09, not the UTC date 2026-12-10')
+
+    def stable_failure(case_root, today):
+        seen.append(today)
+        raise failure
+
+    try:
+        with_a_stable_utc_date('T0b', root, stable_failure, clock=FakeClock(['2026-12-10']))
+    except AssertionError as error:
+        assert error is failure, 'the helper replaced the failure: %r' % error
+    else:
+        raise AssertionError('the helper accepted a failing attempt under a stable UTC date')
+    assert seen == ['2026-12-10'], 'a stable failure was retried: %s' % seen
+    report('T0b', 'raises a failing attempt under a stable UTC date immediately, once')
+
+    seen = []
+
+    def crossing(case_root, today):
+        seen.append(today)
+
+    try:
+        with_a_stable_utc_date('T0c', root, crossing, clock=FakeClock(
+            ['2026-12-10', '2026-12-11', '2026-12-11', '2026-12-12']))
+    except AssertionError as error:
+        assert 'rolled over twice' in str(error), error
+    else:
+        raise AssertionError('the helper accepted two UTC rollovers')
+    assert seen == ['2026-12-10', '2026-12-11'], 'the helper ran the wrong attempts: %s' % seen
+    report('T0c', 'fails when the UTC date rolls over twice while the case runs')
 
 
 # --- parser and policy cases (in-process, no host tools) --------------------
@@ -1609,8 +1732,8 @@ out.mkdir(parents=True)
 def main():
     root = Path(tempfile.mkdtemp(prefix='parent-pins-tests.'))
     try:
-        for test in (t1, t2, t3, t3b, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15,
-                     t15b, t16, t17, t18):
+        for test in (t0, t1, t2, t3, t3b, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14,
+                     t15, t15b, t16, t17, t18):
             test(root)
     finally:
         shutil.rmtree(root, ignore_errors=True)
