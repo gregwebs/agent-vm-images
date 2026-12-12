@@ -1331,6 +1331,23 @@ def main():
                                     env=dict(environment, **{variable: value}), capture_output=True)
             assert result.returncode == 1 and not sentinel.exists()
             assert b'runtime overrides' in result.stderr
+        # That loop drives the host audit, which is a different file from the fixture
+        # body the container starts: the fake docker answers for `BODY` by construction,
+        # so no case above ever ran the body's own guard. Drive it directly. The body's
+        # environment is stated here rather than inherited -- no fake docker, no fake
+        # `python3` -- because a run that got past the guard would otherwise be answered
+        # by the fake instead of failing at the body's own `exec`.
+        body = ROOT / 'script/test/fixtures/standard-node-consumers.sh'
+        for variable, value in [('NODE_OPTIONS', '--require=/tmp/evil.js'), ('NODE_PATH', '/tmp'),
+                                ('BUN_OPTIONS', '--preload=/tmp/evil.js')]:
+            result = subprocess.run(['bash', str(body), 'ready'],
+                                    env={'PATH': '/usr/bin:/bin', variable: value},
+                                    capture_output=True, text=True)
+            assert result.returncode == 1, (variable, result.returncode, result.stderr)
+            assert result.stderr == 'standard-node-consumers: manager runtime overrides are unsupported\n', \
+                (variable, result.stderr)
+            assert 'PASS' not in result.stdout + result.stderr, (variable, result.stdout)
+        print('standard-node-consumers self-test: fixture runtime-override guard PASS')
         # S1: an unwritable evidence filesystem must not abort owned cleanup or
         # replace a real child status, yet must still fail when nothing else did.
         invocation = bare_invocation(logs=FullEvidence(), containers=['owned-container'],
