@@ -116,10 +116,18 @@ fi
 (cd "$contract_module" && GOFLAGS=-mod=vendor GOTOOLCHAIN=auto go test ./internal/vendordrift)
 # Vendor mode: dependencies are committed, so the gates never reach a module
 # proxy. A missing vendor tree fails here instead of downloading.
+#
+# `go build` sits beside every `go vet` because vet type-checks a package *with*
+# its _test.go files in the package, so a non-test file calling a test-only
+# helper resolves there and only `go build`, which omits those files, reports it
+# (#341: dshverify's fixture.go called caseWord from suite_test.go, and every
+# vet and test gate was green over the broken tree).
 (cd "$contract_module" && GOFLAGS=-mod=vendor GOTOOLCHAIN=auto go vet "${go_packages[@]}" "${harness_packages[@]}")
+(cd "$contract_module" && GOFLAGS=-mod=vendor GOTOOLCHAIN=auto go build "${go_packages[@]}" "${harness_packages[@]}")
 (cd "$contract_module" && golangci-lint run "${go_packages[@]}" "${harness_packages[@]}")
 for helper_module in "${helper_modules[@]}"; do
     (cd "$helper_module" && GOFLAGS=-mod=vendor GOTOOLCHAIN=auto go vet ./...)
+    (cd "$helper_module" && GOFLAGS=-mod=vendor GOTOOLCHAIN=auto go build ./...)
     (cd "$helper_module" && golangci-lint run ./...)
 done
 # The composed helper is shared by every suite below and by the Rust graph guard,
