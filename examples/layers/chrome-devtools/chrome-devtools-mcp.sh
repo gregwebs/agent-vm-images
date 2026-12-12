@@ -153,6 +153,11 @@ reject_ambient() {
         }
     }')
     [ -z "$offenders" ] || die "ambient package-manager configuration is unsupported: $(printf '%s' "$offenders" | tr '\n' ' ' | sed 's/ $//')"
+    # The names are stated here rather than read from pnpmenv's list: this is the
+    # in-container install/resolve preflight, and it runs where no Go caller of that
+    # package exists. script/test/chrome-devtools-mcp-self-test.sh's runtime-override
+    # case reddens when this loop goes; script/test/chrome-example.sh's y16/y17 keep
+    # the container-level pair.
     for name in NODE_OPTIONS NODE_PATH BUN_OPTIONS; do
         eval "value=\${$name:-}"
         [ -z "$value" ] || die "manager runtime overrides are unsupported: $name"

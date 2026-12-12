@@ -474,6 +474,10 @@ python3 script/test/network_requests.py check-sources
 # The Chrome container checks assert subprocess status separately from the text
 # they match; these stand-in producers prove that, without Docker.
 "$posix_sh" script/test/fixtures/chrome-example/checks.sh self-test
+# The chrome-devtools-mcp helper's runtime-override refusal, on the host: the
+# helper's own `resolve` verb against the real script, so the pair y16/y17 keep for
+# the container is also held here where no daemon is needed (#343).
+bash script/test/chrome-devtools-mcp-self-test.sh
 python3 "$ROOT/script/test/contracts-python.py"
 # The migration ledger is a generated record: regenerate it in memory and fail on
 # any drift. Fast and offline, but it reads the baseline and migration commit
