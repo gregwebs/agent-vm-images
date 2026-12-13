@@ -62,12 +62,14 @@ import fixture  # noqa: E402
 # #187, c35bf5d. A constant on purpose: moving it would claim a comparison that can
 # no longer happen.
 VERIFIED_ON = '2026-11-25'
-# The reviewed floor on the assertion count: the frozen table is the only evidence
-# now, so a run that asserts (almost) nothing must be red rather than empty and
-# green. It is a reviewed number, not a minimum found by trial: the fault rows --
-# first adoption, ten staging failures, rollback, backups, recovery and five signal
-# windows -- carry this many assertions between them.
-MIN_CHECKS = 100
+# The reviewed assertion count, exact rather than a floor: the frozen table is the
+# only evidence now, so a table that lost most of its rows must be red rather than
+# short and green. A floor with slack is a licence to delete exactly the slack
+# (#357) -- at a floor of 100 five checks could vanish while the suite stayed green
+# -- so the number is the count a reviewer passed, not a minimum found by trial: the
+# fault rows -- first adoption, staging failures, rollback, backups, recovery and
+# five signal windows -- carry this many assertions between them.
+EXPECTED_CHECKS = 105
 
 Failures: list[str] = []
 Passed = 0
@@ -740,8 +742,8 @@ def main() -> int:
         return 1
     # The frozen assertions are the only evidence now: a table that lost most of its
     # rows must be red, not short and green.
-    if Passed < MIN_CHECKS:
-        print(f'FAILED {Passed} checks ran, want at least {MIN_CHECKS}')
+    if Passed != EXPECTED_CHECKS:
+        print(f'FAILED {Passed} checks ran, want exactly {EXPECTED_CHECKS}')
         return 1
     print(f'rust-toolchain maintenance suite passed ({Passed} checks, frozen '
           f'{VERIFIED_ON} against one writer)')
