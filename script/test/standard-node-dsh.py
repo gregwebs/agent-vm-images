@@ -130,10 +130,20 @@ class Invocation(base.Invocation):
         self.docker('cp', str(negative), main + ':/invocation/cordis-negative')
         output = self.action(main, 'cordis-negative', '/invocation/cordis-negative')
         record = self.json_line(output, 'cordisNegative')
-        if record.get('cordisNegative') not in ('exact-peer rejection', 'derivation requires review',
-                                                'reviewed map reproduced'):
-            raise base.Failure('the overrides-removed graph produced no evidence')
         print(output, end='', flush=True)
+        # The two records that clear the leg: the removed-override graph rejects its
+        # own exact peers, or the derivation reproduces the reviewed map. A third
+        # shape the fixture can report is a review stop -- the derived map differs
+        # from the reviewed one -- and that is this leg's own subject, so it is a
+        # failure here and not a record: the repair is a reviewed edit of the map.
+        if record.get('cordisNegative') == 'derivation requires review':
+            raise base.Failure(
+                'the reviewed overrides are stale: the graph without them derives a different map, so '
+                're-derive it and review images/tools/dsh/pnpm-workspace.yaml overrides (mirrored in '
+                'pnpm-lock.yaml, pinned by pnpm-inputs.sha256); fixture diagnostic: '
+                + str(record.get('diagnostic')))
+        if record.get('cordisNegative') not in ('exact-peer rejection', 'reviewed map reproduced'):
+            raise base.Failure('the overrides-removed graph produced no evidence')
 
     def execute(self):
         self.command('python3', '-B', str(ROOT / 'images/tools/dsh/project.py'), 'guard', str(self.inputs))
