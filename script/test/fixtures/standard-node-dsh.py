@@ -179,6 +179,9 @@ def cordis_negative(directory):
         diagnostic = [line for line in errors.splitlines() if line.strip()][-1][:400]
         print(json.dumps(dict({'cordisNegative': 'exact-peer rejection', 'diagnostic': diagnostic}, **numbers),
                          sort_keys=True))
+        # The `clean` action asserts this root holds nothing but the owning phase's
+        # own files, so every return below drops the peer report with its prefix.
+        report.unlink(missing_ok=True)
         shutil.rmtree(prefix, ignore_errors=True)
         return
     if status == 0:
@@ -192,6 +195,7 @@ def cordis_negative(directory):
             # A different exact map is a review stop, not silent acceptance.
             print(json.dumps({'cordisNegative': 'derivation requires review',
                               'diagnostic': 'derived map differs from the reviewed overrides'}, sort_keys=True))
+            report.unlink(missing_ok=True)
             shutil.rmtree(prefix, ignore_errors=True)
             return
     # The graph is peer-consistent without the overrides and its derivation
