@@ -19,6 +19,77 @@ fail() {
 }
 command -v sha256sum >/dev/null || fail 'sha256sum required (GNU coreutils)'
 
+# The reviewed case roster, `kind|label`, sorted: the only record of how many
+# cases this suite has and what each one proves. There is deliberately no numeric
+# total -- it would restate one of these rows, and unlike the rows it cannot say
+# which case went missing (#340). A deleted case leaves its row here, a renamed
+# one leaves two rows, and a case moved from `refuses` to `accepts` keeps its
+# label but changes its kind, so all three are visible in the diff at the tail.
+roster=$work/roster
+cat >"$roster" <<'ROWS'
+absent|absent roots are refused and named
+accept|comment-only sources.list
+accept|committed Debian baseline
+refuse|#clear directive
+refuse|#include in apt.conf
+refuse|#include in apt.conf.d
+refuse|active sources.list line
+refuse|apt configuration directory override: DIR::ETC::SOURCELIST "/opt/evil.list";
+refuse|apt configuration directory override: Dir::Etc::SourceParts "/opt/evil-sources/";
+refuse|apt configuration directory override: Dir::Etc::Trusted "/opt/evil.gpg";
+refuse|apt configuration directory override: Dir::Parts "/opt/evil-parts/";
+refuse|changed Signed-By keyring
+refuse|changed keyring bytes
+refuse|changed source bytes
+refuse|extra .list source
+refuse|extra keyring
+refuse|hidden source entry
+refuse|ignored-suffix source entry
+refuse|include directive with a Dir:: override
+refuse|insecure apt.conf directive
+refuse|insecure configuration: ACQUIRE::ALLOWDOWNGRADETOINSECUREREPOSITORIES "true";
+refuse|insecure configuration: Acquire::AllowInsecureRepositories "true";
+refuse|insecure configuration: Acquire::AllowUnauthenticated "true";
+refuse|insecure configuration: Acquire::Check-Valid-Until "false";
+refuse|missing keyring
+refuse|missing policy manifest
+refuse|missing policy sources
+refuse|missing source directory
+refuse|missing source file
+refuse|shared trusted.gpg store
+refuse|symlinked keyring
+refuse|symlinked source entry
+usage|usage errors exit 2
+ROWS
+: >"$work/reported"
+
+# Every case files its row here and prints its `ok:` line from here, after its own
+# assertions have held: a case that fails contributes no row, so a broken case
+# cannot stand in for a deleted one. Rows are appended to a file rather than grown
+# in an array because bash 3.2 (`/bin/bash` on macOS) treats `"${rows[@]}"` on an
+# empty array as an unbound variable under `set -u`.
+report() {
+    local kind=$1 label=$2
+    printf '%s|%s\n' "$kind" "$label" >>"$work/reported"
+    echo "ok: $label"
+}
+
+# A sorted textual rather than numeric comparison: `-` is rostered only (a case
+# that no longer runs), `+` is reported only (a case nobody reviewed).
+check_roster() {
+    local status=0
+    LC_ALL=C sort "$roster" >"$work/roster.sorted"
+    LC_ALL=C sort "$work/reported" >"$work/reported.sorted"
+    diff -u -L roster "$work/roster.sorted" -L reported "$work/reported.sorted" \
+        >"$work/roster.diff" || status=$?
+    if [ "$status" != 0 ]; then
+        cat "$work/roster.diff" >&2
+        [ "$status" = 1 ] || fail "roster comparison: diff exited $status"
+        fail "the cases that ran are not the roster (- rostered only, + reported only): \
+$(wc -l <"$work/roster.sorted" | tr -d ' ') rostered rows, $(wc -l <"$work/reported.sorted" | tr -d ' ') reported rows"
+    fi
+}
+
 case_dir='' root='' policy=''
 # A baseline root that must pass: the committed Debian source bytes, one
 # trusted.gpg.d keyring and the Signed-By archive keyring, both hashed.
@@ -57,7 +128,7 @@ accepts() {
     fi
     grep -q 'Debian apt baseline verified' "$case_dir/out" ||
         fail "$label: no verification line: $(cat "$case_dir/out")"
-    echo "ok: $label"
+    report accept "$label"
 }
 
 refuses() {
@@ -66,7 +137,7 @@ refuses() {
     [ "$status" = 1 ] || fail "$label: status $status, wanted 1: $(cat "$case_dir/out")"
     grep -Fq -- "$needle" "$case_dir/out" ||
         fail "$label: missing '$needle' in: $(cat "$case_dir/out")"
-    echo "ok: $label"
+    report refuse "$label"
 }
 
 baseline baseline
@@ -200,7 +271,7 @@ bash "$CHECKER" --root "$root" >"$case_dir/out" 2>&1 || status=$?
 status=0
 bash "$CHECKER" --policy "$policy" --extra >"$case_dir/out" 2>&1 || status=$?
 [ "$status" = 2 ] || fail "usage: unknown argument exited $status, wanted 2"
-echo 'ok: usage errors exit 2'
+report usage 'usage errors exit 2'
 
 status=0
 bash "$CHECKER" --root "$work/absent-root" --policy "$policy" >"$case_dir/out" 2>&1 || status=$?
@@ -210,6 +281,7 @@ status=0
 bash "$CHECKER" --root "$root" --policy "$work/absent-policy" >"$case_dir/out" 2>&1 || status=$?
 [ "$status" = 1 ] || fail "absent policy exited $status, wanted 1"
 grep -Fq 'policy directory is missing' "$case_dir/out" || fail 'absent policy is not named'
-echo 'ok: absent roots are refused and named'
+report absent 'absent roots are refused and named'
 
+check_roster
 echo 'apt-sources: all cases passed'
