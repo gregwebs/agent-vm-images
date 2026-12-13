@@ -320,6 +320,8 @@ class Case:
             sorted(self.changed() - set(expected)), self.output)
 
     def unchanged(self):
+        global Unchanged
+        Unchanged += 1
         assert self.changed() == set(), 'sources changed: %s\n%s' % (
             sorted(self.changed()), self.output)
 
@@ -411,12 +413,47 @@ class Case:
         self.write_state()
 
 
+# --- the reviewed record -----------------------------------------------------
+#
+# The unit this suite claims is the *report row*, not the function: `t0` reports four
+# rows. ROSTER is the literal, reviewed record of the rows this suite promises to
+# execute, in the order it executes them; `main()` diffs what ran against it the way
+# `script/test/pinsuite/dshverify/fixture.go`'s `rosterDiff` diffs its completed set,
+# and exits 1 naming what is missing and what is unexpected. A case dropped from
+# `main()`'s tuple, a deleted `report(...)` line, and a case that returns before
+# reporting all leave the roster unsatisfied.
+ROSTER = (
+    'T0a', 'T0b', 'T0c', 'T0d',
+    'T1', 'T2', 'T3', 'T3b', 'T4', 'T5', 'T6', 'T7', 'T8', 'T9', 'T10', 'T11', 'T12',
+    'T13', 'T14', 'T15', 'T15b', 'T16', 'T17', 'T18',
+)
+
+# The rows that ran, in the order they reported.
+REPORTED = []
+
+# The rule-bearing assertions, counted at the two choke points that already exist:
+# `refused()` and `Case.unchanged()`. A frozen refusal is both a refusal and an
+# unwritten-check, so it counts in both; the two counters then stay distinct facts.
+Refusals = 0
+Unchanged = 0
+
+# Exact, not a floor with slack: the reviewed number is known, so a floor with slack
+# is a licence to delete exactly the slack. Both are what a real run on 8b8f402
+# printed: 24 rows, 19 refusals, 83 unchanged assertions. T0d's own counted refusal
+# and unchanged check are part of the 19 and the 83.
+EXPECTED_REFUSALS = 19
+EXPECTED_UNCHANGED = 83
+
+
 def report(identifier, description, note=None):
+    REPORTED.append(identifier)
     print('parent-pins: ' + identifier + ' ' + description + ' PASS'
           + (' (%s)' % note if note else ''))
 
 
 def refused(status, case, fragment, frozen=True):
+    global Refusals
+    Refusals += 1
     assert status == 1, 'expected a refusal:\n' + case.output
     assert fragment in case.output, 'expected %r in:\n%s' % (fragment, case.output)
     if frozen:
@@ -457,11 +494,21 @@ def with_a_stable_utc_date(what, root, call, clock=utc_today):
     here is this helper's clock, and by the suite's own control (t0) rather than by
     any case.
 
+    A discounted attempt must also not leave its counted assertions behind: the
+    refusal and unchanged counters are exact, so a rollover night would otherwise
+    redden a pull request for no reason. Each attempt snapshots the reported rows and
+    both counters, and a discounted attempt restores them; an accepted attempt keeps
+    its counts. T0d is the control for that restore.
+
     Returns the note for the case's one report line: None, or why it retried.
     """
+    global Refusals, Unchanged
     note = None
     for attempt in (1, 2):
         today = clock()
+        rows_before = list(REPORTED)
+        refusals_before = Refusals
+        unchanged_before = Unchanged
         attempt_root = root / ('%s-attempt-%d' % (what, attempt))
         attempt_root.mkdir()
         failure = None
@@ -473,6 +520,9 @@ def with_a_stable_utc_date(what, root, call, clock=utc_today):
             if failure is not None:
                 raise failure
             return note
+        REPORTED[:] = rows_before
+        Refusals = refusals_before
+        Unchanged = unchanged_before
         note = 'retried: the UTC date rolled over'
     raise AssertionError('%s: the UTC date rolled over twice while this case ran' % what)
 
@@ -489,6 +539,21 @@ class FakeClock:
 
     def __call__(self):
         return self.days.pop(0) if len(self.days) > 1 else self.days[0]
+
+
+class _CountingStandIn:
+    """The least a `Case` must be for the two counting choke points.
+
+    T0d measures the retry's discount through `refused()`, which calls
+    `Case.unchanged()` itself, so the control exercises both increments instead of
+    touching the counters directly.
+    """
+    output = 'T0d: a discarded attempt is refused'
+
+    def changed(self):
+        return set()
+
+    unchanged = Case.unchanged
 
 
 def t0(root):
@@ -543,6 +608,22 @@ def t0(root):
         raise AssertionError('the helper accepted two UTC rollovers')
     assert seen == ['2026-12-10', '2026-12-11'], 'the helper ran the wrong attempts: %s' % seen
     report('T0c', 'fails when the UTC date rolls over twice while the case runs')
+
+    refusals, unchanged = Refusals, Unchanged
+    attempts = []
+
+    def counted(case_root, today):
+        attempts.append(today)
+        refused(1, _CountingStandIn(), 'T0d: a discarded attempt is refused')
+
+    note = with_a_stable_utc_date('T0d', root, counted,
+                                  clock=FakeClock(['2026-12-10', '2026-12-11', '2026-12-11']))
+    assert attempts == ['2026-12-10', '2026-12-11'], attempts
+    assert (Refusals, Unchanged) == (refusals + 1, unchanged + 1), \
+        'T0d: the discounted attempt kept its counts: %d refusals, %d unchanged' % (
+            Refusals - refusals, Unchanged - unchanged)
+    assert note == 'retried: the UTC date rolled over', note
+    report('T0d', "discounts a rolled-over attempt's refusal and unchanged counts", note)
 
 
 # --- parser and policy cases (in-process, no host tools) --------------------
@@ -1734,6 +1815,13 @@ out.mkdir(parents=True)
 '''
 
 
+def roster_diff():
+    """What ran against ROSTER, missing and unexpected both sorted, as rosterDiff does."""
+    missing = sorted(identifier for identifier in ROSTER if identifier not in REPORTED)
+    unexpected = sorted(identifier for identifier in REPORTED if identifier not in ROSTER)
+    return missing, unexpected
+
+
 def main():
     root = Path(tempfile.mkdtemp(prefix='parent-pins-tests.'))
     try:
@@ -1742,6 +1830,23 @@ def main():
             test(root)
     finally:
         shutil.rmtree(root, ignore_errors=True)
+    missing, unexpected = roster_diff()
+    problems = []
+    if missing or unexpected:
+        problems.append('the rows that ran were not the roster: missing %s, unexpected %s'
+                        % (missing, unexpected))
+    elif tuple(REPORTED) != ROSTER:
+        problems.append('the rows that ran were not in roster order: ' + ', '.join(REPORTED))
+    if Refusals != EXPECTED_REFUSALS:
+        problems.append('executed %d refusals, expected %d' % (Refusals, EXPECTED_REFUSALS))
+    if Unchanged != EXPECTED_UNCHANGED:
+        problems.append('executed %d unchanged assertions, expected %d'
+                        % (Unchanged, EXPECTED_UNCHANGED))
+    if problems:
+        print('parent-pins: ' + '; '.join(problems), file=sys.stderr)
+        return 1
+    print('parent-pins: executed %d rows, %d refusals, %d unchanged assertions '
+          '(all at the reviewed count)' % (len(ROSTER), Refusals, Unchanged))
     print('parent-pins: all cases passed')
     return 0
 
