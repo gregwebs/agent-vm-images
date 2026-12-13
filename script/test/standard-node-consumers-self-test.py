@@ -14,6 +14,7 @@ real manager and payload.
 """
 import contextlib
 import errno
+import functools
 import importlib.util
 import io
 import json
@@ -97,6 +98,12 @@ PI_MUTANT_CODES = {'installed-byte-edit': 'byte-mismatch',
                    'bin-target-bytes': 'byte-mismatch',
                    'dependency-link-escape': 'link-escape',
                    'dependency-link-noncanonical': 'dependency-link'}
+# The `wrong-registration` mutant's count: a deliberate short count, NOT a
+# measurement. It is never a table entry, so it must not be folded into the
+# driver's BRIDGE_MODELS (a fake that invents an unmeasured count is the defect
+# #340 is about). Named once because both the fake bridge and the case that
+# demands the diagnostic quote it.
+WRONG_REGISTRATION_MODELS = '13'
 
 
 def pi_lock(version):
@@ -178,6 +185,26 @@ def pi_fixture():
     """
     spec = importlib.util.spec_from_file_location(
         'pi_actions', ROOT / 'script/test/fixtures/standard-node-pi.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@functools.cache
+def pi_driver():
+    """The driver module itself, so `BRIDGE_MODELS` has exactly one copy.
+
+    The measured model count is authored once, in `standard-node-pi.py`, and this
+    self-test used to carry a second table of it (plus a stale literal): the fake
+    bridge now reports the driver's own number and the `wrong-registration` case
+    reads the same number, so a reviewed bump moves both.
+
+    Loaded on demand and once per process, not at module scope: this file
+    re-executes per fake `docker` invocation (~1800 in a run) and importing the
+    driver costs ~0.2 s, which no `registration`-free invocation needs.
+    """
+    spec = importlib.util.spec_from_file_location('pi_host',
+                                                  ROOT / 'script/test/standard-node-pi.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -402,15 +429,16 @@ def fake_docker(args):
                             'entryInside': entries['sdk']['entryInside'], 'competing': []}}})
                 failure = case == 'resolution'
             elif action == 'registration':
-                # Measured catalogs are per measured (Pi, bridge) pair.
-                models = ('17' if (version, state.get('bridge_version')) ==
-                          ('1.7.0', '0.13.1') else
-                          '12' if (version, state.get('bridge_version')) ==
-                          ('0.87.0', '0.13.1') else
-                          '14' if (version, state.get('bridge_version')) in
-                          (('1.5.0', '0.10.0'), ('1.4.0', '0.8.0')) else '11')
+                # The catalog is measured per (Pi, bridge) pair and the driver's own
+                # table is the only copy of it: the fake reports that number rather
+                # than a second table that can go stale. Strict on purpose -- there
+                # is no default, so a pair nobody measured raises instead of being
+                # modelled by an invented count.
+                models = str(pi_driver().BRIDGE_MODELS[(version,
+                                                       state.get('bridge_version'))])
                 if case == 'wrong-registration':
-                    models = '13'
+                    # The mutant, not a measurement: a deliberately short count.
+                    models = WRONG_REGISTRATION_MODELS
                 record = {'provider': 'bridge', 'status': 0, 'registered': [models],
                           'missing': 0, 'malformed': 0}
                 if case == 'ambiguous-registration':
@@ -1107,12 +1135,13 @@ def pi_tests(work, environment):
                     'import route cannot be the one exercised' in text_), text_[-2000:]
         if name == 'wrong-registration':
             # The measured catalog is bound to the (Pi, bridge) pair, so the
-            # diagnostic names both versions.
-            # What this self-test's fake bridge reports for that pair, one
-            # model short of the authored catalog.
-            expected = 14
-            assert (f'the bridge registered 13 models; the measured catalog for Pi {PI_SELECTION} '
-                    f'with bridge {BRIDGE_SELECTION} is {expected}' in text_), text_[-2000:]
+            # diagnostic names both versions. The count comes from the driver's own
+            # table, so a reviewed bump of BRIDGE_MODELS moves this expectation with
+            # it instead of leaving a stale literal behind (#340).
+            expected = pi_driver().BRIDGE_MODELS[(PI_SELECTION, BRIDGE_SELECTION)]
+            assert (f'the bridge registered {WRONG_REGISTRATION_MODELS} models; the measured '
+                    f'catalog for Pi {PI_SELECTION} with bridge {BRIDGE_SELECTION} is '
+                    f'{expected}' in text_), text_[-2000:]
         if name == 'ambiguous-registration':
             assert 'registration is not one unambiguous positive' in text_, text_[-2000:]
         if name == 'wrong-mutant':
