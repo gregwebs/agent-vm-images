@@ -103,6 +103,48 @@ EXTENSION_FIXTURE = ('ARG BASE_IMAGE=agent-vm-base:local\n'
                      '    sh /tmp/check-base-identity.sh "$' + IDENTITY_ARG + '"\n'
                      'CMD ["true"]\n')
 
+# --- the reviewed record -----------------------------------------------------
+#
+# The unit this suite claims is the *report row*: every case reports exactly one, so
+# the eight `b1`..`b8` rows are the whole roster. ROSTER is the literal, reviewed
+# record of the rows this suite promises to execute, in the order it executes them;
+# `main()` diffs what ran against it the way
+# `script/test/pinsuite/dshverify/fixture.go`'s `rosterDiff` diffs its completed set,
+# and exits 1 naming what is missing, what is unexpected and what ran out of order.
+# Order is checked too: every case builds its own `Repo` fixture, so a reordering still
+# passes every behavioural assertion -- the roster is the only place a changed
+# execution order can show up at all.
+#
+# The two counters are different units, not a second copy of the roster (#340).
+# REFUSALS counts the assertions this suite made about the product's refusals, at the
+# one choke point `refusal()`. RUNS counts product invocations at the one place the
+# product is run, `Case.generator()`: `check()` and `write()` are shorthands for
+# `generator('--check')` and `generator('--write')`, so they route through it and are
+# counted there, while `verify()` and `extension_check()` drive the two verifiers
+# instead of the product and are deliberately not counted. Counting `run()` would
+# count those two as product runs.
+#
+# There is no retry control row of the kind `script/test/parent-pins.py` carries for
+# its UTC-date rollover: nothing here samples a clock, so no attempt can be
+# discounted and no counted assertion ever has to be rolled back. The template's
+# fourth element does not apply rather than being silently absent.
+ROSTER = ('B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'B8')
+
+# The rows that ran, in the order they reported.
+REPORTED = []
+
+REFUSALS = 0
+RUNS = 0
+
+# Exact, not a floor with slack: the reviewed number is known, so slack is a licence
+# to delete exactly the slack. Both values are what a red-on-purpose run with each
+# literal at 0 printed, not a count of source lines: `refusal` has 18 source call
+# sites and `generator` 14, but `write()` and `check()` are shorthands for one run
+# each, so the executed counts are 18 and 42. No loop re-invokes either choke point,
+# which is why the refusal total happens to match its source-site count.
+EXPECTED_REFUSALS = 18
+EXPECTED_RUNS = 42
+
 
 def sha256(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
@@ -163,6 +205,8 @@ class Repo:
         return result.returncode, result.stdout + result.stderr
 
     def generator(self, *arguments, extra_env=None):
+        global RUNS
+        RUNS += 1
         return self.run(self.repo / GENERATOR, '/bin/bash', *arguments, extra_env=extra_env)
 
     def verify(self, *arguments, extra_env=None):
@@ -222,10 +266,13 @@ class Repo:
 
 
 def report(label: str, description: str):
+    REPORTED.append(label)
     print('base-inputs: %s %s PASS' % (label, description))
 
 
 def refusal(status: int, output: str, fragment: str):
+    global REFUSALS
+    REFUSALS += 1
     assert status == 1, 'expected status 1, got %d:\n%s' % (status, output)
     assert fragment in output, 'expected %r in:\n%s' % (fragment, output)
 
@@ -580,6 +627,13 @@ def b8(root):
     report('B8', 'stages a manifest from an overlay tree without publishing')
 
 
+def roster_diff():
+    """What ran against ROSTER, missing and unexpected both sorted, as rosterDiff does."""
+    missing = sorted(label for label in ROSTER if label not in REPORTED)
+    unexpected = sorted(label for label in REPORTED if label not in ROSTER)
+    return missing, unexpected
+
+
 def main() -> int:
     root = Path(tempfile.mkdtemp(prefix='base-inputs-tests.'))
     try:
@@ -587,6 +641,22 @@ def main() -> int:
             case(root)
     finally:
         shutil.rmtree(root, ignore_errors=True)
+    missing, unexpected = roster_diff()
+    problems = []
+    if missing or unexpected:
+        problems.append('the rows that ran were not the roster: missing %s, unexpected %s'
+                        % (missing, unexpected))
+    elif tuple(REPORTED) != ROSTER:
+        problems.append('the rows that ran were not in roster order: ' + ', '.join(REPORTED))
+    if REFUSALS != EXPECTED_REFUSALS:
+        problems.append('executed %d refusals, expected %d' % (REFUSALS, EXPECTED_REFUSALS))
+    if RUNS != EXPECTED_RUNS:
+        problems.append('executed %d product runs, expected %d' % (RUNS, EXPECTED_RUNS))
+    if problems:
+        print('base-inputs: ' + '; '.join(problems), file=sys.stderr)
+        return 1
+    print('base-inputs: executed %d rows, %d refusals, %d product runs '
+          '(all at the reviewed count)' % (len(ROSTER), REFUSALS, RUNS))
     print('base-inputs: all cases passed')
     return 0
 
