@@ -100,9 +100,31 @@ def identity():
     return dict(re.findall(r'^(CHROME_MCP_[A-Z_]+)=(.*)$', text, re.M))
 
 
+def append_line(path, data):
+    descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666)
+    try:
+        os.write(descriptor, data)
+    finally:
+        os.close(descriptor)
+
+
 def log(kind, value):
-    with open(os.environ['AVM_CHROME_LOG'], 'a') as handle:
-        handle.write(json.dumps({'kind': kind, 'value': value}) + '\n')
+    path = os.environ['AVM_CHROME_LOG']
+    line = (json.dumps({'kind': kind, 'value': value}) + '\n').encode()
+    if os.environ.get('AVM_CHROME_TEAR') != '1':
+        append_line(path, line)
+        return
+    marker = Path(os.environ['AVM_CHROME_TEAR_SEEN'])
+    middle = len(line) // 2
+    if marker.exists():
+        marker.unlink()
+    append_line(path, line[:middle])
+    deadline = time.time() + 2
+    while not marker.exists() and time.time() < deadline:
+        time.sleep(0.005)
+    if marker.exists():
+        marker.unlink()
+    append_line(path, line[middle:])
 
 
 def state():
