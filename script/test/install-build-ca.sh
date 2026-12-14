@@ -65,6 +65,7 @@ refuse|mismatched certificate hash
 refuse|non-base64 certificate body
 refuse|openssl parse failure installs nothing
 refuse|private key instead of a certificate
+refuse|secret without a hash
 refuse|text outside the certificate block
 refuse|the migration tripwire rejects an empty legacy argument
 refuse|the migration tripwire rejects any legacy value
@@ -202,6 +203,7 @@ grep -Fq 'BUILD_CA_SHA256 is required with --secret id=hostca' "$case_dir/out" |
     fail 'the missing-hash refusal is not reported'
 no_apt 'secret without a hash'
 no_trust_or_stamp 'secret without a hash'
+report refuse 'secret without a hash'
 
 for value in 12345 "$(printf '%063d' 0)" "$(printf '%065d' 0)" \
     "ABCDEF$(printf '%058d' 0)" "g$(printf '%063d' 0)"; do
