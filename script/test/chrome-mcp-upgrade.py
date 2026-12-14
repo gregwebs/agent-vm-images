@@ -105,6 +105,7 @@ class Case:
                         AVM_CHROME_TARGETS=json.dumps([str(target) for target in self.targets]))
         self.runs = 0
         self.output = ''
+        self.tear_seen = None
 
     def write_committed_state(self, state):
         """Synthetic pinned inputs: the real manifest and workspace, fixture lock."""
@@ -136,6 +137,7 @@ class Case:
         return ['/bin/bash', str(self.repo / UPDATER), *args]
 
     def prepare(self, settings, extra):
+        self.tear_seen = None
         self.log.write_text('')
         self.state_file.write_text(json.dumps({'containers': {}}))
         env = dict(self.env, **(extra or {}))
@@ -165,16 +167,28 @@ class Case:
     def signalled(self, args, trigger, number, extra=None, **settings):
         """Deliver `number` once the fixture reports `trigger`."""
         env, cwd = self.prepare(settings, extra)
+        self.tear_seen = self.root / 'tear-seen'
+        env['AVM_CHROME_TEAR'] = '1'
+        env['AVM_CHROME_TEAR_SEEN'] = str(self.tear_seen)
         with tempfile.TemporaryFile() as output:
             process = subprocess.Popen(self.command(args), cwd=cwd, env=env, stdout=output,
                                        stderr=output)
             deadline = time.time() + 120
-            while not trigger(self.events):
-                if time.time() > deadline or process.poll() is not None:
-                    process.kill()
-                    raise AssertionError('the run never reached the signal point')
-                time.sleep(0.05)
+            try:
+                while not trigger(self.events):
+                    if time.time() > deadline or process.poll() is not None:
+                        process.kill()
+                        raise AssertionError('the run never reached the signal point')
+                    time.sleep(0.05)
+            except BaseException:
+                process.kill()
+                process.wait()
+                raise
             process.send_signal(number)
+            while process.poll() is None:
+                if self.tear_seen is not None:
+                    self.tear_seen.touch()
+                time.sleep(0.01)
             self.status = process.wait(timeout=240)
             output.seek(0)
             self.output = output.read().decode()
@@ -200,9 +214,12 @@ class Case:
     @property
     def events(self):
         try:
-            return [json.loads(line) for line in self.log.read_text().splitlines() if line.strip()]
+            data = self.log.read_bytes()
         except FileNotFoundError:
             return []
+        if self.tear_seen is not None:
+            self.tear_seen.touch()
+        return [json.loads(line.decode()) for line in data.split(b'\n')[:-1] if line.strip()]
 
     def containers(self):
         return json.loads(self.state_file.read_text())['containers'] if self.state_file.exists() else {}
