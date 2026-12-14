@@ -121,8 +121,145 @@ FALLBACK_TOOLS = ('apt-get', 'apt', 'npm', 'npx', 'curl', 'wget')
 
 failures: list[str] = []
 
+# --- the reviewed record -----------------------------------------------------
+#
+# The unit is the *report row*: `report()` below is the one place a row is printed,
+# and its 17 call sites fan out to 101 rows because many sit inside loops over
+# data tables. `expect_refusal()` and `expect_agy_refusal()` both end in
+# `report(label)`, so they report the same unit, not a parallel one. ROSTER is the
+# literal, reviewed record of the rows this suite promises to print, in the order
+# it prints them, spelled out as text. It is not built from any table the cases
+# iterate -- not `case_hostile_members`' `expectations`, not `case_url_mutations`'
+# `rows`, not `case_agy_archive_bytes`' hostile-shape table, not
+# `case_agy_pin_refusals`' `rows`, not `case_agy_duplicate_keys`' `rows`, and not
+# the `len(rows)` arithmetic in `agy: 17 pin mutations are refused, naming the
+# field` -- so a value deleted from one of those tables moves no roster row, and
+# the diff in `main()` sees the vanished row go missing. That last row pins the
+# number itself: if the pin-mutation table grows, the label changes and the roster
+# must be updated deliberately. A roster derived from those tables would vouch for
+# itself and could never report the deletion.
+#
+# `main()` diffs what ran against it the way
+# `script/test/pinsuite/dshverify/fixture.go`'s `rosterDiff` diffs its completed set,
+# and exits 1 naming what is missing, what is unexpected and what ran out of order.
+# Order is load-bearing: rows are sequential stages of cases and loops, so the
+# roster stays order-sensitive.
+#
+# There is no count line and no second counter. `report()` is this suite's only
+# choke point, and `expect_refusal()`/`expect_agy_refusal()` report the same unit;
+# a counter over `fail()` would count the failing subset of those same rows, which
+# is the same unit again. No different unit exists at an existing choke point, so
+# none is invented by wrapping every `if`.
+ROSTER = (
+    'both artifacts install from the committed evidence and publish the declared payload',
+    'changed bytes are refused before extraction',
+    'a consistent hash over the wrong architecture is refused',
+    'wrong version in the url',
+    'unknown field',
+    'deleted authentication',
+    'downgraded authentication',
+    'missing platform',
+    'payload escaping the destination',
+    'a url that does not name the pinned release is refused',
+    'a tampered signature is refused',
+    'a substituted key with a consistent hash is refused by fingerprint',
+    'a missing asset is refused',
+    'hostile archive member: absolute',
+    'hostile archive member: dotdot',
+    'hostile archive member: symlink',
+    'hostile archive member: symlink-chain',
+    'hostile archive member: hardlink-chain',
+    'hostile archive member: canonical-duplicate',
+    'hostile archive member: file-directory-conflict',
+    'hostile archive member: device',
+    'hostile archive member: duplicate',
+    'hostile archive member: setuid',
+    'hostile archive member: outside-prefix',
+    'a failing attestation bundle fails the install closed',
+    'a changed committed bundle is refused before extraction',
+    'a mismatch installs nothing',
+    'a failure reaches no apt/npm/curl fallback and never starts extraction',
+    'node: traversal in the pin url is refused',
+    'node: lookalike host in the pin url is refused',
+    'node: extra path segment in the pin url is refused',
+    'node: query string in the pin url is refused',
+    'node: another repository in the pin url is refused',
+    'node: file transport traversal in the pin url is refused',
+    'gh: traversal in the pin url is refused',
+    'gh: lookalike host in the pin url is refused',
+    'gh: extra path segment in the pin url is refused',
+    'gh: query string in the pin url is refused',
+    'gh: another repository in the pin url is refused',
+    'publication refuses a symlinked destination ancestor',
+    'a later publication conflict publishes nothing',
+    'the attestation is verified from staging, before publication',
+    'an archive whose bundled npm differs from the pin is refused',
+    'a successful install fetches the archive once and extracts after hashing',
+    'a mismatch fetches the archive once and never starts extraction',
+    'agy installs from committed corroboration and publishes one alias-free binary',
+    'tampered release evidence',
+    'release names another tag',
+    'release is a draft',
+    'release digest disagrees with the pin',
+    'release omits the asset',
+    'release repeats an asset name',
+    'manifest names another version',
+    'manifest sha512 disagrees with the pin',
+    'manifest carries an extra key',
+    'manifest has a duplicate key',
+    'manifest url is not https',
+    'arm64 release digest disagrees with the pin',
+    'arm64 manifest sha512 disagrees with the pin',
+    'arm64 manifest names another version',
+    'agy: changed bytes are refused before extraction',
+    'a corroborated sha512 is checked after the fetch',
+    'agy archive shape: extra-member',
+    'agy archive shape: non-canonical',
+    'agy archive shape: prefixed',
+    'agy archive shape: symlink',
+    'agy archive shape: setuid',
+    'agy archive shape: not-executable',
+    'agy archive shape: mode-777',
+    'agy archive shape: mode-775',
+    'agy archive shape: mode-750',
+    'agy archive shape: mode-700',
+    'a consistent-hash wrong-architecture binary is refused',
+    'a published member that is not ELF is refused',
+    'a 32-bit ELF for the right machine is refused',
+    'an installed agy is left untouched and nothing else is published',
+    'agy pin refusal: downgraded-to-openpgp',
+    'agy pin refusal: payload-member',
+    'agy pin refusal: payload-path',
+    'agy pin refusal: payload-string',
+    'agy pin refusal: v-prefixed-tag',
+    'agy pin refusal: v-prefixed-url',
+    'agy pin refusal: musl-asset',
+    'agy pin refusal: another-repository',
+    'agy pin refusal: query-string',
+    'agy pin refusal: missing-sha512',
+    'agy pin refusal: upper-case-sha512',
+    'agy pin refusal: member-prefix',
+    'agy pin refusal: release-evidence-url',
+    'agy pin refusal: manifest-evidence-url',
+    'agy pin refusal: evidence-path',
+    'agy pin refusal: evidence-missing-volume',
+    'agy pin refusal: links',
+    'agy: 17 pin mutations are refused, naming the field',
+    'a pin.json names its artifact by its directory',
+    'agy pin refusal: duplicate top-level version',
+    'agy pin refusal: duplicate top-level authentication method',
+    'agy pin refusal: duplicate nested platform sha256',
+    'agy: a pin with a duplicate key is refused before any fetch',
+    'a pin whose directory names no reviewed artifact is refused',
+    'the committed agy pin cannot be installed as another artifact',
+)
+
+# The rows that ran, in the order they reported.
+REPORTED = []
+
 
 def report(label: str) -> None:
+    REPORTED.append(label)
     print(f'ok: {label}')
 
 
@@ -1247,7 +1384,7 @@ def case_agy_archive_bytes(work: Path, fixture: AgyFixture) -> None:
     root = work / 'agy-sha256'
     root.mkdir()
     log = work / 'agy-sha256.log'
-    expect_agy_refusal('changed bytes are refused before extraction',
+    expect_agy_refusal('agy: changed bytes are refused before extraction',
                        install_agy(fixture, root, events=log), 'the pin says', root)
     if 'extract' in events_of(log):
         fail('a mismatch never starts extraction', str(events_of(log)))
@@ -1596,6 +1733,13 @@ def case_ordering(work: Path, fixture: Fixture) -> None:
         fixture.node_path('linux/amd64').write_bytes(original)
 
 
+def roster_diff():
+    """What ran against ROSTER, missing and unexpected both sorted, as rosterDiff does."""
+    missing = sorted(label for label in ROSTER if label not in REPORTED)
+    unexpected = sorted(label for label in REPORTED if label not in ROSTER)
+    return missing, unexpected
+
+
 def main() -> int:
     if shutil.which('gpg') is None:
         print('artifact-pins: gpg is required to sign the fixture manifest', file=sys.stderr)
@@ -1631,8 +1775,26 @@ def main() -> int:
         case_agy_wrong_artifact(work, agy)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    # The limit this roster does not cover, stated where the check lives:
+    # `report(label)` is called on the success path of an `if ...: fail(...)`
+    # chain, so a mutation that deletes one of those conditions while leaving its
+    # `report(label)` in place still prints the row and this diff still passes. No
+    # choke point fires only when a check held, so the roster cannot see that
+    # deletion. The honest fix is an `expect(condition, label)` helper that reports
+    # only when the condition is true, deferred as #372 rather than claimed here.
+    missing, unexpected = roster_diff()
+    problems = []
+    if missing or unexpected:
+        problems.append('the rows that ran were not the roster: missing %s, unexpected %s'
+                        % (missing, unexpected))
+    elif tuple(REPORTED) != ROSTER:
+        problems.append('the rows that ran were not in roster order: ' + ', '.join(REPORTED))
+    # A real case failure is reported first and never masked: both lines can print.
     if failures:
         print(f'artifact-pins: {len(failures)} case(s) failed', file=sys.stderr)
+    if problems:
+        print('artifact-pins: ' + '; '.join(problems), file=sys.stderr)
+    if failures or problems:
         return 1
     print('artifact-pins: all cases passed')
     return 0
