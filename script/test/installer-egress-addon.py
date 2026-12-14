@@ -43,8 +43,77 @@ PAYLOAD = ''          # derived from the production config, see payload_for
 
 failures: list[str] = []
 
+# --- the reviewed record -----------------------------------------------------
+#
+# The unit is the *report row*: `report()` below is the one place a row is printed,
+# and its 21 call sites fan out to 36 rows because five of them sit inside loops over
+# URL, location and tool data. ROSTER is the literal, reviewed record of the rows this
+# suite promises to print, in the order it prints them, spelled out as text. It is not
+# built from any list the cases iterate -- not `case_shape_negatives`' URL table, not
+# `case_redirect_negatives`' location table, not `case_smoke_policy`'s negatives, not
+# `case_tls_destination_hooks`' hook tables, not `case_installer_policy_unchanged`'s
+# tool tuple, and not `CDN`/`PAYLOAD`/`SMOKE_HOSTS` -- so a value deleted from one of
+# those tables moves no roster row, and the diff in `main()` sees the `/name` row the
+# loop stopped printing go missing. A roster derived from those tables would vouch for
+# itself and could never report the deletion.
+#
+# `main()` diffs what ran against it the way
+# `script/test/pinsuite/dshverify/fixture.go`'s `rosterDiff` diffs its completed set,
+# and exits 1 naming what is missing, what is unexpected and what ran out of order.
+# Order is load-bearing here: the smoke and TLS rows are sequential stages of one flow
+# (request, CONNECT authority, upstream connection, eager strategy), so the roster
+# stays order-sensitive.
+#
+# There is no count line. `report()` is this suite's only choke point, so any total over
+# its rows would restate the name list as a number (#340). A counter over the 47
+# `fail(...)` call sites would count the failing subset of those same rows, which is the
+# same unit again, not a second one -- so there is no second counter, rather than one
+# invented by wrapping every `if`.
+ROSTER = (
+    'payload_request_allowed',
+    'payload_request_refused/http',
+    'payload_request_refused/port',
+    'payload_request_refused/query',
+    'payload_request_refused/credentials',
+    'learned_redirect_is_followed',
+    'redirect_target_refused/http',
+    'redirect_target_refused/credentials',
+    'redirect_target_refused/port',
+    'redirect_target_refused/other_origin',
+    'redirect_target_refused/repo_origin',
+    'deny_pattern_wins_over_learned',
+    'unlisted_request_denied',
+    'agy_profile',
+    'claude_profile',
+    'network_request_config',
+    'network_request_policy/declared',
+    'network_request_policy/unlisted',
+    'network_request_policy/http',
+    'network_request_policy/port',
+    'network_request_policy/query',
+    'network_request_policy/redirect',
+    'tls_destination/running',
+    'tls_destination/connect-declared',
+    'tls_destination/connect-unlisted',
+    'tls_destination/connect-port',
+    'tls_destination/authority-mismatch',
+    'tls_destination/sni-mismatch',
+    'tls_destination/server-unlisted',
+    'tls_destination/server-port',
+    'tls_destination/server-sni',
+    'tls_destination/upstream',
+    'tls_destination/eager',
+    'installer_policy_unchanged/codex',
+    'installer_policy_unchanged/claude',
+    'installer_policy_unchanged/agy',
+)
+
+# The rows that ran, in the order they reported.
+REPORTED = []
+
 
 def report(label: str) -> None:
+    REPORTED.append(label)
     print(f'ok: {label}')
 
 
@@ -659,6 +728,13 @@ def _write_config(work: Path, name: str, config: dict) -> Path:
     return path
 
 
+def roster_diff():
+    """What ran against ROSTER, missing and unexpected both sorted, as rosterDiff does."""
+    missing = sorted(label for label in ROSTER if label not in REPORTED)
+    unexpected = sorted(label for label in REPORTED if label not in ROSTER)
+    return missing, unexpected
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument('--platform', default='linux/arm64')
@@ -694,8 +770,27 @@ def main(argv: list[str]) -> int:
         case_smoke_policy(load_addon(smoke_path, smoke_log), work, smoke_log)
         case_tls_destination_hooks(work)
         case_installer_policy_unchanged(arguments.platform, work)
+    # The limit this roster does not cover, stated where the check lives: `report(label)`
+    # is called on the success path of an `if …: fail(...) else: report(...)`, so a
+    # mutation that deletes one of those conditions while leaving its `report(label)` in
+    # place still prints the row and this diff still passes. No choke point fires only
+    # when a check held, so the roster cannot see that deletion. The honest fix is an
+    # `expect(condition, label)` helper that reports only when the condition is true, a
+    # restructure of the 21 `report(...)` sites and 47 `fail(...)` sites, deferred as a
+    # follow-up on #362 rather than claimed here.
+    missing, unexpected = roster_diff()
+    problems = []
+    if missing or unexpected:
+        problems.append('the rows that ran were not the roster: missing %s, unexpected %s'
+                        % (missing, unexpected))
+    elif tuple(REPORTED) != ROSTER:
+        problems.append('the rows that ran were not in roster order: ' + ', '.join(REPORTED))
+    # A real case failure is reported first and never masked: both lines can print.
     if failures:
         print(f'installer-egress-addon: {len(failures)} case(s) failed', file=sys.stderr)
+    if problems:
+        print('installer-egress-addon: ' + '; '.join(problems), file=sys.stderr)
+    if failures or problems:
         return 1
     print('installer-egress-addon: all cases passed')
     return 0
