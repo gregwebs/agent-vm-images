@@ -186,8 +186,8 @@ script/dev/pin-artifact.sh        the only writer of a pin (maintenance host, on
   symlinked parent, an ambient `GNUPGHOME` that must stay untouched,
   `GITHUB_ACTIONS=true`, a non-`X.Y.Z` version, `verified_on` under two extreme
   zones, and `--check` against a mutated pin.
-- `internal/artifactwriter/publish_test.go` (Go): the transaction's own fault
-  paths, which need an injected failure - a partial write (inclusive rollback), a
+- `internal/publication/publish_test.go` and `internal/publication/windows_test.go`
+  (Go): the transaction's own fault paths, which need an injected failure - a partial write (inclusive rollback), a
   SIGINT during publication (exit 130 with the sources restored), an incomplete
   recovery (exit 3, `recovery.json`, retained backups), a recovery record that
   cannot be written, a restore without a complete backup, a failed backup, and a
