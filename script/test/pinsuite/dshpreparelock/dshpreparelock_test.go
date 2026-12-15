@@ -228,28 +228,19 @@ func TestPrepareCallerWords(t *testing.T) {
 		c.RequireResolutionFlags(t)
 	})
 
-	// #226, asserted as it behaves today and deliberately not fixed here. The entry point
-	// takes `$1` as the prefix and asks the shared module for the contract directory before
-	// the driver sees any word, so `--help` reaches `contract-dir` as a prefix. That program
-	// answers help instead of refusing, `$CONTRACT` becomes the help page, and the exec fails
-	// with a diagnostic naming a contract directory that is a page of usage text.
-	//
-	// #226 asks for the entry point's usage at 2 and nothing run. This case freezes the
-	// defect so the fix is a visible edit here, and it asserts the interpreter-independent
-	// facts only: the status is not a usage refusal, and the diagnostic names a path under
-	// the help text. The exact status is the shell's (`exec` failure is 1 under bash, 127
-	// under dash), and a case that froze it would fail on the other host for a reason no
-	// case is about.
+	// #226: the entry point takes `$1` as the prefix and asks the shared module for
+	// the contract directory before the driver sees any word, so `--help` reaches
+	// `contract-dir` as a prefix. `contract-dir` now refuses an option-looking prefix
+	// with status 2 and its usage line before argparse can answer it as a flag, and
+	// prepare-lock.sh propagates that status. No helper runs and the diagnostic never
+	// treats the help page as a contract directory.
 	run(t, "option-looking-prefix", func(t *testing.T) {
 		c := fixture.New(t, "option-looking-prefix")
 		result := c.PrepareWithPrefix(t, "--help")
-		requireFailure(t, result, "an option-looking prefix must fail today (#226)")
-		if result.Status() == 2 {
-			t.Fatalf("#226 is fixed: the entry point refused an option-looking prefix with its own usage;"+
-				" remove this case's defect assertion and assert the usage refusal instead\n%s", result.Report())
-		}
+		requireStatus(t, result, 2, "an option-looking prefix must be a usage refusal (#226)")
 		requireContains(t, result, "usage: pnpm-project.py contract-dir [-h] [prefixes ...]")
-		requireContains(t, result, "/recipe-contract")
+		requireContains(t, result, "option-looking prefix: --help")
+		requireNoOutputContains(t, result, "Usage: recipe-contract dsh-prepare-lock", "the driver answered the prefix as its own flag")
 		c.RequireCalls(t, "")
 	})
 }

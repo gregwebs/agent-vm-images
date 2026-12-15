@@ -430,6 +430,26 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual(guarded.returncode, 1, (key, guarded.stdout))
             self.assertIn(key.encode(), guarded.stderr)
 
+    def test_cli_contract_dir_refuses_option_looking_prefix(self):
+        # contract-dir authorizes the executable contract directory, so a prefix that
+        # looks like an option word is a malformed request: status 2 with its usage
+        # text, before argparse can answer --help with a help page at status 0 (#226).
+        for argv in (adapter_cli('contract-dir', '--help'),
+                     adapter_cli('contract-dir', '-x'),
+                     shared_cli('contract-dir', '--help')):
+            result = subprocess.run(argv, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2, (argv, result.stderr))
+            self.assertIn('usage: pnpm-project.py', result.stderr)
+            self.assertIn('[-h] [prefixes ...]', result.stderr)
+            self.assertIn('option-looking prefix:', result.stderr)
+            self.assertEqual(result.stdout, '')
+        # The rule refuses option-looking words only: an ordinary prefix still resolves
+        # to the authorized contract directory.
+        result = subprocess.run(adapter_cli('contract-dir', str(self.prefix)),
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), str(self.contract))
+
     def test_contract_directory_is_authorized_by_the_filesystem_module(self):
         contract = write_fake_contract(self.root / 'recipe-contract')
         with patch.dict(os.environ, {'AGENT_VM_CONTRACT_DIR': str(contract)}):

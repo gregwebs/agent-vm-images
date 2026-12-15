@@ -38,7 +38,7 @@ PROJECT=$SOURCE/project.py
     echo "prepare-lock.sh: dsh project helper is missing at $PROJECT" >&2
     exit 1
 }
-CONTRACT=$(python3 "$PROJECT" contract-dir "$PREFIX") || exit 1
+CONTRACT=$(python3 "$PROJECT" contract-dir "$PREFIX") || exit $?
 
 exec "$CONTRACT/recipe-contract" dsh-prepare-lock \
     --source "$SOURCE" --contract "$CONTRACT" -- "$@"
