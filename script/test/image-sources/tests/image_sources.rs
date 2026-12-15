@@ -3491,7 +3491,9 @@ struct FromInstruction {
 
 /// A parser directive in Docker's own shape: `# key=value`, whitespace free
 /// around `#` and `=`, key alphanumeric. BuildKit reads these only before the
-/// first comment, empty line or instruction.
+/// first comment, empty line or instruction. An empty value is still a
+/// directive, so the caller sees the key before it decides anything about the
+/// value.
 fn parser_directive(line: &str) -> Option<(&str, &str)> {
     let rest = line.trim().strip_prefix('#')?.trim_start();
     let key_end = rest
@@ -3502,9 +3504,6 @@ fn parser_directive(line: &str) -> Option<(&str, &str)> {
         return None;
     }
     let value = rest[key_end..].trim_start().strip_prefix('=')?.trim();
-    if value.is_empty() {
-        return None;
-    }
     Some((key, value))
 }
 
@@ -3526,6 +3525,7 @@ fn dockerfile_instructions(source: &str) -> Result<Vec<String>, String> {
     let mut current = String::new();
     let mut escape = '\\';
     let mut leading = true;
+    let mut directive_seen: BTreeSet<String> = BTreeSet::new();
     for line in source.lines() {
         let trimmed = line.trim();
         if let Some((key, value)) = parser_directive(trimmed) {
@@ -3540,6 +3540,14 @@ fn dockerfile_instructions(source: &str) -> Result<Vec<String>, String> {
                     "parser directive outside the leading window: {key} (BuildKit stops reading \
                      directives at the first comment, empty line or instruction)"
                 ));
+            }
+            // One key, one assignment, decided on the case-folded key before the
+            // value is read, mirroring `script/test/example-layers.sh`'s parser
+            // directive rule (#304, #317): BuildKit refuses a second `escape`
+            // even when the values or only their casing differ.
+            let folded = key.to_ascii_lowercase();
+            if !directive_seen.insert(folded.clone()) {
+                return Err(format!("only one {folded} parser directive can be used"));
             }
             if !key.eq_ignore_ascii_case("escape") {
                 return Err(format!(
@@ -7400,6 +7408,18 @@ fn directives_after_the_leading_window_are_refused() {
             .unwrap(),
         vec!["FROM debian:13".to_owned()],
         "a directive-shaped comment with a key BuildKit does not know stays a comment"
+    );
+    let repeated = dockerfile_instructions("# escape=\\\n# escape=\\\nFROM debian:13\n")
+        .expect_err("a repeated parser directive must be refused");
+    assert!(
+        repeated.contains("only one escape parser directive can be used"),
+        "the refusal must name the repeated key: {repeated}"
+    );
+    let folded = dockerfile_instructions("# ESCAPE=\\\n# escape=`\nFROM debian:13\n")
+        .expect_err("a case-folded repeated parser directive must be refused");
+    assert!(
+        folded.contains("only one escape parser directive can be used"),
+        "the duplicate is decided on the case-folded key before its value: {folded}"
     );
 }
 
