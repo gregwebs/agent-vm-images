@@ -212,7 +212,12 @@ func (c *Client) Refresh(ctx context.Context, options Options) int {
 	version, err := claudepin.RequireVersion(options.Version, "--version")
 	if err != nil {
 		c.diagnose("%s", err)
-		return 2
+		// A present but empty flag is a usage error; a well-formed flag carrying a
+		// value that cannot name a release is a refusal, like the agy and codex writers.
+		if options.Version == "" {
+			return 2
+		}
+		return 1
 	}
 	if err := c.refuseCI(); err != nil {
 		c.diagnose("%s", err)

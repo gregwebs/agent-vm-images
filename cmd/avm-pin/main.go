@@ -16,7 +16,6 @@ import (
 	"github.com/gregwebs/agent-vm-images/internal/agywriter"
 	"github.com/gregwebs/agent-vm-images/internal/artifactpin"
 	"github.com/gregwebs/agent-vm-images/internal/artifactwriter"
-	"github.com/gregwebs/agent-vm-images/internal/claudepin"
 	"github.com/gregwebs/agent-vm-images/internal/claudewriter"
 	"github.com/gregwebs/agent-vm-images/internal/codewriter"
 	"github.com/gregwebs/agent-vm-images/internal/dshwriter"
@@ -312,9 +311,6 @@ func runClaude(command *claudeCommand) int {
 	}
 	if command.Version == "" {
 		return refuse(claudewriter.Prefix, 2, "--version is required for a write run")
-	}
-	if _, err := claudepin.RequireVersion(command.Version, "--version"); err != nil {
-		return refuse(claudewriter.Prefix, 2, err.Error())
 	}
 	return client.Refresh(context.Background(), claudewriter.Options{Version: command.Version})
 }

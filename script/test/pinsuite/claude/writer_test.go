@@ -493,3 +493,18 @@ func TestWriterUsageErrorsExitTwo(t *testing.T) {
 		result.RequireStatus(t, 2)
 	}
 }
+
+// TestWriterRefusesAVersionThatIsNotExact: a supplied version that cannot name a
+// release is a refusal (1), not a malformed invocation (2); a present but empty
+// --version is still usage (2).
+func TestWriterRefusesAVersionThatIsNotExact(t *testing.T) {
+	repo := newWriterRepo(t, scratch(t, "writer-version"))
+	for _, version := range []string{"latest", "nope"} {
+		result := repo.run(t, flags("--version", version))
+		result.RequireStatus(t, 1)
+		result.RequireStderr(t, "is not an exact Claude Code version")
+	}
+	empty := repo.run(t, flags("--version", ""))
+	empty.RequireStatus(t, 2)
+	empty.RequireStderr(t, "--version is required")
+}

@@ -17,7 +17,8 @@
 // The publication transaction's own fault paths (a partial write, a signal during
 // publication, an incomplete restore, a recovery record that cannot be written) need
 // injected failures inside the process, so they are Go tests in
-// `internal/artifactwriter/publish_test.go`, where the same cases keep their names.
+// `internal/publication/publish_test.go` (in-process) and
+// `internal/publication/windows_test.go` (each window ends a re-executed process).
 package artifactmaintenance
 
 import (

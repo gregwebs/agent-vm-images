@@ -19,7 +19,7 @@ func committedDirectory(t *testing.T) string {
 func TestCommittedVersion(t *testing.T) {
 	directory := committedDirectory(t)
 	if _, err := os.Stat(filepath.Join(directory, "pin.json")); err != nil {
-		t.Skipf("no committed Claude pin adopted yet: %v", err)
+		t.Fatalf("the committed Claude pin is not readable: %v", err)
 	}
 	pin := readPin(t, directory)
 	printed := strings.TrimSpace(accepts(t, pinInvocation("version", directory)).Stdout)
@@ -32,7 +32,7 @@ func TestCommittedVersion(t *testing.T) {
 func TestCommittedDigestBothTokens(t *testing.T) {
 	directory := committedDirectory(t)
 	if _, err := os.Stat(filepath.Join(directory, "pin.json")); err != nil {
-		t.Skipf("no committed Claude pin adopted yet: %v", err)
+		t.Fatalf("the committed Claude pin is not readable: %v", err)
 	}
 	pin := readPin(t, directory)
 	for _, name := range platforms {
@@ -50,7 +50,7 @@ func TestCommittedDigestBothTokens(t *testing.T) {
 func TestCommittedCheckVerifiesTheSignatureOffline(t *testing.T) {
 	directory := committedDirectory(t)
 	if _, err := os.Stat(filepath.Join(directory, "pin.json")); err != nil {
-		t.Skipf("no committed Claude pin adopted yet: %v", err)
+		t.Fatalf("the committed Claude pin is not readable: %v", err)
 	}
 	pin := readPin(t, directory)
 	version, ok := pin["version"].(string)

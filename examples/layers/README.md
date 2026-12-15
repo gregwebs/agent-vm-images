@@ -825,9 +825,11 @@ maintainer.
 
 `ROC_VERSION`, `ROC_AMD64_SHA256` and `ROC_ARM64_SHA256` move together, to a
 stable tag (not a nightly), and there is no writer: the maintainer moves them by
-hand. Set `tag` and paste the whole block into bash. It needs `gh` logged in and
+hand. Set `tag` and paste the whole block into bash. It needs `gh` logged in,
 GNU tar (macOS: Homebrew `gnu-tar` first on `PATH` — bsdtar's listing has another
-shape, so the layout check refuses every entry there instead of passing it).
+shape, so the layout check refuses every entry there instead of passing it), and
+`sha256sum` (macOS: Homebrew `coreutils`). The rest — `bash`, `mktemp`, `rm`,
+`printf`, `sort`, `env`, `gzip`, `awk`, `od` and `tr` — are in the base system.
 
 ```sh
 (
@@ -942,7 +944,9 @@ unchanged. One that answers differently fails the build, which prints the reply
 twice: as `cat -v` text to read, and as one line
 `verify-toolchain: actual language-server stdout (N bytes), base64: …` holding
 the exact bytes. To turn that into a candidate fixture, set `log` to the saved
-build output and paste this block into bash:
+build output and paste this block into bash. It needs only bash and base-system
+tools: `mktemp`, `sed`, `sort`, `tr`, `wc`, `cat`, `base64`, `head`, `tail`,
+`cmp` and `printf`; `jq` is used only in the review command after the block.
 
 ```sh
 (
