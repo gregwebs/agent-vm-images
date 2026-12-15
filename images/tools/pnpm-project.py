@@ -1446,6 +1446,15 @@ def main(consumer=None):
     transport = sub.add_parser('pi-transport-removal')
     transport.add_argument('prefix')
     transport.add_argument('code')
+    # A prefix is a path, never an option word. `contract-dir` authorizes the
+    # directory whose helpers this invocation may execute, so a word beginning
+    # with `-` is a malformed request: it is refused here, before argparse can
+    # answer it as a flag (--help exited 0 and printed the help page, #226).
+    arguments = sys.argv[1:]
+    if 'contract-dir' in arguments:
+        for word in arguments[arguments.index('contract-dir') + 1:]:
+            if word.startswith('-'):
+                contract.error('option-looking prefix: ' + word)
     options = vars(parser.parse_args())
     profile = consumer_of(options.pop('consumer', consumer))
     verb = options.pop('verb')

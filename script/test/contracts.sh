@@ -475,6 +475,35 @@ fi
 # directory reaches the usage path that its self-location gates.
 (cd script/build && bash agent-versions.sh --help >/dev/null)
 bash script/test/example-layers.sh
+# SELF_TEST_CASES in script/test/example-layers.sh is the one count. A Markdown
+# line that names the script with a case count must state that same number:
+# #346 removed the stale prose counts because nothing checked them, and this
+# gate refuses a reintroduced count that disagrees (#239).
+self_test_cases=$(sed -n 's/^SELF_TEST_CASES=\([0-9][0-9]*\)$/\1/p' script/test/example-layers.sh)
+[ -n "$self_test_cases" ] || {
+    echo 'FAIL: cannot read SELF_TEST_CASES from script/test/example-layers.sh' >&2
+    exit 1
+}
+if example_layers_doc_hits=$(git grep -n -I -e 'script/test/example-layers.sh' -- '*.md'); then
+    while IFS= read -r hit; do
+        doc=${hit%%:*}
+        rest=${hit#*:}
+        line=${rest%%:*}
+        text=${rest#*:}
+        if doc_counts=$(printf '%s\n' "$text" | grep -oE '[0-9]+( self-test)? cases'); then
+            while IFS= read -r doc_count; do
+                stated=${doc_count%% *}
+                if [ "$stated" != "$self_test_cases" ]; then
+                    echo "FAIL: $doc:$line names script/test/example-layers.sh with $stated cases; SELF_TEST_CASES is $self_test_cases" >&2
+                    exit 1
+                fi
+            done <<< "$doc_counts"
+        fi
+    done <<< "$example_layers_doc_hits"
+else
+    status=$?
+    [ "$status" -eq 1 ] || { echo "FAIL: Markdown search for example-layers.sh counts failed (git grep status $status)" >&2; exit 1; }
+fi
 # Runtime network-request labels (ADR 0014): the key scheme, the value grammar
 # and the one-owner rule are static facts about the recipes, so --guard-only
 # still refuses a bad label without Docker.

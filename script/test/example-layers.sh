@@ -50,20 +50,23 @@ GUARDED_DATA='chrome-devtools/data/chrome-devtools-mcp.sigstore.json chrome-devt
 # complete 1..N sequence before any case runs, so a duplicated, skipped or
 # appended label fails instead of silently not running (81 labels were defined
 # while the loop stopped at 79).
-SELF_TEST_CASES=210
+SELF_TEST_CASES=216
 fail() { echo "$*" >&2; exit 1; }
 usage() { echo "usage: example-layers.sh [--self-test | --root DIR]" >&2; exit 2; }
 checksum_token() {
     awk '!/^[[:space:]]*#/ && /sha256sum/ { found=1 } END { exit !found }' "$1"
 }
-# One whole name per comparison. Padding the list with spaces and matching
-# " $name " is a substring test: `go-dev roc-dev` matches the two adjacent
-# entries, so a directory with that name was a listed layer here while the CI
-# selector's name grammar (script/ci/layer-changes.py) refused the same tree
-# (#303). Membership is what decides the parent and ARG checks, so it is exact.
-listed_example() { # NAME
-    local name=$1 known
-    for known in $EXAMPLES; do
+# One whole name per comparison, for every list this file consults. Padding a
+# list with spaces and matching " $name " is a substring test: `go-dev roc-dev`
+# matches the two adjacent entries, so a directory with that name was a listed
+# layer here while the CI selector's name grammar (script/ci/layer-changes.py)
+# refused the same tree (#303). The same shape reads a path spanning two adjacent
+# guarded entries as guarded (#318). Membership decides which layer recipes,
+# helper files and data inputs are reviewed, so it is one exact per-entry rule
+# and the lists are space-free entries.
+listed_entry() { # NAME LIST
+    local name=$1 list=$2 known
+    for known in $list; do
         if [ "$name" = "$known" ]; then
             return 0
         fi
@@ -408,7 +411,7 @@ check() {
     [ -d "$LAYERS" ] || fail "layer directory missing: $LAYERS"
     while IFS= read -r -d '' dir; do
         example=${dir##*/}
-        listed_example "$example" || fail "example layer not in EXAMPLES: $example"
+        listed_entry "$example" "$EXAMPLES" || fail "example layer not in EXAMPLES: $example"
     done < <(find "$LAYERS" -mindepth 1 -maxdepth 1 -type d -print0)
     for example in $EXAMPLES; do
         dockerfile="$LAYERS/$example/Dockerfile"
@@ -1001,21 +1004,23 @@ installer_runs=$(printf '%s\n' "$instructions" | grep -cF 'install-rust.sh' || t
                     helper/*.go | helper/*/*) ;;
                     *) fail "unclassified example file: $rel" ;;
                 esac
-                case " $GUARDED_GO " in
-                    *" $rel "*) continue ;;
-                    *) fail "unreviewed helper file: $rel" ;;
-                esac
+                if listed_entry "$rel" "$GUARDED_GO"; then
+                    continue
+                fi
+                fail "unreviewed helper file: $rel"
                 ;;
         esac
         if [ "$(head -c 2 "$file")" = '#!' ]; then
-            case " $GUARDED " in *" $rel "*) continue ;; esac
+            if listed_entry "$rel" "$GUARDED"; then
+                continue
+            fi
             fail "unguarded example script: $rel"
         fi
         case "$rest" in
             data/*) ;;
             *) fail "unclassified example file: $rel" ;;
         esac
-        case " $GUARDED_DATA " in *" $rel "*) ;; *) fail "unreviewed layer input: $rel" ;; esac
+        listed_entry "$rel" "$GUARDED_DATA" || fail "unreviewed layer input: $rel"
     done < <(find "$LAYERS" -type f -print0)
     # Lint by interpreter: a guarded file that is Python is parsed by
     # contracts-python.py's AST coverage; every other guarded file is shell, so it
@@ -1983,6 +1988,37 @@ INSTRUCTION
                 { printf '# ESCAPE=\\\n# escape=\\\n'; cat "$godocker"; } > "$SCRATCH/rewrite"
                 cat "$SCRATCH/rewrite" > "$godocker"
                 expected='parent pin: only one escape parser directive can be used' ;;
+            # 211-216: GUARDED, GUARDED_GO and GUARDED_DATA are compared as whole
+            # entries (#318). 211-213 are a path with a trailing ` extra` sharing
+            # a prefix with a guarded entry; the padded substring test already
+            # refused those, so they pin the shape the ticket named. 214-216 are
+            # the reachable substring hole: a path spanning two adjacent entries
+            # was treated as guarded until the exact per-entry comparison. The
+            # exact entries themselves stay accepted by every passing case above.
+            211)
+                printf '#!/bin/sh\ntrue\n' > "$tree/$LAYERS/go-dev/install-go.sh extra"
+                expected='unguarded example script: go-dev/install-go.sh extra' ;;
+            212)
+                printf 'x\n' > "$tree/$LAYERS/rust-dev/data/kache/README.md extra"
+                expected='unreviewed layer input: rust-dev/data/kache/README.md extra' ;;
+            213)
+                printf 'package main\n' > "$tree/$LAYERS/rust-dev/helper/main.go extra.go"
+                expected='unreviewed helper file: rust-dev/helper/main.go extra.go' ;;
+            214)
+                mkdir -p "$tree/$LAYERS/go-dev/install-go.sh go-dev"
+                printf '#!/bin/sh\ntrue\n' \
+                    > "$tree/$LAYERS/go-dev/install-go.sh go-dev/install-golangci-lint.sh"
+                expected='unguarded example script: go-dev/install-go.sh go-dev/install-golangci-lint.sh' ;;
+            215)
+                mkdir -p "$tree/$LAYERS/rust-dev/helper/main.go rust-dev/helper"
+                printf 'package main\n' \
+                    > "$tree/$LAYERS/rust-dev/helper/main.go rust-dev/helper/main_test.go"
+                expected='unreviewed helper file: rust-dev/helper/main.go rust-dev/helper/main_test.go' ;;
+            216)
+                mkdir -p "$tree/$LAYERS/chrome-devtools/data/chrome-devtools-mcp.sigstore.json chrome-devtools/data/chrome-devtools-mcp"
+                printf '{}\n' \
+                    > "$tree/$LAYERS/chrome-devtools/data/chrome-devtools-mcp.sigstore.json chrome-devtools/data/chrome-devtools-mcp/package.json"
+                expected='unreviewed layer input: chrome-devtools/data/chrome-devtools-mcp.sigstore.json chrome-devtools/data/chrome-devtools-mcp/package.json' ;;
             # SELF_TEST_TABLE_END
             *) fail "case $n: not in the case table" ;;
         esac
