@@ -9992,12 +9992,22 @@ fn opencode_pnpm_inputs_are_pinned_bytes() {
         );
     }
     check_go_vendor_inventory();
+    // The install/prepare policy moved to internal/opencode (#218, #219), so
+    // the parser boundary scans those Go files too: Go's spelling of the YAML
+    // module path (`go.yaml.in/yaml/v3`) is already covered by `go.yaml.in`.
     for file in [
         "images/tools/opencode/plugins/check-lock.mjs",
         "images/tools/opencode/plugins/pin-pnpm-inputs.mjs",
         "images/tools/opencode/plugins/prepare-lock.sh",
         "images/tools/opencode/plugins/upgrade-plugins.sh",
         "images/tools/opencode/install-opencode-plugins.sh",
+        "internal/opencode/install.go",
+        "internal/opencode/install_plugins.go",
+        "internal/opencode/opencode.go",
+        "internal/opencode/plugins.go",
+        "internal/opencode/prepare.go",
+        "internal/opencode/run.go",
+        "internal/opencode/verify.go",
     ] {
         assert!(
             check_opencode_parser_boundary(&read_text(file)).is_ok(),
@@ -10037,7 +10047,7 @@ fn opencode_pnpm_inputs_are_pinned_bytes() {
     ] {
         assert!(install.contains(required), "missing {required}");
     }
-    let install_policy = read_text("internal/opencode/install_plugins.go");
+    let install_policy = strip_go_comments(&read_text("internal/opencode/install_plugins.go"));
     for required in [
         "\"/usr/local/bin/pnpm\"",
         "\"--frozen-lockfile\", \"--prod\", \"--no-optional\",",
@@ -10070,6 +10080,62 @@ fn opencode_pnpm_inputs_are_pinned_bytes() {
     ] {
         assert!(repo_path(file).is_file(), "missing {file}");
     }
+}
+
+/// Go source with comments replaced by whitespace, string and rune literals kept
+/// verbatim. Required entries here are Go source spans (adjacent string literals
+/// and an unquoted path fragment), so a list of parsed literals would lose the
+/// order and punctuation they name; stripping comments lexically keeps every
+/// code byte matchable while a comment can neither satisfy a pin nor trip a
+/// forbidden-word check.
+fn strip_go_comments(source: &str) -> String {
+    let mut output = String::with_capacity(source.len());
+    let mut chars = source.chars().peekable();
+    while let Some(byte) = chars.next() {
+        match byte {
+            '/' if chars.peek() == Some(&'/') => {
+                chars.next();
+                output.push(' ');
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        output.push('\n');
+                        break;
+                    }
+                }
+            }
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                output.push(' ');
+                let mut previous = '\0';
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        output.push('\n');
+                    }
+                    if previous == '*' && next == '/' {
+                        break;
+                    }
+                    previous = next;
+                }
+            }
+            quote @ ('"' | '\'' | '`') => {
+                output.push(quote);
+                while let Some(next) = chars.next() {
+                    output.push(next);
+                    if quote != '`' && next == '\\' {
+                        if let Some(escaped) = chars.next() {
+                            output.push(escaped);
+                        }
+                        continue;
+                    }
+                    if next == quote {
+                        break;
+                    }
+                }
+            }
+            _ => output.push(byte),
+        }
+    }
+    output
 }
 
 fn check_opencode_parser_boundary(source: &str) -> Result<(), String> {
