@@ -96,6 +96,14 @@ A common anti-pattern is embedding multi-line bash scripts into Makefiles or Doc
 Look for security vulnerabilities in newly written code so that we can fix them before the code is committed to main.
 Below is a non-exhaustive list of reminders/preferences around certain security practices.
 
+## Proving a security rule exists
+
+Name the test that fails when a security-relevant rule is deleted, and record the mutation. A rule whose removal leaves the suite green is not covered, whatever coverage says.
+
+If no test can reach a rule, say so in the code and the PR body, and why (a sub-millisecond window, an injected fake as the only path). Extracting the decision into a testable function is usually cheaper.
+
+A duplicate call is not defence in depth: that is a different mechanism at a different boundary. Calling the same call twice teaches the next reader that redundancy is a proof.
+
 ## Secret handling
 
 Use env vars or secure config management for sensitive data. Never put literal secrets in code.
