@@ -3491,7 +3491,9 @@ struct FromInstruction {
 
 /// A parser directive in Docker's own shape: `# key=value`, whitespace free
 /// around `#` and `=`, key alphanumeric. BuildKit reads these only before the
-/// first comment, empty line or instruction.
+/// first comment, empty line or instruction. An empty value is still a
+/// directive, so the caller sees the key before it decides anything about the
+/// value.
 fn parser_directive(line: &str) -> Option<(&str, &str)> {
     let rest = line.trim().strip_prefix('#')?.trim_start();
     let key_end = rest
@@ -3502,9 +3504,6 @@ fn parser_directive(line: &str) -> Option<(&str, &str)> {
         return None;
     }
     let value = rest[key_end..].trim_start().strip_prefix('=')?.trim();
-    if value.is_empty() {
-        return None;
-    }
     Some((key, value))
 }
 
@@ -3526,6 +3525,7 @@ fn dockerfile_instructions(source: &str) -> Result<Vec<String>, String> {
     let mut current = String::new();
     let mut escape = '\\';
     let mut leading = true;
+    let mut directive_seen: BTreeSet<String> = BTreeSet::new();
     for line in source.lines() {
         let trimmed = line.trim();
         if let Some((key, value)) = parser_directive(trimmed) {
@@ -3540,6 +3540,14 @@ fn dockerfile_instructions(source: &str) -> Result<Vec<String>, String> {
                     "parser directive outside the leading window: {key} (BuildKit stops reading \
                      directives at the first comment, empty line or instruction)"
                 ));
+            }
+            // One key, one assignment, decided on the case-folded key before the
+            // value is read, mirroring `script/test/example-layers.sh`'s parser
+            // directive rule (#304, #317): BuildKit refuses a second `escape`
+            // even when the values or only their casing differ.
+            let folded = key.to_ascii_lowercase();
+            if !directive_seen.insert(folded.clone()) {
+                return Err(format!("only one {folded} parser directive can be used"));
             }
             if !key.eq_ignore_ascii_case("escape") {
                 return Err(format!(
@@ -7401,6 +7409,18 @@ fn directives_after_the_leading_window_are_refused() {
         vec!["FROM debian:13".to_owned()],
         "a directive-shaped comment with a key BuildKit does not know stays a comment"
     );
+    let repeated = dockerfile_instructions("# escape=\\\n# escape=\\\nFROM debian:13\n")
+        .expect_err("a repeated parser directive must be refused");
+    assert!(
+        repeated.contains("only one escape parser directive can be used"),
+        "the refusal must name the repeated key: {repeated}"
+    );
+    let folded = dockerfile_instructions("# ESCAPE=\\\n# escape=`\nFROM debian:13\n")
+        .expect_err("a case-folded repeated parser directive must be refused");
+    assert!(
+        folded.contains("only one escape parser directive can be used"),
+        "the duplicate is decided on the case-folded key before its value: {folded}"
+    );
 }
 
 /// A global ARG is in scope on the FROM lines only, so it retargets a parent
@@ -9972,12 +9992,22 @@ fn opencode_pnpm_inputs_are_pinned_bytes() {
         );
     }
     check_go_vendor_inventory();
+    // The install/prepare policy moved to internal/opencode (#218, #219), so
+    // the parser boundary scans those Go files too: Go's spelling of the YAML
+    // module path (`go.yaml.in/yaml/v3`) is already covered by `go.yaml.in`.
     for file in [
         "images/tools/opencode/plugins/check-lock.mjs",
         "images/tools/opencode/plugins/pin-pnpm-inputs.mjs",
         "images/tools/opencode/plugins/prepare-lock.sh",
         "images/tools/opencode/plugins/upgrade-plugins.sh",
         "images/tools/opencode/install-opencode-plugins.sh",
+        "internal/opencode/install.go",
+        "internal/opencode/install_plugins.go",
+        "internal/opencode/opencode.go",
+        "internal/opencode/plugins.go",
+        "internal/opencode/prepare.go",
+        "internal/opencode/run.go",
+        "internal/opencode/verify.go",
     ] {
         assert!(
             check_opencode_parser_boundary(&read_text(file)).is_ok(),
@@ -10017,7 +10047,7 @@ fn opencode_pnpm_inputs_are_pinned_bytes() {
     ] {
         assert!(install.contains(required), "missing {required}");
     }
-    let install_policy = read_text("internal/opencode/install_plugins.go");
+    let install_policy = strip_go_comments(&read_text("internal/opencode/install_plugins.go"));
     for required in [
         "\"/usr/local/bin/pnpm\"",
         "\"--frozen-lockfile\", \"--prod\", \"--no-optional\",",
@@ -10050,6 +10080,62 @@ fn opencode_pnpm_inputs_are_pinned_bytes() {
     ] {
         assert!(repo_path(file).is_file(), "missing {file}");
     }
+}
+
+/// Go source with comments replaced by whitespace, string and rune literals kept
+/// verbatim. Required entries here are Go source spans (adjacent string literals
+/// and an unquoted path fragment), so a list of parsed literals would lose the
+/// order and punctuation they name; stripping comments lexically keeps every
+/// code byte matchable while a comment can neither satisfy a pin nor trip a
+/// forbidden-word check.
+fn strip_go_comments(source: &str) -> String {
+    let mut output = String::with_capacity(source.len());
+    let mut chars = source.chars().peekable();
+    while let Some(byte) = chars.next() {
+        match byte {
+            '/' if chars.peek() == Some(&'/') => {
+                chars.next();
+                output.push(' ');
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        output.push('\n');
+                        break;
+                    }
+                }
+            }
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                output.push(' ');
+                let mut previous = '\0';
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        output.push('\n');
+                    }
+                    if previous == '*' && next == '/' {
+                        break;
+                    }
+                    previous = next;
+                }
+            }
+            quote @ ('"' | '\'' | '`') => {
+                output.push(quote);
+                while let Some(next) = chars.next() {
+                    output.push(next);
+                    if quote != '`' && next == '\\' {
+                        if let Some(escaped) = chars.next() {
+                            output.push(escaped);
+                        }
+                        continue;
+                    }
+                    if next == quote {
+                        break;
+                    }
+                }
+            }
+            _ => output.push(byte),
+        }
+    }
+    output
 }
 
 fn check_opencode_parser_boundary(source: &str) -> Result<(), String> {

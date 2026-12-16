@@ -688,8 +688,13 @@ def publish(staged_prefix, prefix, *, replace=os.replace, consumer=DSH):
 
     # A signal mid-publication must reach the same inclusive rollback as a write
     # failure: the prefix is either the old or the new generation, never a mix.
-    previous = {item: signal.signal(item, interrupt) for item in SIGNALS}
+    # Installing the handlers inside the guarded region means an interrupt
+    # between two signal.signal calls is caught by the rollback below instead of
+    # escaping past `entry` as an uncaught BaseException (#217).
+    previous = {}
     try:
+        for item in SIGNALS:
+            previous[item] = signal.signal(item, interrupt)
         for index, filename in enumerate(INPUTS):
             destination = target.prefix / filename
             source = stage / filename
@@ -728,8 +733,12 @@ def publish(staged_prefix, prefix, *, replace=os.replace, consumer=DSH):
         cleanup_scratch(recovery)
     except BaseException as cause:
         # A second signal must not interrupt the rollback that the first required.
-        for item in previous:
-            signal.signal(item, signal.SIG_IGN)
+        blocked = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+        try:
+            for item in previous:
+                signal.signal(item, signal.SIG_IGN)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
         incomplete = False
         if cleanup_started:
             # A cleanup failure is still a handled failure. Keep the preimages
@@ -784,8 +793,15 @@ def publish(staged_prefix, prefix, *, replace=os.replace, consumer=DSH):
             raise SystemExit(128 + signum)
         raise PublicationFailure(1, recovery, cause) from cause
     finally:
-        for item, handler in previous.items():
-            signal.signal(item, handler)
+        # Restoring the handlers is its own window: block the signals being
+        # restored so one cannot land between two restorations and escape past
+        # this finally, then restore the caller's mask.
+        blocked = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+        try:
+            for item, handler in previous.items():
+                signal.signal(item, handler)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
 
 
 def reviewed_pnpm_source():
@@ -1513,6 +1529,9 @@ def entry(consumer=None):
     except PublicationFailure as error:
         print('pnpm-project: ' + str(error), file=sys.stderr)
         sys.exit(error.status)
+    except SignalFailure as error:
+        print('pnpm-project: ' + str(error), file=sys.stderr)
+        sys.exit(128 + error.signum)
     except (ValueError, OSError) as error:
         print('pnpm-project: ' + str(error), file=sys.stderr)
         sys.exit(1)

@@ -2,6 +2,7 @@
 """Filesystem boundary tests; syscall faults are test-only, never environment bypasses."""
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -578,6 +579,41 @@ class ProjectTests(unittest.TestCase):
         self.assertTrue(raised.exception.recovery.is_absolute())
         self.assertIn(str(raised.exception.recovery), str(raised.exception))
         shutil.rmtree(raised.exception.recovery)
+
+    def test_signal_between_handler_installs_rolls_back_with_signal_status(self):
+        # The handlers are installed inside the guarded region, so an interrupt
+        # injected between two signal.signal calls is caught by the rollback
+        # instead of escaping as an uncaught BaseException (#217).
+        before = self.image()
+        saved = {item: signal.getsignal(item) for item in project.SIGNALS}
+        real_signal = signal.signal
+        calls = []
+        def install_then_interrupt(item, handler):
+            calls.append(item)
+            if len(calls) == 2:
+                raise project.SignalFailure(signal.SIGTERM)
+            return real_signal(item, handler)
+        try:
+            with patch.object(project.signal, 'signal', side_effect=install_then_interrupt):
+                with self.assertRaises(SystemExit) as raised:
+                    project.publish(self.stage, self.prefix)
+        finally:
+            for item, handler in saved.items():
+                real_signal(item, handler)
+        self.assertEqual(raised.exception.code, 143)
+        self.assertEqual(self.image(), before)
+
+    def test_entry_handles_signal_failure_with_signal_status(self):
+        # A SignalFailure that escapes past publish is still the process's signal
+        # status, with no traceback, because entry handles it itself (#217).
+        stderr = io.StringIO()
+        with patch.object(project, 'main', side_effect=project.SignalFailure(signal.SIGTERM)):
+            with patch('sys.stderr', stderr):
+                with self.assertRaises(SystemExit) as raised:
+                    project.entry('dsh')
+        self.assertEqual(raised.exception.code, 143)
+        self.assertIn('interrupted by signal 15', stderr.getvalue())
+        self.assertNotIn('Traceback', stderr.getvalue())
 
     def test_real_signal_between_replaces_never_leaves_a_mixed_prefix(self):
         # The CLI has no fault seam, so widen the publication window with large
