@@ -488,6 +488,19 @@ func TestExactVersionGrammar(t *testing.T) {
 	}
 }
 
+// teardownClock advances virtual time in the teardown waits so a test pins a bound
+// without depending on host load.
+type teardownClock struct{ at time.Time }
+
+func (clock *teardownClock) now() time.Time        { return clock.at }
+func (clock *teardownClock) sleep(d time.Duration) { clock.at = clock.at.Add(d) }
+
+func fakeTeardownClock(child *webChild) *teardownClock {
+	clock := &teardownClock{at: time.Unix(0, 0)}
+	child.now, child.sleep = clock.now, clock.sleep
+	return clock
+}
+
 // TestTeardownProvesEmptinessOrRefuses is the teardown's honesty table. The signal is
 // injected because the answers that matter -- a kernel refusing to say and a member
 // that stays -- are not reachable from a test on either host.
@@ -498,10 +511,11 @@ func TestTeardownProvesEmptinessOrRefuses(t *testing.T) {
 	saved := signalGroup
 	t.Cleanup(func() { signalGroup = saved })
 	// The leader is already reaped, so the only question left is the group probe.
-	child := func() *webChild {
+	child := func() (*webChild, *teardownClock) {
 		done := make(chan int, 1)
 		done <- 0
-		return &webChild{pgid: 4321, done: done}
+		reaped := &webChild{pgid: 4321, done: done}
+		return reaped, fakeTeardownClock(reaped)
 	}
 
 	t.Run("an empty group is proved immediately", func(t *testing.T) {
@@ -510,7 +524,8 @@ func TestTeardownProvesEmptinessOrRefuses(t *testing.T) {
 			signals = append(signals, signal)
 			return syscall.ESRCH
 		}
-		if _, err := child().teardown(50*time.Millisecond, context.Background()); err != nil {
+		c, _ := child()
+		if _, err := c.teardown(50*time.Millisecond, context.Background()); err != nil {
 			t.Fatalf("teardown = %v, want success", err)
 		}
 		for _, signal := range signals {
@@ -536,7 +551,8 @@ func TestTeardownProvesEmptinessOrRefuses(t *testing.T) {
 			// A member exists, but the kernel will not say anything about it.
 			return syscall.EPERM
 		}
-		if _, err := child().teardown(50*time.Millisecond, context.Background()); err != nil {
+		c, _ := child()
+		if _, err := c.teardown(50*time.Millisecond, context.Background()); err != nil {
 			t.Fatalf("teardown = %v, want success once the KILL proved it", err)
 		}
 		if !killed {
@@ -545,9 +561,10 @@ func TestTeardownProvesEmptinessOrRefuses(t *testing.T) {
 	})
 
 	t.Run("a group that never proves itself is refused", func(t *testing.T) {
-		started := time.Now()
+		c, clock := child()
+		started := clock.at
 		signalGroup = func(_ int, _ syscall.Signal) error { return syscall.EPERM }
-		_, err := child().teardown(50*time.Millisecond, context.Background())
+		_, err := c.teardown(50*time.Millisecond, context.Background())
 		if err == nil {
 			t.Fatal("a group the kernel would not answer for was reported as torn down")
 		}
@@ -556,7 +573,7 @@ func TestTeardownProvesEmptinessOrRefuses(t *testing.T) {
 				t.Fatalf("error = %v, want %q in it", err, want)
 			}
 		}
-		if elapsed := time.Since(started); elapsed > 10*time.Second {
+		if elapsed := clock.at.Sub(started); elapsed > 10*time.Second {
 			t.Fatalf("the refusal did not bound itself: %s", elapsed)
 		}
 	})
@@ -565,7 +582,8 @@ func TestTeardownProvesEmptinessOrRefuses(t *testing.T) {
 		// kill -0 succeeding means a member is there: neither the poll nor the final
 		// phase may read that as success.
 		signalGroup = func(_ int, _ syscall.Signal) error { return nil }
-		_, err := child().teardown(50*time.Millisecond, context.Background())
+		c, _ := child()
+		_, err := c.teardown(50*time.Millisecond, context.Background())
 		if err == nil {
 			t.Fatal("a group with a live member was reported as torn down")
 		}
@@ -594,6 +612,8 @@ func TestTeardownProvesEmptinessOnlyAfterTheLeaderIsReaped(t *testing.T) {
 
 	t.Run("an unreaped leader is not provable", func(t *testing.T) {
 		child := startExitingOnTerm(t)
+		waitUnreaped(t, child)
+		fakeTeardownClock(child)
 		_, err := child.teardown(100*time.Millisecond, context.Background())
 		if err == nil {
 			t.Fatal("an unreaped leader counted as an empty group")
@@ -608,6 +628,35 @@ func TestTeardownProvesEmptinessOnlyAfterTheLeaderIsReaped(t *testing.T) {
 			t.Fatalf("teardown = %v, want %q in it", err, want)
 		}
 	})
+}
+
+// waitUnreaped makes the leader exit and waits until the kernel reports it as an
+// unreaped zombie, so virtual teardown time cannot race the child's state.
+func waitUnreaped(t *testing.T, child *webChild) {
+	t.Helper()
+	if err := syscall.Kill(-child.pgid, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		exited := errors.Is(askGroup(child.pgid).err, syscall.EPERM)
+		if runtime.GOOS == "linux" {
+			stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", child.pgid))
+			if err == nil {
+				text := string(stat)
+				if end := strings.LastIndexByte(text, ')'); end >= 0 && end+2 < len(text) {
+					exited = text[end+2] == 'Z'
+				}
+			}
+		}
+		if exited {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("leader %d never became an unreaped zombie", child.pgid)
+		}
+		time.Sleep(pollInterval)
+	}
 }
 
 // startExitingOnTerm starts one session whose leader leaves on TERM, so what is left of
@@ -657,22 +706,54 @@ func TestTeardownReportsASignalInsteadOfSwallowingIt(t *testing.T) {
 }
 
 // TestTeardownHonoursTheCallerDeadline covers the outer bound: a cancelled context
-// skips the graceful wait but still empties the group, so the constant the gate
-// passes is a real bound rather than a comment.
+// skips the graceful wait and refuses an unprovable group within the settle bound, not
+// the caller's 30 s escalation. The clock is virtual so host load cannot change the
+// verdict.
 func TestTeardownHonoursTheCallerDeadline(t *testing.T) {
-	child, _ := startIgnoringChild(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	started := time.Now()
-	if _, err := child.teardown(30*time.Second, ctx); err != nil {
-		t.Fatalf("teardown = %v", err)
+	saved := signalGroup
+	t.Cleanup(func() { signalGroup = saved })
+	child := func() (*webChild, *teardownClock) {
+		done := make(chan int, 1)
+		done <- 0
+		reaped := &webChild{pgid: 4321, done: done}
+		return reaped, fakeTeardownClock(reaped)
 	}
-	if elapsed := time.Since(started); elapsed > 5*time.Second {
-		t.Fatalf("a cancelled context did not shorten the escalation: %s", elapsed)
-	}
-	if !askGroup(child.pgid).empty() {
-		t.Fatalf("group %d survived", child.pgid)
-	}
+
+	t.Run("a cancelled context uses the settle bound, not the escalation", func(t *testing.T) {
+		signalGroup = func(_ int, _ syscall.Signal) error { return syscall.EPERM }
+		c, clock := child()
+		started := clock.at
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := c.teardown(30*time.Second, ctx); err == nil || !strings.Contains(err.Error(), "not provably gone") {
+			t.Fatalf("teardown = %v, want the refusal the unproven group earned", err)
+		}
+		if elapsed := clock.at.Sub(started); elapsed > groupSettle+pollInterval {
+			t.Fatalf("a cancelled context waited %s, want at most the %s settle bound", elapsed, groupSettle)
+		}
+	})
+
+	t.Run("a group slower than one second to vanish is still proved", func(t *testing.T) {
+		c, clock := child()
+		var killedAt time.Time
+		signalGroup = func(_ int, sig syscall.Signal) error {
+			if sig == syscall.SIGKILL {
+				killedAt = clock.at
+			}
+			if sig == 0 && !killedAt.IsZero() && clock.at.Sub(killedAt) >= 2*time.Second {
+				return syscall.ESRCH
+			}
+			return nil
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := c.teardown(30*time.Second, ctx); err != nil {
+			t.Fatalf("teardown = %v, want the delayed group proved", err)
+		}
+		if elapsed := clock.at.Sub(killedAt); elapsed < 2*time.Second || elapsed > groupSettle {
+			t.Fatalf("settled after %s, want the measured 2 s inside the %s bound", elapsed, groupSettle)
+		}
+	})
 }
 
 // TestContainedByRefusesASymlinkWaypoint is the clause of `no_redirect` the probe
