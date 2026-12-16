@@ -956,12 +956,12 @@ func TestInstallFailures(t *testing.T) {
 func TestInstallSignals(t *testing.T) {
 	run(t, "install-signal", func(t *testing.T) {
 		c := fixture.New(t, "install-signal")
-		// The fake manager creates the tree and then blocks, so the case can prove it
-		// interrupted a running install rather than a startup.
+		// The fake manager writes its pid file after its fact block closes and before it
+		// blocks, so waiting on it refuses a kill inside the brace group that records facts.
 		c.Sleep("3")
 		before := c.PrefixDigest(t)
 		process := c.StartInstall(t)
-		c.WaitFor(t, process, "prefix/node_modules", 10*time.Second)
+		c.WaitForManagerPID(t, process, 10*time.Second)
 		process.Signal(syscall.SIGTERM)
 		result := process.Wait(t)
 		requireStatus(t, result, 143, "a signal during the install must exit 143")

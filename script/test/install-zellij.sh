@@ -59,8 +59,11 @@ printf ' <%s>' "$@"
 printf '\n'
 } >>"$FAKE_LOG"
 case "${CURL_SIGNAL:-}" in
-    INT) kill -INT "$PPID"; sleep 1 ;;
-    TERM) kill -TERM "$PPID"; sleep 1 ;;
+    INT | TERM)
+        kill -"$CURL_SIGNAL" "$PPID" || exit 1
+        printf 'signal %s\n' "$CURL_SIGNAL" >>"$FAKE_LOG"
+        exit 1
+        ;;
 esac
 if [[ "${CURL_FAIL:-}" == 1 ]]; then
     exit 1
@@ -139,7 +142,12 @@ run_installer() {
     [[ ${MISSING_REQUIRED-} != ZELLIJ_SHA256_AMD64 ]] && inputs+=("ZELLIJ_SHA256_AMD64=${ZELLIJ_SHA256_AMD64-amd64-sum}")
     [[ ${MISSING_REQUIRED-} != ZELLIJ_SHA256_ARM64 ]] && inputs+=("ZELLIJ_SHA256_ARM64=${ZELLIJ_SHA256_ARM64-arm64-sum}")
     set +e
-    output="$(env -i "${inputs[@]}" bash "$INSTALLER" 2>&1)"
+    # A suite launched asynchronously inherits SIGINT/SIGTERM ignored, and bash
+    # cannot trap a signal ignored at startup; reset both before executing it.
+    output="$(env -i "${inputs[@]}" "$(command -v python3)" -c 'import os, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+os.execvpe("bash", ["bash", sys.argv[1]], os.environ)' "$INSTALLER" 2>&1)"
     status=$?
     set -e
     RUN_OUTPUT="$output"
@@ -258,7 +266,8 @@ for signal in INT TERM; do
         TERM) expected_status=143 ;;
     esac
     [[ $RUN_STATUS -eq $expected_status ]] \
-        || fail "$signal status was $RUN_STATUS, expected $expected_status"
+        || fail "$signal status was $RUN_STATUS, expected $expected_status; output: $RUN_OUTPUT; log: $(cat "$CASE/log")"
+    assert_log_contains "signal $signal"
     assert_cleaned_up
 done
 
