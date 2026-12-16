@@ -39,8 +39,11 @@ const (
 	drainTimeout   = 10 * time.Second
 	requestTimeout = 1 * time.Second
 	pollInterval   = 20 * time.Millisecond
-	groupSettle    = 1 * time.Second
-	maxAttempts    = 3
+	// groupSettle is how long a KILLed group has to disappear. Deriving it from the
+	// production escalation keeps a load-delayed kernel reap inside the bound instead
+	// of mistaking it for a leak.
+	groupSettle = DefaultEscalation
+	maxAttempts = 3
 )
 
 // DefaultReadiness is the production readiness deadline and the largest bound a caller
@@ -637,6 +640,10 @@ type webChild struct {
 	// it, and the wait is usually the reader: without the latch the signal would be
 	// consumed there and the run would report a pass.
 	observed int
+	// now and sleep override teardown timing so a test can pin a bound without
+	// depending on how loaded the host is. Nil is the wall clock.
+	now   func() time.Time
+	sleep func(time.Duration)
 }
 
 // signalled reports a signal that arrived, if one did.
@@ -744,7 +751,7 @@ func (c *webChild) teardown(escalation time.Duration, ctx context.Context) (int,
 	// member is still a member until the kernel has run it, and a signal the caller sent
 	// is not a reason to call the leak a failure. The answer that refuses is this probe's
 	// own: re-asking would let the diagnostic describe a group the verdict never saw.
-	if answer := c.waitGroupEmpty(groupSettle, false); !answer.empty() {
+	if answer := c.waitGroupEmpty(settle, false); !answer.empty() {
 		return interruption, &Refusal{Text: answer.verdict(c.pgid)}
 	}
 	if !interrupted {
@@ -756,19 +763,32 @@ func (c *webChild) teardown(escalation time.Duration, ctx context.Context) (int,
 	return interruption, nil
 }
 
+func (c *webChild) timeNow() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+func (c *webChild) pause(d time.Duration) {
+	if c.sleep != nil {
+		c.sleep(d)
+		return
+	}
+	time.Sleep(d)
+}
+
 // waitExited waits for the leader to be reaped.
 func (c *webChild) waitExited(limit time.Duration) bool {
-	if c.poll().exited {
-		return true
-	}
-	timer := time.NewTimer(limit)
-	defer timer.Stop()
-	select {
-	case status := <-c.done:
-		c.exited, c.exitStatus = true, status
-		return true
-	case <-timer.C:
-		return false
+	until := c.timeNow().Add(limit)
+	for {
+		if c.poll().exited {
+			return true
+		}
+		if !c.timeNow().Before(until) {
+			return false
+		}
+		c.pause(pollInterval)
 	}
 }
 
@@ -779,8 +799,8 @@ func (c *webChild) waitExited(limit time.Duration) bool {
 //
 // It returns the last answer it got, so a caller that has to refuse reports the probe it
 // acted on instead of asking a second time.
-func (c *webChild) waitGroupEmpty(seconds time.Duration, stopOnSignal bool) groupAnswer {
-	until := time.Now().Add(seconds)
+func (c *webChild) waitGroupEmpty(limit time.Duration, stopOnSignal bool) groupAnswer {
+	until := c.timeNow().Add(limit)
 	for {
 		answer := askGroup(c.pgid)
 		if answer.empty() {
@@ -795,10 +815,10 @@ func (c *webChild) waitGroupEmpty(seconds time.Duration, stopOnSignal bool) grou
 				return answer.explained(c.pgid)
 			}
 		}
-		if !time.Now().Before(until) {
+		if !c.timeNow().Before(until) {
 			return answer.explained(c.pgid)
 		}
-		time.Sleep(pollInterval)
+		c.pause(pollInterval)
 	}
 }
 
