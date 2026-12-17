@@ -1853,11 +1853,12 @@ fn standard_dockerfile() -> String {
 
 /// The one `ARG NAME=<value>` line's value (panics unless exactly one).
 fn dockerfile_arg(text: &str, name: &str) -> String {
-    let prefix = format!("ARG {name}=");
-    let matches: Vec<&str> = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with(&prefix))
+    let prefix = format!("{name}=");
+    let instructions = dockerfile_instructions(text).expect("the recipe parses");
+    let matches: Vec<&str> = instructions
+        .iter()
+        .filter_map(|instruction| instruction_operands(instruction, "ARG"))
+        .filter(|operands| operands.starts_with(&prefix))
         .collect();
     assert_eq!(
         matches.len(),
@@ -2297,12 +2298,8 @@ fn no_shipped_recipe_calls_the_base_agent_vm_install_helper() {
 /// directory the base put there; this source-only guard keeps that rule honest
 /// now that the embed-time composer is gone (Standards S8).
 fn check_additive_path(text: &str, recipe: &str) -> Result<(), String> {
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('#') {
-            continue;
-        }
-        let Some(rest) = line.strip_prefix("ENV ") else {
+    for instruction in dockerfile_instructions(text)? {
+        let Some(rest) = instruction_operands(&instruction, "ENV") else {
             continue;
         };
         // Parse each `KEY=value` assignment and require the PATH one itself to
@@ -2311,12 +2308,12 @@ fn check_additive_path(text: &str, recipe: &str) -> Result<(), String> {
         for assignment in rest.split_whitespace() {
             let Some((key, value)) = assignment.split_once('=') else {
                 return Err(format!(
-                    "{recipe}/Dockerfile uses an ENV form this guard cannot check: {line}"
+                    "{recipe}/Dockerfile uses an ENV form this guard cannot check: {instruction}"
                 ));
             };
             if key == "PATH" && !value.contains("${PATH}") {
                 return Err(format!(
-                    "{recipe}/Dockerfile sets a non-additive ENV PATH: {line}"
+                    "{recipe}/Dockerfile sets a non-additive ENV PATH: {instruction}"
                 ));
             }
         }
@@ -2417,9 +2414,7 @@ fn exact_image_install_hooks_exist() {
 /// The authenticated Pi defences are build-only. A COPY would put the archive
 /// parser and the byte comparator in the runtime layer, where an image author
 /// could not review them through the mount contract.
-#[test]
-fn pi_build_only_helpers_are_never_copied() {
-    let dockerfile = standard_dockerfile();
+fn check_pi_build_only_helpers_not_copied(dockerfile: &str) -> Result<(), String> {
     let build_only = [
         "tools/pi/import-shrinkwrap.mjs",
         "tools/pi/archive.py",
@@ -2429,18 +2424,25 @@ fn pi_build_only_helpers_are_never_copied() {
         "tools/pi/prepare-project.py",
         "tools/pi/reviewed-normalisations.json",
     ];
-    for line in dockerfile.lines() {
-        let trimmed = line.trim_start();
-        if !trimmed.to_ascii_uppercase().starts_with("COPY ") {
+    for instruction in dockerfile_instructions(dockerfile)? {
+        if instruction_operands(&instruction, "COPY").is_none() {
             continue;
         }
         for helper in build_only {
-            assert!(
-                !trimmed.contains(helper),
-                "the build-only helper {helper} must be a read-only mount, not COPYed: {trimmed}"
-            );
+            if instruction.contains(helper) {
+                return Err(format!(
+                    "the build-only helper {helper} must be a read-only mount, not COPYed: {instruction}"
+                ));
+            }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn pi_build_only_helpers_are_never_copied() {
+    check_pi_build_only_helpers_not_copied(&standard_dockerfile())
+        .expect("build-only Pi helpers are mounted, not COPYed");
 }
 
 // ---------------------------------------------------------------------------
@@ -2651,11 +2653,13 @@ fn check_recipe_contract_placeholder(text: &str) -> Result<(), String> {
     // A compiler in the recipe would put a Go toolchain back into the image path
     // the host build is meant to own.
     for block in [stage, product] {
-        for line in block.lines() {
-            if line.trim_start().to_ascii_lowercase().starts_with("from ")
-                && line.contains("golang")
+        for instruction in dockerfile_instructions(block)? {
+            if instruction_operands(&instruction, "FROM").is_some()
+                && instruction.contains("golang")
             {
-                return Err(format!("the recipe must not build Go in the image: {line}"));
+                return Err(format!(
+                    "the recipe must not build Go in the image: {instruction}"
+                ));
             }
         }
     }
@@ -2705,6 +2709,30 @@ fn product_stage(text: &str) -> &str {
     recipe_contract_stages(text)
         .expect("builder/product stages")
         .1
+}
+
+fn check_product_stage_helper_copy(text: &str) -> Result<(), String> {
+    let product = product_stage(text);
+    for instruction in dockerfile_instructions(product)? {
+        if instruction_operands(&instruction, "COPY").is_none()
+            && instruction_operands(&instruction, "ADD").is_none()
+        {
+            continue;
+        }
+        if instruction.contains("recipe-contract") {
+            return Err(format!(
+                "build helpers must not become runtime payloads: {instruction}"
+            ));
+        }
+        for forbidden in ["pnpm-lock.mjs", "vendor/yaml", "vendor/", "pnpmlock"] {
+            if instruction.contains(forbidden) {
+                return Err(format!(
+                    "the product stage must not COPY {forbidden}: {instruction}"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -4247,8 +4275,7 @@ fn check_no_apt_artifact_package(
 const EXTRACT_COMMANDS: [&str; 5] = ["tar", "unzip", "gunzip", "zcat", "bsdtar"];
 
 fn downloads_an_archive(instruction: &str) -> bool {
-    let upper = instruction.to_ascii_uppercase();
-    if upper.starts_with("ADD ")
+    if instruction_operands(instruction, "ADD").is_some()
         && (instruction.contains("http://") || instruction.contains("https://"))
     {
         return true;
@@ -4275,7 +4302,7 @@ fn extracts_an_archive(instruction: &str) -> bool {
 
 fn check_no_manual_archive_install(recipes: &BTreeMap<String, String>) -> Result<(), String> {
     for (path, source) in recipes {
-        for instruction in physical_instructions(source) {
+        for instruction in dockerfile_instructions(source)? {
             if downloads_an_archive(&instruction) && extracts_an_archive(&instruction) {
                 return Err(format!(
                     "{path}: a downloaded archive may not be unpacked by hand (#96); \
@@ -5094,7 +5121,8 @@ fn artifact_install_run(base: &str) -> Result<String, String> {
     let runs: Vec<String> = dockerfile_instructions(base)?
         .into_iter()
         .filter(|instruction| {
-            instruction.starts_with("RUN ") && instruction.contains(&format!("bash {installer}"))
+            instruction_operands(instruction, "RUN").is_some()
+                && instruction.contains(&format!("bash {installer}"))
         })
         .collect();
     if runs.len() != 1 {
@@ -5315,6 +5343,15 @@ fn check_reviewed_arg_coverage(recipes: &BTreeMap<String, String>) -> Result<(),
     Ok(())
 }
 
+fn debian_from_digest(base: &str) -> Result<String, String> {
+    dockerfile_instructions(base)?
+        .iter()
+        .filter_map(|instruction| instruction_operands(instruction, "FROM"))
+        .find_map(|operands| operands.strip_prefix("debian:13-slim@"))
+        .map(|digest| digest.trim().to_owned())
+        .ok_or_else(|| "the base recipe pins Debian".to_owned())
+}
+
 #[test]
 fn the_parent_inventory_pins_every_maintained_recipe() {
     let inventory = parse_parent_inventory(&read_text(PARENT_INVENTORY)).unwrap();
@@ -5330,11 +5367,8 @@ fn the_parent_inventory_pins_every_maintained_recipe() {
     assert_eq!(debian.reference.repository.value(), "debian");
     assert_eq!(debian.reference.tag.as_deref(), Some("13-slim"));
     let base = read_text("images/Dockerfile");
-    let from_debian = base
-        .lines()
-        .find_map(|line| line.strip_prefix("FROM debian:13-slim@"))
-        .expect("the base recipe pins Debian");
-    assert_eq!(debian.reference.digest.value(), from_debian.trim());
+    let from_debian = debian_from_digest(&base).expect("the base recipe pins Debian");
+    assert_eq!(debian.reference.digest.value(), from_debian);
     assert_eq!(
         debian.platforms.keys().collect::<Vec<_>>(),
         vec!["linux/amd64", "linux/arm64"]
@@ -5598,9 +5632,21 @@ fn the_go_dev_recipe_binds_its_helper_builder() {
     let runner = instructions
         .get(at + 1)
         .expect("the builder stage has a RUN after its FROM");
+    let offline_build_run = |instruction: &str| {
+        instruction_operands(instruction, "RUN").is_some_and(|operands| {
+            operands.split_whitespace().next() == Some("--network=none")
+                && instruction.contains("go build -trimpath")
+        })
+    };
     assert!(
-        runner.starts_with("RUN --network=none ") && runner.contains("go build -trimpath"),
+        offline_build_run(runner),
         "the builder stage's one RUN must compile offline and reproducibly: {runner}"
+    );
+    let tabbed_runner = runner.replacen("RUN ", "RUN\t", 1);
+    assert_ne!(tabbed_runner, *runner, "the tab mutation must apply");
+    assert!(
+        offline_build_run(&tabbed_runner),
+        "the builder stage's one RUN must also be read with a tab separator: {tabbed_runner}"
     );
     let recipes = maintained_recipes();
     assert!(
@@ -6777,7 +6823,8 @@ fn agy_install_run(text: &str) -> Result<String, String> {
     let runs: Vec<String> = dockerfile_instructions(text)?
         .into_iter()
         .filter(|instruction| {
-            instruction.starts_with("RUN ") && instruction.contains("sh /tmp/install-agy.sh")
+            instruction_operands(instruction, "RUN").is_some()
+                && instruction.contains("sh /tmp/install-agy.sh")
         })
         .collect();
     if runs.len() != 1 {
@@ -6792,29 +6839,31 @@ fn agy_install_run(text: &str) -> Result<String, String> {
 fn check_agy_recipe(text: &str) -> Result<(), String> {
     let (name, path) = AGENT_ARTIFACT_PINS[0];
     let pin = parse_artifact_pin(name, &read_text(path))?;
+    let instructions = dockerfile_instructions(text)?;
     let arg = format!("ARG AGENT_VERSION_AGY={}", pin.version);
-    let args: Vec<&str> = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with("ARG AGENT_VERSION_AGY="))
+    let expected_arg = format!("AGENT_VERSION_AGY={}", pin.version);
+    let args: Vec<&str> = instructions
+        .iter()
+        .filter_map(|instruction| instruction_operands(instruction, "ARG"))
+        .filter(|operands| operands.starts_with("AGENT_VERSION_AGY="))
         .collect();
-    if args != [arg.as_str()] {
+    if args != [expected_arg.as_str()] {
         return Err(format!("exactly one {arg} is required, found {args:?}"));
     }
-    let mut labels = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with("LABEL org.agent-vm.version.agy="));
-    if labels.next() != Some("LABEL org.agent-vm.version.agy=\"${AGENT_VERSION_AGY}\"")
+    let mut labels = instructions
+        .iter()
+        .filter_map(|instruction| instruction_operands(instruction, "LABEL"))
+        .filter(|operands| operands.starts_with("org.agent-vm.version.agy="));
+    if labels.next() != Some("org.agent-vm.version.agy=\"${AGENT_VERSION_AGY}\"")
         || labels.next().is_some()
     {
         return Err("exactly one label must reference AGENT_VERSION_AGY".into());
     }
-    let mut switches = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with("ENV AGY_CLI_DISABLE_AUTO_UPDATE="));
-    if switches.next() != Some("ENV AGY_CLI_DISABLE_AUTO_UPDATE=1") || switches.next().is_some() {
+    let mut switches = instructions
+        .iter()
+        .filter_map(|instruction| instruction_operands(instruction, "ENV"))
+        .filter(|operands| operands.starts_with("AGY_CLI_DISABLE_AUTO_UPDATE="));
+    if switches.next() != Some("AGY_CLI_DISABLE_AUTO_UPDATE=1") || switches.next().is_some() {
         return Err("exactly one ENV AGY_CLI_DISABLE_AUTO_UPDATE=1 is required".into());
     }
     let run = agy_install_run(text)?;
@@ -7557,6 +7606,462 @@ fn whitespace_delimited_keywords_are_read() {
     );
 }
 
+/// The remaining normalized keyword reads must take the same instruction whether
+/// the keyword is followed by a space or a tab. Each assertion names its site so
+/// reverting one call site fails here with that site's verdict.
+#[test]
+fn normalized_keyword_tabs_match_spaced_instructions() {
+    let base = read_text("images/Dockerfile");
+    let standard = standard_dockerfile();
+
+    // A1 artifact_install_run: the base artifact RUN keyword.
+    let tabbed_artifact = base.replacen(
+        "RUN --mount=type=bind,source=install-artifact.sh",
+        "RUN\t--mount=type=bind,source=install-artifact.sh",
+        1,
+    );
+    assert_ne!(
+        tabbed_artifact, base,
+        "artifact_install_run tab mutation must apply"
+    );
+    assert_eq!(
+        artifact_install_run(&tabbed_artifact).is_ok(),
+        artifact_install_run(&base).is_ok(),
+        "artifact_install_run must read a tab-delimited RUN like a spaced one"
+    );
+    assert!(
+        artifact_install_run(&tabbed_artifact).is_ok(),
+        "artifact_install_run must accept a tab-delimited install RUN"
+    );
+
+    // A3 agy_install_run: the standard agy RUN keyword.
+    let agy_at = standard
+        .find("tools/agy/install-agy.sh")
+        .expect("the agy RUN mounts install-agy.sh");
+    let mut tabbed_agy = standard.clone();
+    let agy_run = tabbed_agy[..agy_at]
+        .rfind("\nRUN ")
+        .expect("the agy RUN starts a line")
+        + 1;
+    tabbed_agy.replace_range(agy_run..agy_run + 4, "RUN\t");
+    assert_eq!(
+        agy_install_run(&tabbed_agy).is_ok(),
+        agy_install_run(&standard).is_ok(),
+        "agy_install_run must read a tab-delimited RUN like a spaced one"
+    );
+    assert!(
+        agy_install_run(&tabbed_agy).is_ok(),
+        "agy_install_run must accept a tab-delimited agy RUN"
+    );
+
+    // A4/A5/A13: the base identity stamp RUN in parse_stamp_run,
+    // check_base_stamp_is_last_run and check_apt_baseline_brackets_build.
+    let stamp_at = base
+        .find("verify-base-inputs.sh")
+        .expect("the base recipe runs the identity verifier");
+    let mut tabbed_stamp = base.clone();
+    let stamp_run = tabbed_stamp[..stamp_at]
+        .rfind("\nRUN ")
+        .expect("the stamp RUN starts a line")
+        + 1;
+    tabbed_stamp.replace_range(stamp_run..stamp_run + 4, "RUN\t");
+    let spaced_stamp = parse_stamp_run(&base).expect("the committed base stamp parses");
+    let tab_stamp = parse_stamp_run(&tabbed_stamp)
+        .expect("parse_stamp_run must read a tab-delimited RUN like a spaced one");
+    assert_eq!(
+        tab_stamp, spaced_stamp,
+        "parse_stamp_run must read a tab-delimited RUN like a spaced one"
+    );
+    assert_eq!(
+        check_base_stamp_is_last_run(&tabbed_stamp).is_ok(),
+        check_base_stamp_is_last_run(&base).is_ok(),
+        "check_base_stamp_is_last_run must read a tab-delimited RUN like a spaced one"
+    );
+    assert!(
+        check_base_stamp_is_last_run(&tabbed_stamp).is_ok(),
+        "check_base_stamp_is_last_run must find a tab-delimited stamp RUN"
+    );
+    assert_eq!(
+        check_apt_baseline_brackets_build(&tabbed_stamp).is_ok(),
+        check_apt_baseline_brackets_build(&base).is_ok(),
+        "check_apt_baseline_brackets_build must read a tab-delimited stamp RUN like a spaced one"
+    );
+    assert!(
+        check_apt_baseline_brackets_build(&tabbed_stamp).is_ok(),
+        "check_apt_baseline_brackets_build must bracket a tab-delimited stamp RUN"
+    );
+
+    // A6: the trailing CMD in check_base_stamp_is_last_run.
+    let tabbed_cmd = base.replacen("CMD [\"/bin/bash\"]", "CMD\t[\"/bin/bash\"]", 1);
+    assert_ne!(tabbed_cmd, base, "CMD tab mutation must apply");
+    assert_eq!(
+        check_base_stamp_is_last_run(&tabbed_cmd).is_ok(),
+        check_base_stamp_is_last_run(&base).is_ok(),
+        "check_base_stamp_is_last_run must read a tab-delimited CMD like a spaced one"
+    );
+    assert!(
+        check_base_stamp_is_last_run(&tabbed_cmd).is_ok(),
+        "check_base_stamp_is_last_run must allow a tab-delimited CMD after the stamp"
+    );
+
+    // A7/A8: the two product RUNs in check_standard_verify_is_first_product_run.
+    let helper_at = standard
+        .find("recipe-contract-context")
+        .expect("the product helper RUN exists");
+    let mut tabbed_helper = standard.clone();
+    let helper_run = tabbed_helper[..helper_at]
+        .rfind("\nRUN ")
+        .expect("the helper RUN starts a line")
+        + 1;
+    tabbed_helper.replace_range(helper_run..helper_run + 4, "RUN\t");
+    assert_eq!(
+        check_standard_verify_is_first_product_run(&tabbed_helper).is_ok(),
+        check_standard_verify_is_first_product_run(&standard).is_ok(),
+        "check_standard_verify_is_first_product_run must read a tab-delimited helper RUN like a spaced one"
+    );
+    assert!(
+        check_standard_verify_is_first_product_run(&tabbed_helper).is_ok(),
+        "check_standard_verify_is_first_product_run must accept a tab-delimited helper RUN"
+    );
+    let verify_at = standard
+        .find("verify-base-inputs.sh /tmp/base-source verify")
+        .expect("the product verify RUN exists");
+    let mut tabbed_product_stamp = standard.clone();
+    let product_stamp_run = tabbed_product_stamp[..verify_at]
+        .rfind("\nRUN ")
+        .expect("the product stamp RUN starts a line")
+        + 1;
+    tabbed_product_stamp.replace_range(product_stamp_run..product_stamp_run + 4, "RUN\t");
+    assert_eq!(
+        check_standard_verify_is_first_product_run(&tabbed_product_stamp).is_ok(),
+        check_standard_verify_is_first_product_run(&standard).is_ok(),
+        "check_standard_verify_is_first_product_run must read a tab-delimited stamp RUN like a spaced one"
+    );
+    assert!(
+        check_standard_verify_is_first_product_run(&tabbed_product_stamp).is_ok(),
+        "check_standard_verify_is_first_product_run must accept a tab-delimited stamp RUN"
+    );
+
+    // A9: COPY and ADD keyword reads in image_input_references.
+    for keyword in ["COPY", "ADD"] {
+        let spaced = format!("{keyword} --from=node:22 /a /b");
+        let tabbed = format!("{keyword}\t--from=node:22 /a /b");
+        assert_eq!(
+            image_input_references(&tabbed),
+            image_input_references(&spaced),
+            "image_input_references must read a tab-delimited {keyword} like a spaced one"
+        );
+        assert_eq!(
+            image_input_references(&tabbed),
+            vec!["node:22"],
+            "image_input_references must find --from on a tab-delimited {keyword}"
+        );
+    }
+
+    // A10: the RUN keyword read in image_input_references.
+    let spaced_run = "RUN --mount=from=node:22,source=/a,target=/b";
+    let tabbed_run = "RUN\t--mount=from=node:22,source=/a,target=/b";
+    assert_eq!(
+        image_input_references(tabbed_run),
+        image_input_references(spaced_run),
+        "image_input_references must read a tab-delimited RUN like a spaced one"
+    );
+    assert_eq!(
+        image_input_references(tabbed_run),
+        vec!["node:22"],
+        "image_input_references must find a mount image on a tab-delimited RUN"
+    );
+
+    // A11: is_package_step's RUN keyword read.
+    assert_eq!(
+        is_package_step("RUN\tapt-get install -y nodejs"),
+        is_package_step("RUN apt-get install -y nodejs"),
+        "is_package_step must read a tab-delimited RUN like a spaced one"
+    );
+    assert!(
+        is_package_step("RUN\tapt-get install -y nodejs"),
+        "is_package_step must recognize an apt step off a tab-delimited RUN"
+    );
+
+    // A12: the check-sources.sh RUN keyword read in
+    // check_apt_baseline_brackets_build.
+    let tabbed_check = base.replacen(
+        "RUN --mount=type=bind,source=apt-policy,target=/tmp/apt-policy,ro",
+        "RUN\t--mount=type=bind,source=apt-policy,target=/tmp/apt-policy,ro",
+        1,
+    );
+    assert_ne!(tabbed_check, base, "check-sources tab mutation must apply");
+    assert_eq!(
+        check_apt_baseline_brackets_build(&tabbed_check).is_ok(),
+        check_apt_baseline_brackets_build(&base).is_ok(),
+        "check_apt_baseline_brackets_build must read a tab-delimited check-sources RUN like a spaced one"
+    );
+    assert!(
+        check_apt_baseline_brackets_build(&tabbed_check).is_ok(),
+        "check_apt_baseline_brackets_build must count a tab-delimited check-sources RUN"
+    );
+}
+
+/// Raw recipe text must pass the one normalizer before keyword matching: each
+/// tab-delimited raw line has the same verdict as its space-delimited twin.
+#[test]
+fn raw_keyword_tabs_match_spaced_twins() {
+    let base = read_text("images/Dockerfile");
+    let standard = standard_dockerfile();
+
+    // B1 check_additive_path ENV keyword.
+    let spaced = check_additive_path("ENV PATH=/opt/go/bin\n", "fixture");
+    let tabbed = check_additive_path("ENV\tPATH=/opt/go/bin\n", "fixture");
+    assert_eq!(
+        tabbed.is_err(),
+        spaced.is_err(),
+        "check_additive_path must read a tab-delimited ENV like a spaced one"
+    );
+    assert!(
+        tabbed.is_err(),
+        "check_additive_path must reject a tab-delimited non-additive ENV PATH"
+    );
+
+    // B2 dockerfile_arg ARG keyword.
+    let spaced = std::panic::catch_unwind(|| dockerfile_arg("FROM scratch\nARG NAME=1\n", "NAME"))
+        .expect("dockerfile_arg reads a spaced ARG");
+    let tabbed = std::panic::catch_unwind(|| dockerfile_arg("FROM scratch\nARG\tNAME=1\n", "NAME"));
+    assert!(
+        tabbed.is_ok(),
+        "dockerfile_arg must read a tab-delimited ARG like a spaced one"
+    );
+    assert_eq!(
+        tabbed.expect("the tab-delimited ARG is read"),
+        spaced,
+        "dockerfile_arg must return the same ARG value off a tab"
+    );
+
+    // B3 pi_build_only_helpers_are_never_copied COPY keyword.
+    let spaced = check_pi_build_only_helpers_not_copied(&format!(
+        "{standard}\nCOPY tools/pi/archive.py /tmp/archive.py\n"
+    ));
+    let tabbed = check_pi_build_only_helpers_not_copied(&format!(
+        "{standard}\nCOPY\ttools/pi/archive.py /tmp/archive.py\n"
+    ));
+    assert_eq!(
+        tabbed.is_err(),
+        spaced.is_err(),
+        "check_pi_build_only_helpers_not_copied must read a tab-delimited COPY like a spaced one"
+    );
+    assert!(
+        tabbed.is_err(),
+        "check_pi_build_only_helpers_not_copied must reject a tab-delimited COPY of a build-only helper"
+    );
+
+    // B4 check_recipe_contract_placeholder lowercase-in-tested FROM keyword.
+    let spaced = check_recipe_contract_placeholder(&format!("{base}\nFROM golang:1\n"));
+    let tabbed = check_recipe_contract_placeholder(&format!("{base}\nFROM\tgolang:1\n"));
+    assert_eq!(
+        tabbed.is_err(),
+        spaced.is_err(),
+        "check_recipe_contract_placeholder must read a tab-delimited FROM like a spaced one"
+    );
+    assert!(
+        tabbed.is_err(),
+        "check_recipe_contract_placeholder must reject a tab-delimited FROM golang image"
+    );
+
+    // B5 downloads_an_archive ADD keyword (through the normalizer).
+    let mut spaced_recipes = BTreeMap::new();
+    spaced_recipes.insert(
+        "fixture".to_owned(),
+        "ADD https://example.invalid/x.tar /tmp/x.tar && tar -xf /tmp/x.tar\n".to_owned(),
+    );
+    let mut tabbed_recipes = BTreeMap::new();
+    tabbed_recipes.insert(
+        "fixture".to_owned(),
+        "ADD\thttps://example.invalid/x.tar /tmp/x.tar && tar -xf /tmp/x.tar\n".to_owned(),
+    );
+    let spaced = check_no_manual_archive_install(&spaced_recipes);
+    let tabbed = check_no_manual_archive_install(&tabbed_recipes);
+    assert_eq!(
+        tabbed.is_err(),
+        spaced.is_err(),
+        "check_no_manual_archive_install must read a tab-delimited ADD like a spaced one"
+    );
+    assert!(
+        tabbed.is_err(),
+        "check_no_manual_archive_install must reject a tab-delimited ADD archive"
+    );
+
+    // B6 base Debian FROM digest read.
+    let spaced = debian_from_digest("FROM debian:13-slim@sha256:abc\n");
+    let tabbed = debian_from_digest("FROM\tdebian:13-slim@sha256:abc\n");
+    assert_eq!(
+        tabbed, spaced,
+        "debian_from_digest must read a tab-delimited FROM like a spaced one"
+    );
+    assert_eq!(
+        tabbed.as_deref(),
+        Ok("sha256:abc"),
+        "debian_from_digest must extract the digest from a tab-delimited FROM"
+    );
+
+    // B7/B8/B9 check_agy_recipe ARG, LABEL and ENV keyword reads.
+    let spaced = check_agy_recipe(&standard);
+    assert!(
+        spaced.is_ok(),
+        "the committed standard recipe passes the agy check"
+    );
+    let arg_tabbed = standard.replacen("ARG AGENT_VERSION_AGY=", "ARG\tAGENT_VERSION_AGY=", 1);
+    assert_ne!(arg_tabbed, standard, "agy ARG tab mutation must apply");
+    let tabbed = check_agy_recipe(&arg_tabbed);
+    assert_eq!(
+        tabbed.is_ok(),
+        spaced.is_ok(),
+        "check_agy_recipe must read a tab-delimited ARG like a spaced one"
+    );
+    assert!(
+        tabbed.is_ok(),
+        "check_agy_recipe must accept a tab-delimited agy ARG"
+    );
+    let label_tabbed = standard.replacen(
+        "LABEL org.agent-vm.version.agy=",
+        "LABEL\torg.agent-vm.version.agy=",
+        1,
+    );
+    assert_ne!(label_tabbed, standard, "agy LABEL tab mutation must apply");
+    let tabbed = check_agy_recipe(&label_tabbed);
+    assert_eq!(
+        tabbed.is_ok(),
+        spaced.is_ok(),
+        "check_agy_recipe must read a tab-delimited LABEL like a spaced one"
+    );
+    assert!(
+        tabbed.is_ok(),
+        "check_agy_recipe must accept a tab-delimited agy LABEL"
+    );
+    let env_tabbed = standard.replacen(
+        "ENV AGY_CLI_DISABLE_AUTO_UPDATE=1\n",
+        "ENV\tAGY_CLI_DISABLE_AUTO_UPDATE=1\n",
+        1,
+    );
+    assert_ne!(env_tabbed, standard, "agy ENV tab mutation must apply");
+    let tabbed = check_agy_recipe(&env_tabbed);
+    assert_eq!(
+        tabbed.is_ok(),
+        spaced.is_ok(),
+        "check_agy_recipe must read a tab-delimited ENV like a spaced one"
+    );
+    assert!(
+        tabbed.is_ok(),
+        "check_agy_recipe must accept a tab-delimited agy ENV"
+    );
+
+    // B10/B11 check_standard_blocks FROM and RUN keyword reads.
+    let spaced = check_standard_blocks(&format!("{standard}\nFROM scratch\n"));
+    let tabbed = check_standard_blocks(&format!("{standard}\nFROM\tscratch\n"));
+    assert_eq!(
+        tabbed.is_err(),
+        spaced.is_err(),
+        "check_standard_blocks must read a tab-delimited FROM like a spaced one"
+    );
+    assert!(
+        tabbed.is_err(),
+        "check_standard_blocks must count a tab-delimited FROM stage"
+    );
+    let spaced = check_standard_blocks(&format!("{standard}\nRUN sh /tmp/verify-evil.sh\n"));
+    let tabbed = check_standard_blocks(&format!("{standard}\nRUN\tsh /tmp/verify-evil.sh\n"));
+    assert_eq!(
+        tabbed.is_err(),
+        spaced.is_err(),
+        "check_standard_blocks must read a tab-delimited RUN like a spaced one"
+    );
+    assert!(
+        tabbed.is_err(),
+        "check_standard_blocks must audit a tab-delimited RUN"
+    );
+
+    // B12 product-stage COPY/ADD keyword read.
+    let spaced =
+        check_product_stage_helper_copy(&format!("{base}\nCOPY recipe-contract/fake /tmp/fake\n"));
+    let tabbed =
+        check_product_stage_helper_copy(&format!("{base}\nCOPY\trecipe-contract/fake /tmp/fake\n"));
+    assert_eq!(
+        tabbed.is_err(),
+        spaced.is_err(),
+        "check_product_stage_helper_copy must read a tab-delimited COPY like a spaced one"
+    );
+    assert!(
+        tabbed.is_err(),
+        "check_product_stage_helper_copy must reject a tab-delimited COPY of a helper"
+    );
+
+    // B13 go_dev_lint_arg_declarations ARG keyword read.
+    let go_dev = read_text("examples/layers/go-dev/Dockerfile");
+    let spaced = go_dev_lint_arg_declarations(&go_dev);
+    let tabbed_dockerfile = go_dev.replacen(
+        "ARG GOLANGCI_LINT_VERSION=",
+        "ARG\tGOLANGCI_LINT_VERSION=",
+        1,
+    );
+    assert_ne!(
+        tabbed_dockerfile, go_dev,
+        "go-dev ARG tab mutation must apply"
+    );
+    let tabbed = go_dev_lint_arg_declarations(&tabbed_dockerfile);
+    assert_eq!(
+        tabbed, spaced,
+        "go_dev_lint_arg_declarations must read a tab-delimited ARG like a spaced one"
+    );
+    assert!(
+        tabbed
+            .as_ref()
+            .is_ok_and(|declarations| declarations.len() == 1),
+        "go_dev_lint_arg_declarations must still find the one lint ARG off a tab"
+    );
+
+    // B14 check_codex_recipe ARG keyword read.
+    let codex_pin = parse_codex_pin(&read_text(CODEX_PIN)).expect("the codex pin parses");
+    let spaced = check_codex_recipe(&standard, &codex_pin);
+    assert!(
+        spaced.is_ok(),
+        "the committed standard recipe passes the codex check"
+    );
+    let tabbed_recipe =
+        standard.replacen("ARG AGENT_VERSION_CODEX=", "ARG\tAGENT_VERSION_CODEX=", 1);
+    assert_ne!(tabbed_recipe, standard, "codex ARG tab mutation must apply");
+    let tabbed = check_codex_recipe(&tabbed_recipe, &codex_pin);
+    assert_eq!(
+        tabbed.is_ok(),
+        spaced.is_ok(),
+        "check_codex_recipe must read a tab-delimited ARG like a spaced one"
+    );
+    assert!(
+        tabbed.is_ok(),
+        "check_codex_recipe must accept a tab-delimited codex ARG"
+    );
+
+    // B15 check_claude_recipe ARG keyword read.
+    let claude_pin = parse_claude_pin(&read_text(CLAUDE_PIN)).expect("the claude pin parses");
+    let spaced = check_claude_recipe(&standard, &claude_pin);
+    assert!(
+        spaced.is_ok(),
+        "the committed standard recipe passes the claude check"
+    );
+    let tabbed_recipe =
+        standard.replacen("ARG AGENT_VERSION_CLAUDE=", "ARG\tAGENT_VERSION_CLAUDE=", 1);
+    assert_ne!(
+        tabbed_recipe, standard,
+        "claude ARG tab mutation must apply"
+    );
+    let tabbed = check_claude_recipe(&tabbed_recipe, &claude_pin);
+    assert_eq!(
+        tabbed.is_ok(),
+        spaced.is_ok(),
+        "check_claude_recipe must read a tab-delimited ARG like a spaced one"
+    );
+    assert!(
+        tabbed.is_ok(),
+        "check_claude_recipe must accept a tab-delimited claude ARG"
+    );
+}
+
 /// `images/Dockerfile` is checked by this gate only: the awk gate covers the four
 /// example layers, so a global ARG this reader does not see has no gate at all.
 /// Every keyword separator is a case, because the vertical tab is what a
@@ -7915,7 +8420,9 @@ struct StampRun {
 fn parse_stamp_run(source: &str) -> Result<StampRun, String> {
     let mut runs: Vec<StampRun> = Vec::new();
     for instruction in dockerfile_instructions(source)? {
-        if !instruction.starts_with("RUN ") || !instruction.contains(BASE_VERIFIER) {
+        if instruction_operands(&instruction, "RUN").is_none()
+            || !instruction.contains(BASE_VERIFIER)
+        {
             continue;
         }
         let tokens: Vec<&str> = instruction.split_whitespace().collect();
@@ -8008,7 +8515,7 @@ fn check_base_stamp_is_last_run(base: &str) -> Result<(), String> {
     let instructions = dockerfile_instructions(base)?;
     let Some(position) = instructions
         .iter()
-        .rposition(|instruction| instruction.starts_with("RUN "))
+        .rposition(|instruction| instruction_operands(instruction, "RUN").is_some())
     else {
         return Err("the base recipe has no RUN instruction".into());
     };
@@ -8016,7 +8523,7 @@ fn check_base_stamp_is_last_run(base: &str) -> Result<(), String> {
         return Err("the base identity stamp is not the last RUN instruction".into());
     }
     for instruction in &instructions[position + 1..] {
-        if !instruction.starts_with("CMD ") {
+        if instruction_operands(instruction, "CMD").is_none() {
             return Err(format!(
                 "only CMD may follow the base identity stamp, found {instruction}"
             ));
@@ -8050,12 +8557,13 @@ fn check_standard_verify_is_first_product_run(standard: &str) -> Result<(), Stri
     let [helper, stamp, ..] = product.as_slice() else {
         return Err("the product stage does no work".into());
     };
-    if !helper.starts_with("RUN ") || !helper.contains("recipe-contract-context") {
+    if instruction_operands(helper, "RUN").is_none() || !helper.contains("recipe-contract-context")
+    {
         return Err(format!(
             "the product stage must first refuse a missing helper, found {helper}"
         ));
     }
-    if !stamp.starts_with("RUN ") || !stamp.contains(BASE_VERIFIER) {
+    if instruction_operands(stamp, "RUN").is_none() || !stamp.contains(BASE_VERIFIER) {
         return Err(format!(
             "the parent stamp must be verified before any product work, found {stamp}"
         ));
@@ -8109,8 +8617,9 @@ fn check_base_context_sources(base: &str) -> Result<(), String> {
 /// The external image an instruction copies or mounts from, if any.
 fn image_input_references(instruction: &str) -> Vec<String> {
     let mut references = Vec::new();
-    let upper = instruction.to_ascii_uppercase();
-    if upper.starts_with("COPY ") || upper.starts_with("ADD ") {
+    if instruction_operands(instruction, "COPY").is_some()
+        || instruction_operands(instruction, "ADD").is_some()
+    {
         for token in instruction.split_whitespace().skip(1) {
             if let Some(reference) = token.strip_prefix("--from=") {
                 references.push(reference.to_owned());
@@ -8119,7 +8628,7 @@ fn image_input_references(instruction: &str) -> Vec<String> {
             }
         }
     }
-    if upper.starts_with("RUN ") {
+    if instruction_operands(instruction, "RUN").is_some() {
         for spec in mount_specs(instruction) {
             if let Some(reference) = mount_field(&spec, "from") {
                 references.push(reference);
@@ -8199,7 +8708,7 @@ fn check_image_inputs(
 
 /// A package step is any `RUN` whose own words run apt.
 fn is_package_step(instruction: &str) -> bool {
-    instruction.starts_with("RUN ")
+    instruction_operands(instruction, "RUN").is_some()
         && instruction_commands(instruction).iter().any(|words| {
             words
                 .first()
@@ -8217,7 +8726,8 @@ fn check_apt_baseline_brackets_build(base: &str) -> Result<(), String> {
         .iter()
         .enumerate()
         .filter(|(_, instruction)| {
-            instruction.starts_with("RUN ") && instruction.contains("apt-policy/check-sources.sh")
+            instruction_operands(instruction, "RUN").is_some()
+                && instruction.contains("apt-policy/check-sources.sh")
         })
         .map(|(index, _)| index)
         .collect();
@@ -8253,7 +8763,7 @@ fn check_apt_baseline_brackets_build(base: &str) -> Result<(), String> {
         ));
     }
     let Some(stamp) = instructions.iter().rposition(|instruction| {
-        instruction.starts_with("RUN ") && instruction.contains(BASE_VERIFIER)
+        instruction_operands(instruction, "RUN").is_some() && instruction.contains(BASE_VERIFIER)
     }) else {
         return Err("the base recipe has no identity stamp to bracket".into());
     };
@@ -9497,6 +10007,7 @@ fn check_shell_defaults(active: &str) -> Result<(), String> {
 
 // Narrow presence checks over active continued instructions, not a layer parser.
 fn check_standard_blocks(text: &str) -> Result<(), String> {
+    let instructions = dockerfile_instructions(text)?;
     let active = text
         .lines()
         .filter(|l| !l.trim_start().starts_with('#'))
@@ -9504,9 +10015,9 @@ fn check_standard_blocks(text: &str) -> Result<(), String> {
         .join("\n")
         .replace("\\\n", " ");
     // Two stages: the host-supplied helper placeholder and the one product stage.
-    if active
-        .lines()
-        .filter(|l| l.trim_start().starts_with("FROM "))
+    if instructions
+        .iter()
+        .filter(|instruction| instruction_operands(instruction, "FROM").is_some())
         .count()
         != 2
     {
@@ -9535,9 +10046,9 @@ fn check_standard_blocks(text: &str) -> Result<(), String> {
     if active.contains("source=contract") || !active.contains("source=/out") {
         return Err("noncanonical helpers".into());
     }
-    for instruction in active
-        .lines()
-        .filter(|l| l.trim_start().starts_with("RUN "))
+    for instruction in instructions
+        .iter()
+        .filter(|instruction| instruction_operands(instruction, "RUN").is_some())
     {
         if (instruction.contains("sh /tmp/recipe-contract/run-install.sh")
             || instruction.contains("sh /tmp/verify-"))
@@ -10581,26 +11092,8 @@ fn check_go_vendor_inventory() {
         let text = read_text(recipe);
         // The helper arrives as a build context, never as a COPY into the product
         // stage.
-        let product = product_stage(&text);
-        assert_eq!(
-            product.matches("COPY recipe-contract/").count(),
-            0,
-            "the product stage must not COPY the helper directory"
-        );
-        for line in product.lines() {
-            if line.trim_start().starts_with("COPY ") || line.trim_start().starts_with("ADD ") {
-                assert!(
-                    !line.contains("recipe-contract"),
-                    "build helpers must not become runtime payloads"
-                );
-                for forbidden in ["pnpm-lock.mjs", "vendor/yaml", "vendor/", "pnpmlock"] {
-                    assert!(
-                        !line.contains(forbidden),
-                        "the product stage must not COPY {forbidden}"
-                    );
-                }
-            }
-        }
+        check_product_stage_helper_copy(&text)
+            .unwrap_or_else(|problem| panic!("{recipe}: {problem}"));
     }
 }
 
@@ -10632,17 +11125,24 @@ fn helper_scan_comments_preserve_shell_expansions() {
     assert_eq!(strip_comment("echo $# # comment"), "echo $# ");
 }
 
+fn go_dev_lint_arg_declarations(dockerfile: &str) -> Result<Vec<String>, String> {
+    let prefix = "GOLANGCI_LINT_VERSION=";
+    Ok(dockerfile_instructions(dockerfile)?
+        .iter()
+        .filter_map(|instruction| instruction_operands(instruction, "ARG"))
+        .filter(|operands| operands.starts_with(prefix))
+        .map(str::to_owned)
+        .collect())
+}
+
 #[test]
 fn go_dev_mirrors_the_module_lint_pin() {
     let pin = read_text("golangci-lint.version");
-    let declaration = format!("ARG GOLANGCI_LINT_VERSION={}", pin.trim());
+    let declaration = format!("GOLANGCI_LINT_VERSION={}", pin.trim());
     let dockerfile = read_text("examples/layers/go-dev/Dockerfile");
     assert_eq!(
-        dockerfile
-            .lines()
-            .filter(|line| line.starts_with("ARG GOLANGCI_LINT_VERSION="))
-            .collect::<Vec<_>>(),
-        vec![declaration.as_str()]
+        go_dev_lint_arg_declarations(&dockerfile).expect("the go-dev recipe parses"),
+        vec![declaration.clone()]
     );
     let verification = read_text("examples/layers/go-dev/verify-toolchain.sh");
     assert!(verification.contains("golangci-lint has version ${GOLANGCI_LINT_VERSION} "));
@@ -11026,11 +11526,14 @@ fn codex_run_block(recipe: &str) -> Result<&str, String> {
 
 fn check_codex_recipe(recipe: &str, pin: &CodexPin) -> Result<(), String> {
     let argument = format!("ARG AGENT_VERSION_CODEX={}", pin.release);
-    let declarations: Vec<&str> = recipe
-        .lines()
-        .filter(|line| line.starts_with("ARG AGENT_VERSION_CODEX="))
+    let expected = format!("AGENT_VERSION_CODEX={}", pin.release);
+    let instructions = dockerfile_instructions(recipe)?;
+    let declarations: Vec<&str> = instructions
+        .iter()
+        .filter_map(|instruction| instruction_operands(instruction, "ARG"))
+        .filter(|operands| operands.starts_with("AGENT_VERSION_CODEX="))
         .collect();
-    if declarations != vec![argument.as_str()] {
+    if declarations != vec![expected.as_str()] {
         return Err(format!(
             "the recipe must declare exactly `{argument}`, found {declarations:?}"
         ));
@@ -11814,11 +12317,14 @@ fn claude_runs(recipe: &str) -> Result<(String, String, String), String> {
 
 fn check_claude_recipe(recipe: &str, pin: &ClaudePin) -> Result<(), String> {
     let argument = format!("ARG AGENT_VERSION_CLAUDE={}", pin.version);
-    let declarations: Vec<&str> = recipe
-        .lines()
-        .filter(|line| line.starts_with("ARG AGENT_VERSION_CLAUDE="))
+    let expected = format!("AGENT_VERSION_CLAUDE={}", pin.version);
+    let instructions = dockerfile_instructions(recipe)?;
+    let declarations: Vec<&str> = instructions
+        .iter()
+        .filter_map(|instruction| instruction_operands(instruction, "ARG"))
+        .filter(|operands| operands.starts_with("AGENT_VERSION_CLAUDE="))
         .collect();
-    if declarations != vec![argument.as_str()] {
+    if declarations != vec![expected.as_str()] {
         return Err(format!(
             "the recipe must declare exactly `{argument}`, found {declarations:?}"
         ));
