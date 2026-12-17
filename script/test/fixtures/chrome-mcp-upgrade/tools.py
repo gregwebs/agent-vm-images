@@ -127,6 +127,20 @@ def log(kind, value):
     append_line(path, line[middle:])
 
 
+def block_point(point):
+    """Block at a test handshake point until the harness has delivered its signal."""
+    if os.environ.get('AVM_CHROME_BLOCK') != point:
+        return
+    witness = Path(os.environ['AVM_CHROME_BLOCK_WITNESS'])
+    release = Path(os.environ['AVM_CHROME_BLOCK_GO'])
+    witness.write_text(point)
+    deadline = time.time() + 120
+    while not release.exists():
+        if time.time() > deadline:
+            raise TimeoutError('the harness never released fixture block ' + point)
+        time.sleep(0.005)
+
+
 def state():
     path = Path(os.environ['AVM_CHROME_STATE'])
     if path.exists() and path.read_text().strip():
@@ -189,8 +203,8 @@ def docker(args):
         mode = os.environ.get('AVM_CHROME_START', 'ok')
         staged = container_root(cid) / 'work/project'
         if mode == 'sleep':
-            print('fixture resolve is sleeping', flush=True)
-            time.sleep(float(os.environ.get('AVM_CHROME_SLEEP_SECONDS', '2')))
+            print('fixture resolve is blocked', flush=True)
+            block_point('resolve')
         elif mode in ('exit1', 'exit124'):
             print('fixture resolve failed', flush=True)
             containers[cid]['exit'] = int(mode[len('exit'):])
@@ -296,19 +310,19 @@ def cp(args):
             return 9
         return subprocess.call(['/bin/cp', *args])
     if resolved.parent.name == 'publish-backup':
-        if resolved.name == '.tmp' + os.environ.get('AVM_CHROME_SLEEP_BACKUP', ''):
+        if resolved.name == '.tmp' + os.environ.get('AVM_CHROME_PARTIAL_BACKUP', ''):
             # A `cp -p` killed mid-write leaves a partial prefix under the name it
             # was given and never completes; publish_transactional only gives a
             # backup its numeric name after `mv`, so no restore can read these
             # bytes.
             Path(resolved).write_bytes(Path(source).read_bytes()[:8])
-            time.sleep(float(os.environ.get('AVM_CHROME_SLEEP_SECONDS', '2')))
+            block_point('backup:' + resolved.name)
             return 8
         return subprocess.call(['/bin/cp', *args])
-    if index and index == os.environ.get('AVM_CHROME_SLEEP_PUBLISH', ''):
-        # Widen the publication window so the caller can deliver a real signal
-        # between two of the five copies.
-        time.sleep(float(os.environ.get('AVM_CHROME_SLEEP_SECONDS', '2')))
+    if index:
+        # Hold the copy until the harness delivers its signal, so the guarded
+        # publication step cannot complete between a poll and the signal.
+        block_point('publish:' + index)
     if index and index == os.environ.get('AVM_CHROME_PUBLISH', ''):
         Path(resolved).write_text('partial')
         return 8

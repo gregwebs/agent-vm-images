@@ -164,27 +164,38 @@ class Case:
         self.settle(cwd)
         return self.status
 
-    def signalled(self, args, trigger, number, extra=None, **settings):
-        """Deliver `number` once the fixture reports `trigger`."""
+    def _signal_after(self, args, witness, number=None, block=None, extra=None, **settings):
+        """Run the updater until `witness` proves the handshake point, then signal."""
         env, cwd = self.prepare(settings, extra)
         self.tear_seen = self.root / 'tear-seen'
         env['AVM_CHROME_TEAR'] = '1'
         env['AVM_CHROME_TEAR_SEEN'] = str(self.tear_seen)
+        release = None
+        if block is not None:
+            release = self.root / 'block-go'
+            env['AVM_CHROME_BLOCK'] = block
+            env['AVM_CHROME_BLOCK_WITNESS'] = str(witness)
+            env['AVM_CHROME_BLOCK_GO'] = str(release)
         with tempfile.TemporaryFile() as output:
             process = subprocess.Popen(self.command(args), cwd=cwd, env=env, stdout=output,
                                        stderr=output)
             deadline = time.time() + 120
             try:
-                while not trigger(self.events):
+                while not witness.exists():
                     if time.time() > deadline or process.poll() is not None:
                         process.kill()
                         raise AssertionError('the run never reached the signal point')
-                    time.sleep(0.05)
+                    self.events
+                    time.sleep(0.01)
             except BaseException:
                 process.kill()
                 process.wait()
                 raise
-            process.send_signal(number)
+            if block is not None:
+                # The fixture is blocked: deliver the signal while it waits, then
+                # release it so the pending signal is handled after that step.
+                process.send_signal(number)
+                release.write_text('go')
             while process.poll() is None:
                 if self.tear_seen is not None:
                     self.tear_seen.touch()
@@ -195,6 +206,12 @@ class Case:
         self.settle(cwd)
         return self.status
 
+    def signalled(self, args, block, number, extra=None, **settings):
+        """Deliver `number` while the fixture blocks at `block` (witness handshake)."""
+        witness = self.root / ('block-' + re.sub(r'[A-Za-z0-9]+', '-', block).strip('-'))
+        return self._signal_after(args, witness, number=number, block=block, extra=extra,
+                                  **settings)
+
     def seam(self, args, state, **run_settings):
         """Signal once the updater's own variables hold `state` (the DEBUG seam)."""
         witness = self.root / 'seam'
@@ -204,8 +221,7 @@ class Case:
                         'SEAM_FIRED=yes; printf "SEAM work=%s status=%s publishing=%s published=%s '
                         'decided=%s\\n" "$work" "${status-}" "${publishing-}" "${published-}" '
                         '"${decided-}" >> ' + str(witness) + '; kill -TERM $$; fi\' DEBUG\n')
-        status = self.signalled(args, lambda events: witness.exists(), signal.SIGTERM,
-                                extra={'BASH_ENV': str(seam)}, **run_settings)
+        status = self._signal_after(args, witness, extra={'BASH_ENV': str(seam)}, **run_settings)
         self.seam_state = witness.read_text().strip()
         return status
 
@@ -240,18 +256,6 @@ class Case:
             (self.repo / name).unlink()
         self.files = self.snapshot()
         self.before = self.bytes()
-
-    def backup_started(self):
-        return lambda events: any(event['kind'] == 'cp' and 'publish-backup/' in event['value'][1]
-                                  for event in events)
-
-    def publication(self, index):
-        return lambda events: any(event['kind'] == 'cp' and event['value'][1] == str(self.targets[index])
-                                  for event in events)
-
-    def resolve_started(self):
-        return lambda events: any(event['kind'] == 'docker' and event['value'][:1] == ['start']
-                                  for event in events)
 
     def docker_calls(self, *verbs):
         return [event['value'] for event in self.events
@@ -488,7 +492,7 @@ def t15(root):
 
 def s1(root):
     case = Case(root, 's1')
-    assert case.signalled([NEXT], case.backup_started(), signal.SIGTERM, sleep_backup='0') == 3, case.output
+    assert case.signalled([NEXT], 'backup:.tmp0', signal.SIGTERM, partial_backup='0') == 3, case.output
     assert 'interrupted while taking backups; sources unchanged' in case.output, case.output
     case.unchanged()
     retained = case.retained()
@@ -503,16 +507,15 @@ def s1(root):
 def s2(root):
     for index in [1, 4]:
         case = Case(root, 's2-%d' % index)
-        assert case.signalled([NEXT], case.publication(index), signal.SIGTERM,
-                              sleep_publish=str(index)) == 143, case.output
+        assert case.signalled([NEXT], 'publish:%d' % index, signal.SIGTERM) == 143, case.output
         assert 'publication interrupted; sources restored' in case.output, case.output
         case.unchanged()
         retained_backups(case, case.retained())
         case.clean()
         report('S2', 'signal during publication of destination %d restores sources' % index)
     case = Case(root, 's2-first', state='first')
-    assert case.signalled(['1.0.1'], case.publication(4), signal.SIGTERM, version='1.0.1',
-                          lock='same', sleep_publish='4') == 143, case.output
+    assert case.signalled(['1.0.1'], 'publish:4', signal.SIGTERM, version='1.0.1',
+                          lock='same') == 143, case.output
     case.unchanged()
     for index in [1, 3, 4]:
         assert not case.targets[index].exists(), 'an originally absent file survived the restore'
@@ -523,7 +526,7 @@ def s2(root):
 
 def s2_signal(root, identifier, label, description, number, expected):
     case = Case(root, identifier)
-    assert case.signalled([NEXT], case.publication(2), number, sleep_publish='2') == expected, case.output
+    assert case.signalled([NEXT], 'publish:2', number) == expected, case.output
     case.unchanged()
     retained_backups(case, case.retained())
     case.clean()
@@ -574,7 +577,7 @@ def s5(root):
 
 def s6(root):
     case = Case(root, 's6')
-    assert case.signalled([NEXT], case.resolve_started(), signal.SIGTERM, start='sleep') == 143, case.output
+    assert case.signalled([NEXT], 'resolve', signal.SIGTERM, start='sleep') == 143, case.output
     case.unchanged()
     assert case.docker_calls('rm', '-f'), 'the resolve container was not removed'
     case.no_work()

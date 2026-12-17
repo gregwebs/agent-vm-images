@@ -149,11 +149,27 @@ func execute(parent context.Context, layout *VerifiedLayout, request InstallRequ
 		return err
 	}
 
-	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	// One signal registration owns both the cancellation and the record of the
+	// signal. NotifyContext plus a second Notify lets the context cancel before
+	// the duplicate channel is buffered, so interrupted can see "context canceled"
+	// instead of the signal. Recording before cancel makes the signal observable
+	// whenever the cancelled context is.
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
 	received := make(chan os.Signal, 1)
 	signal.Notify(received, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(received)
+	caught := make(chan syscall.Signal, 1)
+	go func() {
+		select {
+		case got := <-received:
+			if number, ok := got.(syscall.Signal); ok {
+				caught <- number
+			}
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 
 	run := func(argv []string, cwd, what string) error {
 		result, err := runner.Run(ctx, argv, environment, cwd)
@@ -185,7 +201,7 @@ func execute(parent context.Context, layout *VerifiedLayout, request InstallRequ
 	if err := run([]string{layout.Bootstrap, "-y", "--no-modify-path", "--default-host",
 		string(request.Arch.Host()), "--default-toolchain", "none", "--profile", Profile},
 		root, "rustup-init"); err != nil {
-		return interrupted(ctx, received, err)
+		return interrupted(ctx, caught, err)
 	}
 	for _, setting := range []string{"auto-self-update", "auto-install"} {
 		if err := events.Record("execute rustup set " + setting); err != nil {
@@ -193,7 +209,7 @@ func execute(parent context.Context, layout *VerifiedLayout, request InstallRequ
 		}
 		if err := run([]string{rustup, "set", setting, "disable"}, "", "rustup set "+
 			setting); err != nil {
-			return interrupted(ctx, received, err)
+			return interrupted(ctx, caught, err)
 		}
 	}
 	if err := events.Record("execute rustup toolchain install"); err != nil {
@@ -203,16 +219,16 @@ func execute(parent context.Context, layout *VerifiedLayout, request InstallRequ
 		Profile, "--component", strings.Join(CLIComponents, ","), "--target",
 		string(request.Arch.Musl()), "--no-self-update"}, root,
 		"rustup toolchain install"); err != nil {
-		return interrupted(ctx, received, err)
+		return interrupted(ctx, caught, err)
 	}
 	if err := events.Record("execute rustup default"); err != nil {
 		return err
 	}
 	if err := run([]string{rustup, "default", string(pin.Channel)}, "", "rustup default"); err != nil {
-		return interrupted(ctx, received, err)
+		return interrupted(ctx, caught, err)
 	}
 	if err := CheckInstalled(ctx, pin, request.Arch, request.Homes, runner); err != nil {
-		return interrupted(ctx, received, err)
+		return interrupted(ctx, caught, err)
 	}
 	if err := events.Record("install-ok " + request.Arch.Value()); err != nil {
 		return err
@@ -223,15 +239,13 @@ func execute(parent context.Context, layout *VerifiedLayout, request InstallRequ
 
 // interrupted turns a cancelled context into the signal that caused it, so the
 // CLI can exit 130/143 after cleanup instead of a generic refusal.
-func interrupted(ctx context.Context, received chan os.Signal, err error) error {
+func interrupted(ctx context.Context, caught <-chan syscall.Signal, err error) error {
 	if ctx.Err() == nil {
 		return err
 	}
 	select {
-	case got := <-received:
-		if signal, ok := got.(syscall.Signal); ok {
-			return &SignalError{Signal: signal}
-		}
+	case signal := <-caught:
+		return &SignalError{Signal: signal}
 	default:
 	}
 	return err
