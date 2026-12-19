@@ -14,7 +14,7 @@
 // G3: the pin is strict, the build info was not). This package uses the strict
 // decoder, so a duplicate key, NaN, a leading BOM or trailing data is a refusal. That
 // was a declared divergence while that reader lived; #254 deleted it, and
-// script/test/gopls-closure-pins.py keeps this verb's verdict for each case,
+// script/test/pinsuite/goplspins keeps this verb's verdict for each case,
 // including the two the Python accepted (a duplicate key whose value agrees, a
 // non-JSON constant in a member it did not read). Deleting the strict decoder makes
 // those cases red at verdict level.

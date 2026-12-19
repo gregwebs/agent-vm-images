@@ -102,6 +102,11 @@ type Allowance struct {
 	Executables []Executable
 	Writable    []string
 	Present     []string
+	// Readable is exposed read-only on Linux and ignored on macOS (whose sandbox
+	// profile allows file reads already). It is how a suite whose subject is a
+	// compiled program gives the child its checkout and its Go root without
+	// binding the whole host.
+	Readable []string
 }
 
 // Confinement is a probed mechanism and its launcher: the value a suite holds so that a
@@ -188,6 +193,11 @@ func (c Confinement) bubblewrapPrefix(dir string, allow Allowance) []string {
 		}
 	}
 	writable := []string{}
+	for _, path := range allow.Readable {
+		if _, err := os.Stat(path); err == nil {
+			binds = append(binds, path)
+		}
+	}
 	for _, path := range allow.Writable {
 		if info, err := os.Stat(path); err == nil && info.IsDir() {
 			writable = append(writable, path)

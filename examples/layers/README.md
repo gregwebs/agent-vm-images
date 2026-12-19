@@ -605,7 +605,7 @@ The recipe also runs the layer's own Go reader (`helper/`, `#249`) once with
 `--network=none` over the same five files: the same rules, no Go command and no
 network request. The Python reader was the host-only oracle until #254 deleted it.
 The helper's builder is the pinned `golang:` stage, its vendor tree is the build
-closure, and `script/test/gopls-closure-parity.py` holds the reader to the committed
+closure, and `script/test/pinsuite/goplsclosure` holds the reader to the committed
 bytes and a mutant corpus, one-sided since #254.
 
 `verify-installed` is the helper's second verb (#250). The `--network=none`
