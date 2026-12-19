@@ -32,29 +32,22 @@ import (
 	"testing"
 )
 
-// reviewedPublishEngineConsumers is the exact set. #191 shrinks it; when it does, this
-// list changes in the same commit as the source line it drops. #253 dropped the gopls
-// writer: `script/dev/upgrade-gopls.sh` is now a launcher whose only child is
-// `avm-pin gopls-upgrade`, so it sources nothing.
-var reviewedPublishEngineConsumers = []string{
-	"script/build/base-inputs.sh",
-	"script/dev/refresh-parent-pins.sh",
-	"script/dev/upgrade-chrome-devtools-mcp.sh",
-	"script/dev/upgrade-rust-toolchain.sh",
-}
+// reviewedPublishEngineConsumers is the exact set. #191 emptied it: base-inputs,
+// refresh-parent-pins, the Chrome MCP updater and the Rust toolchain writer are now
+// Go programs over internal/publication, so no tracked file sources the shell engine
+// outside its own harness. A new source line here is red.
+var reviewedPublishEngineConsumers = []string{}
 
 // TestTheShellPublishEngineHasOnlyTheReviewedConsumers derives the set of tracked
 // files that source the shell engine and requires it to be exactly the reviewed one.
 func TestTheShellPublishEngineHasOnlyTheReviewedConsumers(t *testing.T) {
 	root := repositoryRoot(t)
-	if len(reviewedPublishEngineConsumers) == 0 {
-		t.Fatal("the reviewed consumer set is empty; the rule has no subject")
-	}
 	derived := publishEngineConsumers(t, root)
-	if len(derived) == 0 {
-		t.Fatalf("the derivation found no consumer of script/build/transactional-publish.sh, "+
-			"so this guard would accept anything (the reviewed set is %v)",
-			reviewedPublishEngineConsumers)
+	if _, err := os.Stat(filepath.Join(root, "script", "build", "transactional-publish.sh")); err != nil {
+		t.Fatalf("the shell publish engine is missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "script", "test", "transactional-publish.sh")); err != nil {
+		t.Fatalf("the shell engine's own harness is missing: %v", err)
 	}
 	reviewed := map[string]bool{}
 	for _, name := range reviewedPublishEngineConsumers {

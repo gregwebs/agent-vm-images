@@ -15,13 +15,30 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 GENERATOR = 'script/build/base-inputs.sh'
+_FIXTURE_BINARY = None
+
+
+def fixture_binary():
+    global _FIXTURE_BINARY
+    if _FIXTURE_BINARY:
+        return _FIXTURE_BINARY
+    target = ROOT / 'target' / 'avm-pin-bin'
+    target.mkdir(parents=True, exist_ok=True)
+    output = target / 'avm-pin-fixture'
+    subprocess.run(['go', 'build', '-tags', 'example_fixture', '-o', str(output),
+                    './cmd/avm-pin'], cwd=ROOT,
+                   env=dict(os.environ, GOFLAGS='-mod=vendor'), check=True)
+    _FIXTURE_BINARY = str(output)
+    return _FIXTURE_BINARY
 VERIFIER = 'images/verify-base-inputs.sh'
 EXTENSION_CHECK = 'examples/base-extension/check-base-identity.sh'
 MANIFEST = 'images/base-inputs.sha256'
@@ -163,7 +180,8 @@ class Repo:
         self.bin = root / (name + '-bin')
         self.bin.mkdir(parents=True)
         self.repo.mkdir(parents=True)
-        for relative in (GENERATOR, 'script/build/transactional-publish.sh', VERIFIER,
+        for relative in (GENERATOR, 'script/build/avm-pin.sh',
+                         'script/build/transactional-publish.sh', VERIFIER,
                          EXTENSION_CHECK):
             destination = self.repo / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -184,6 +202,8 @@ class Repo:
         fake = self.bin / 'cp'
         fake.write_text('#!' + sys.executable + '\n' + FAKE_CP.split('\n', 1)[1])
         fake.chmod(0o755)
+        shutil.copy2(fixture_binary(), self.bin / 'avm-pin')
+        (self.bin / 'avm-pin').chmod(0o755)
         self.rule = self.root / (name + '-cp-rule.json')
 
     # --- running -----------------------------------------------------------
@@ -197,9 +217,29 @@ class Repo:
                if key not in ('GIT_INDEX_FILE', 'FAKE_CP_RULE', 'AGENT_VM_BASE_STAMP')}
         env.update(TMPDIR=str(self.root), GIT_CEILING_DIRECTORIES=str(self.root))
         env.update(extra_env or {})
+        env['PATH'] = str(self.bin) + os.pathsep + env['PATH']
         if self.rule.exists():
             env['FAKE_CP_RULE'] = str(self.rule)
-            env['PATH'] = str(self.bin) + os.pathsep + env['PATH']
+        if 'pause-at=' in env.get('AVM_PIN_FIXTURE_SEAMS', ''):
+            stdout = self.root / 'pause-out'
+            stderr = self.root / 'pause-err'
+            stdout.write_text('')
+            stderr.write_text('')
+            with stdout.open('w') as out, stderr.open('w') as err:
+                process = subprocess.Popen([shell, str(path), *arguments], cwd=str(self.repo),
+                                           env=env, stdout=out, stderr=err)
+                deadline = time.time() + 120
+                while True:
+                    if 'avm-pin-fixture: paused at ' in stderr.read_text():
+                        break
+                    if time.time() > deadline or process.poll() is not None:
+                        process.kill()
+                        raise AssertionError('the writer never reached the pause: '
+                                             + stderr.read_text())
+                    time.sleep(0.01)
+                process.send_signal(signal.SIGTERM)
+                process.wait(timeout=300)
+            return process.returncode, stdout.read_text() + stderr.read_text()
         result = subprocess.run([shell, str(path), *arguments], cwd=str(self.repo), env=env,
                                 capture_output=True, text=True, check=False, timeout=300)
         return result.returncode, result.stdout + result.stderr
@@ -557,9 +597,10 @@ def b7(root):
     # that was already written.
     case.fault({'needle': 'staged/base-inputs.sha256', 'phase': 'publication',
                 'action': 'fail', 'truncate': True})
-    status, output = case.generator('--write')
+    status, output = case.generator(
+        '--write', extra_env={'AVM_PIN_FIXTURE_SEAMS': 'fail-write=0'})
     assert status == 1, output
-    assert 'restoring attempted files inclusively' in output, output
+    assert 'restoring' in output, output
     assert case.snapshot() == before, 'a failed publication was not restored'
     case.clear_fault()
 
@@ -569,9 +610,10 @@ def b7(root):
          'truncate': True},
         {'needle': 'base-inputs.sha256', 'phase': 'restore', 'action': 'fail'},
     ])
-    status, output = case.generator('--write')
+    status, output = case.generator(
+        '--write', extra_env={'AVM_PIN_FIXTURE_SEAMS': 'fail-write=0,fail-restore=0'})
     assert status == 3, output
-    assert 'rollback failed' in output, output
+    assert 'restore incomplete' in output, output
     work = case.retained_work(output)
     assert work.is_dir(), work
     assert 'STOP: recover ' + str(work) in output, output
@@ -585,7 +627,8 @@ def b7(root):
     # A signal during publication restores and reports 128+N.
     case.fault({'needle': 'staged/extension.Dockerfile', 'phase': 'publication',
                 'action': 'term', 'once': True})
-    status, output = case.generator('--write')
+    status, output = case.generator(
+        '--write', extra_env={'AVM_PIN_FIXTURE_SEAMS': 'pause-at=publish:1'})
     assert status == 143, output
     assert 'publication interrupted; sources restored' in output, output
     assert case.snapshot() == before, 'the interrupted publication was not restored'
