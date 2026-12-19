@@ -330,10 +330,10 @@ if [ "$guard_only" = false ]; then
     # interrupted run, inspected parent on every build, LSP client faults): no
     # daemon, so they belong here; its native phases are the evidence run's work.
     bash script/test/go-example.sh --self-test
-    # Example-layer CI (#33): the event/diff selector against a scratch repository
-    # and the cold-build life cycle against a fake docker, including the three
-    # installers' URL diagnostics. Neither touches a daemon or the network.
-    python3 script/ci/layer-changes.py --self-test
+    # Example-layer CI (#33): the cold-build life cycle against a fake docker,
+    # including the three installers' URL diagnostics. The event/diff selector's
+    # cases are Go tests in internal/layerchanges, run above with the module. No
+    # daemon or network.
     bash script/test/layer-build.sh --self-test
     # Updater transaction and signal table (#41): the host-only writer's statuses.
     python3 script/test/chrome-mcp-upgrade.py
