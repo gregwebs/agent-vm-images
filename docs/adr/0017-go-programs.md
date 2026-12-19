@@ -141,11 +141,11 @@ tag, not a flag, for the reason D1 gives — the stager's suite drives a
 **A ported reader has two implementations until the Python is deleted.** The
 go-dev example was in that state for its reader (`#249`): `go-dev-helper check`
 shipped in the image and the Python reader it replaced stayed host-only as the
-oracle, compared case by case in `script/test/gopls-closure-parity.py` with floors
+oracle, compared case by case in `script/test/pinsuite/goplsclosure` with floors
 and a case counter, and with each difference declared by name. `verify-installed`
 joined it in `#250`: the image's `--network=none` verifier runs the Go verb, the
 native verifier bundle ships the Linux-target binary instead of a copy of the
-Python reader, and `script/test/gopls-closure-pins.py` ran both readers over the
+Python reader, and `script/test/pinsuite/goplspins` ran both readers over the
 same installation on both targets, with the two defects the Go verb fixes declared
 as divergences and asserted from both sides. Python was the only installer there
 until `#251`, so the layer's apt line carried `python3` until then. `#254` deleted
@@ -804,6 +804,34 @@ stays as the interface oracle and is tracked by [#386](https://github.com/gregwe
 **The remaining maintainer programs are Go (#191).** `base-inputs`, the parent-pin resolver and refresher, `agent-versions`, the Chrome MCP updater, the Rust toolchain writer and `adopt-pi-bridge-pnpm` are now subcommands of `avm-pin` over `internal/baseinputs`, `internal/parentpins`, `internal/agentversions`, `internal/chromemcp`, `internal/rustupgrade` and a thin dispatch in `cmd/avm-pin`. The stable `.sh` paths (`script/build/base-inputs.sh`, `script/dev/refresh-parent-pins.sh`, `script/dev/upgrade-chrome-devtools-mcp.sh`, `script/dev/upgrade-rust-toolchain.sh`, `script/build/agent-versions.sh` and `script/dev/adopt-pi-bridge-pnpm.sh`) stay as thin locators, and `script/dev/parent_pins.py` and `script/dev/adopt-pi-bridge-pnpm.py` are deleted.
 
 The four remaining shell-engine consumers moved to `internal/publication`: `internal/publication/consumers_test.go` now holds an empty reviewed consumer set, and the shell engine remains only for its own harness. The two staging writers keep their suite-only publication faults in the `example_fixture` build, and the parent-pin fixture retains a fixture-only stager command so the defensive output validation rows still drive a hostile stager. The in-process Python parser/policy tables were removed with the Python module and replaced by Go tests in `internal/parentpins/model_test.go`; the remaining external harnesses stay as the interface oracle and are tracked by the harness follow-up [#388](https://github.com/gregwebs/agent-vm-images/issues/388), blocked by #191.
+
+**The gopls closure harness is Go (#349).** The five Python suites that drove the
+go-dev layer's reader, installer, stager and writer are now Go packages under
+`script/test/pinsuite`: `goplsclosure` (68 cases in 13 families plus the deletion
+guard), `goplsstage` (13 cases, 7 families, 60 frozen comparisons), `goplspins` (143
+checks in 7 families), `goplsmaintenance` (138 checks in 30 families; 135 in 29 when
+this host has no second Go compiler) and `goplswriter` (31 rows, 38 comparisons, 212
+checks, SC-1 to SC-4). Each runs in the pinsuite aggregate of `contracts.sh` and
+fails a `-run`-filtered invocation unless its acknowledgement variable says the run
+is not a gate, because a floor is a whole-suite property. The fixtures they share
+are `script/test/pinsuite/goplsfixture`: the synthetic module proxy and closure
+builder, the writer repository and signal channel, the read-only tree remover, the
+deletion guard scan, and the feasibility probe as `TestSandboxFeasibility`. The
+gopls Python fixtures under `script/test/fixtures/gopls-closure/` are deleted; the
+two frozen documents remain where they were, because they are the only record of
+the last live comparison and their `VERIFIED_ON`/`VERIFIED_AT`/`FROZEN_TARGET`
+values travel with them.
+
+The OS boundary is `pinsuite/harness/confine.go`, which is exec-only; the suites no
+longer claim its Linux view is an executable allowlist. The shared
+`script/test/fixtures/deletion_guard.py` stays because the Rust toolchain pins suite
+is still Python and imports it; the Go closure guard carries its own table and scan.
+The deletion guard's on-disk absence and tracked-listing absence are now two named
+rules rather than one shared sentence (#349). The go-example harness fixtures
+(`lsp-smoke`, `fake-gopls`, `mutate-closure`, `input-digests`) are Go verbs of
+`avm-test`, so `script/test/go-example.sh` starts no Python fixture; the native
+`go-example.sh` harness keeps its own Python watchdog and canary-runtime probe.
+
 
 ## Considered options
 

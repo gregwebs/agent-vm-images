@@ -11,7 +11,7 @@ package closure
 // inspected, and that the signature inventory names this selection. The deleted
 // Python stager answered those questions in its own code, which was a second
 // authority over the same rules; this file is now the single answer both sides call
-// (#254 deleted that stager, and script/test/gopls-stage-parity.py holds the staged
+// (#254 deleted that stager, and script/test/pinsuite/goplsstage holds the staged
 // trees frozen against this package).
 //
 // Nothing here runs a command or makes a request. Resolution (`go get -tool`, `mod

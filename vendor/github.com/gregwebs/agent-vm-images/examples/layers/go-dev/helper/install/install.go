@@ -50,7 +50,7 @@
 // lived: it left the directories it created behind (so a retry over the same target
 // was refused by its own preflight), and its temporary file name was fixed, not
 // invocation-owned. #254 deleted that reader, so only this verb's half is asserted
-// now — in script/test/gopls-closure-pins.py.
+// now — in script/test/pinsuite/goplspins.
 //
 // # What this package is not
 //

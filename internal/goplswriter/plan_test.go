@@ -143,7 +143,7 @@ func TestTheReportNamesTheSixDestinations(t *testing.T) {
 	}
 	// D17: the hint names Go commands, never `python3`. The two deleted Python file
 	// names that used to be listed here are now the deletion guard's subject
-	// (script/test/gopls-closure-parity.py), which is their one owner.
+	// (script/test/pinsuite/goplsclosure), which is their one owner.
 	for _, forbidden := range []string{"python3"} {
 		if strings.Contains(joined, forbidden) {
 			t.Fatalf("the report still names %q:\n%s", forbidden, joined)

@@ -599,7 +599,7 @@ The recipe additionally re-reads the same five files offline with the layer's ow
 Go reader (`go-dev-helper check`, `#249`), which runs no Go command and makes no
 network request: the same rules as the paragraph above, in one implementation. Its
 differences from the Python reader #254 deleted are the reproduced `#188` G3 defects,
-each declared by name in `script/test/gopls-closure-parity.py`.
+each declared by name in `script/test/pinsuite/goplsclosure`.
 
 What it does not prove: that the release is safe, that the publisher authorised
 its bytes, or that the transported notices are legally sufficient. It also does

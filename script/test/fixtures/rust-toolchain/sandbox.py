@@ -32,7 +32,7 @@ What each platform actually enforces, because they are not the same thing:
   claimed here.
 * With neither tool available it raises ``SandboxUnavailable`` with the exact
   prerequisite. Callers must exit nonzero **before** importing or running
-  anything under test: see ``fixtures/gopls-closure/sandbox-feasibility.py``.
+  anything under test: see ``pinsuite/goplsfixture (TestSandboxFeasibility)``.
 
 Its consumers are the gopls closure suites. The Rust toolchain suites used it
 while they ran a Python child tree; #245 deleted that child and the Rust suites

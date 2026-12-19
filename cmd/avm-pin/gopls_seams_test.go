@@ -7,7 +7,7 @@ package main
 // over the compiled bytes and the parser's grammar, not over a runtime branch, so a
 // seam that leaked into the shipped binary fails here even if nothing calls it. The
 // staging runs themselves are held by internal/goplsstage's tests and by
-// script/test/gopls-stage-parity.py.
+// script/test/pinsuite/goplsstage.
 
 import (
 	"bytes"

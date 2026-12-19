@@ -7,7 +7,7 @@
 //
 //   - the decode *rules* are not a new authority. Until #254 the deleted Python
 //     reader (`decode_json`) decided what a pin document may contain, and
-//     script/test/gopls-closure-parity.py drove both readers over the same mutants;
+//     script/test/pinsuite/goplsclosure drove both readers over the same mutants;
 //     that suite is now a one-sided table, and a drift between the copies shows up
 //     as a refusal in this layer's own tests;
 //   - extracting a shared package was rejected: two nested modules cannot import
