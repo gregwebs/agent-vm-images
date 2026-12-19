@@ -46,9 +46,6 @@ RELEASE_MODULES = ROOT / 'script/release'
 if str(RELEASE_MODULES) not in sys.path:
     sys.path.insert(0, str(RELEASE_MODULES))
 
-import attestations
-import content as release_content
-import operations
 
 INVENTORY = 'images/parent-pins.json'
 DEBIAN_SOURCES = 'images/apt-policy/debian.sources'
@@ -68,6 +65,10 @@ DEBIAN_PIN = 'debian'
 # script/test/example-layers.sh.
 GO_PIN = 'golang-builder'
 RELEASE_PIN = 'standard-release'
+RELEASE_REPOSITORY = 'gregwebs/agent-vm-images'
+RELEASE_WORKFLOW = RELEASE_REPOSITORY + '/.github/workflows/release-standard.yml'
+RELEASE_SOURCE = 'https://github.com/' + RELEASE_REPOSITORY
+RELEASE_SLSA = 'https://slsa.dev/provenance/v1'
 PINS = (DEBIAN_PIN, GO_PIN, RELEASE_PIN)
 
 # The maintained candidates. Selecting a different Debian release or Go compiler is
@@ -554,10 +555,10 @@ def parse_verification(value: object) -> 'HashOnly | GithubAttestation':
         # Only this repository's release workflow signs a parent release. The
         # identity comes from the release modules, not from the inventory, so a
         # hand-edited repository plus its own composed signer cannot pass.
-        if members['repository'] != attestations.REPO:
-            raise Refusal(f'verification repository must be {attestations.REPO}')
-        if members['signer_workflow'] != attestations.WORKFLOW:
-            raise Refusal(f'verification signer workflow must be {attestations.WORKFLOW}')
+        if members['repository'] != RELEASE_REPOSITORY:
+            raise Refusal(f'verification repository must be {RELEASE_REPOSITORY}')
+        if members['signer_workflow'] != RELEASE_WORKFLOW:
+            raise Refusal(f'verification signer workflow must be {RELEASE_WORKFLOW}')
         if members['source_ref'] != 'refs/heads/main':
             raise Refusal('verification source_ref must be refs/heads/main')
         return GithubAttestation(members['repository'], members['signer_workflow'],
@@ -970,12 +971,60 @@ def resolve_official(policy: OfficialPolicy, resolved_on: Date) -> tuple[Officia
 
 # --- released-standard authentication --------------------------------------
 
+def release_binary() -> str:
+    configured = os.environ.get('AVM_RELEASE_BIN')
+    if configured:
+        return configured
+    wrapper = ROOT / 'script/release/avm-release.sh'
+    if wrapper.is_file():
+        result = subprocess.run(['/bin/bash', str(wrapper), '--print-binary'],
+                                capture_output=True, text=True)
+        if result.returncode == 0:
+            return result.stdout.strip()
+    found = shutil.which('avm-release')
+    if found:
+        return found
+    raise Refusal('cannot locate the avm-release binary')
+
+
+def run_release(argv: list[str]) -> str:
+    command = [release_binary(), *argv]
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode:
+        raise subprocess.CalledProcessError(result.returncode, command,
+                                            output=result.stdout, stderr=result.stderr)
+    return result.stdout
+
+
+def public_download(name: str, *, version: str, out: Path) -> None:
+    run_release(['public-download', '--name', name, '--version', version, '--out', str(out)])
+
+
+def verify_attestation(subject, bundle: Path, *, source_sha: str | None = None,
+                       digest=None, predicate: str = RELEASE_SLSA, invocation: str | None = None,
+                       output: Path | None = None, spdx_file: Path | None = None) -> None:
+    argv = ['verify-attestation', '--subject', str(subject), '--bundle', str(bundle)]
+    if source_sha is not None:
+        argv += ['--source-sha', source_sha]
+    if digest is not None:
+        argv += ['--digest', digest.value]
+    if predicate is not None:
+        argv += ['--predicate', predicate]
+    if invocation is not None:
+        argv += ['--invocation', invocation]
+    if output is not None:
+        argv += ['--output', str(output)]
+    if spdx_file is not None:
+        argv += ['--spdx-file', str(spdx_file)]
+    run_release(argv)
+
+
 def external(context: str, action) -> None:
     """Run one external verification, reporting its own stderr as a refusal.
 
-    `attestations.verify` and `public_download` already bound and trace their
-    commands; the maintenance CLI must not turn their failure into a traceback,
-    and it must not swallow the reason either.
+    The Go release verifier already bounds and traces its commands; the
+    maintenance CLI must not turn their failure into a traceback, and it must
+    not swallow the reason either.
     """
     try:
         action()
@@ -992,7 +1041,7 @@ def external(context: str, action) -> None:
 def download_release_assets(version: str, scratch: Path) -> None:
     scratch.mkdir(parents=True, exist_ok=False)
     for name in ('release.json', 'release-metadata.sigstore.json', 'release-index.sigstore.json'):
-        external(f'download of {name}', lambda name=name: operations.public_download(
+        external(f'download of {name}', lambda name=name: public_download(
             name, version=version, out=scratch))
 
 
@@ -1028,7 +1077,7 @@ def resolve_release(version: str, scratch: Path, *, expected_digest: Digest | No
     metadata_bundle = scratch / 'release-metadata.sigstore.json'
     index_bundle = scratch / 'release-index.sigstore.json'
     # 1. Authenticate the original bytes before reading a single field from them.
-    external('release metadata authentication', lambda: attestations.verify(
+    external('release metadata authentication', lambda: verify_attestation(
         release_json, metadata_bundle, source_sha=None))
     release = _members(strict_json(release_json.read_bytes(), 'release metadata'),
                        'release metadata')
@@ -1045,10 +1094,10 @@ def resolve_release(version: str, scratch: Path, *, expected_digest: Digest | No
     if not all(isinstance(item, str) and re.fullmatch(r'[1-9][0-9]*', item)
                for item in (run_id, attempt)):
         raise Refusal('release metadata carries no build run/attempt')
-    invocation = f'{release_content.SOURCE}/actions/runs/{run_id}/attempts/{attempt}'
+    invocation = f'{RELEASE_SOURCE}/actions/runs/{run_id}/attempts/{attempt}'
     if release.get('invocation_url') != invocation:
         raise Refusal('release invocation URL does not match its run/attempt')
-    if release.get('source_url') != release_content.SOURCE:
+    if release.get('source_url') != RELEASE_SOURCE:
         raise Refusal('release metadata source URL is not this repository')
     if release.get('release_tag') != 'v' + version:
         raise Refusal('release metadata tag does not match its version')
@@ -1066,11 +1115,11 @@ def resolve_release(version: str, scratch: Path, *, expected_digest: Digest | No
         records[key] = record
     require_platforms(records, RELEASE_PLATFORMS, 'release metadata')
     # 2. Bind the authenticated bytes to the source SHA and the invocation.
-    external('release metadata source binding', lambda: attestations.verify(
+    external('release metadata source binding', lambda: verify_attestation(
         release_json, metadata_bundle, source_sha=source_sha.value, invocation=invocation))
-    external('release index authentication', lambda: attestations.verify(
+    external('release index authentication', lambda: verify_attestation(
         f'oci://{repository}@{index_digest.value}', index_bundle,
-        source_sha=source_sha.value, digest=release_content.Sha256(index_digest.value),
+        source_sha=source_sha.value, digest=index_digest,
         invocation=invocation))
     # 3. The registry must serve exactly the authenticated index and children.
     raw, parsed = docker_json(f'{repository}@{index_digest.value}')
@@ -1088,7 +1137,7 @@ def resolve_release(version: str, scratch: Path, *, expected_digest: Digest | No
     pin = ReleasePin(PinnedReference(Repository.parse(repository), None, index_digest), version,
                      {platform: ReleasePlatform(records[platform]['manifest'])
                       for platform in RELEASE_PLATFORMS},
-                     GithubAttestation(attestations.REPO, attestations.WORKFLOW, 'refs/heads/main',
+                     GithubAttestation(RELEASE_REPOSITORY, RELEASE_WORKFLOW, 'refs/heads/main',
                                        source_sha, sha256_file(release_json), invocation),
                      resolved_on)
     return pin, f'authenticated v{version} at {invocation}'
@@ -1237,10 +1286,9 @@ def extract_apt_policy(pin: OfficialPin, scratch: Path) -> dict[str, bytes]:
 # --- selection --------------------------------------------------------------
 
 def parse_release_version(text: str, context: str) -> str:
-    try:
-        release_content.parse_version(text)
-    except ValueError as error:
-        raise Refusal(f'{context}: release version must be exactly X.Y.Z') from error
+    if not isinstance(text, str) or not re.fullmatch(
+            r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', text):
+        raise Refusal(f'{context}: release version must be exactly X.Y.Z')
     return text
 
 

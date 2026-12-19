@@ -27,11 +27,21 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
+    timeout-minutes: 170
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        timeout-minutes: 10
+        with:
+          # go.mod is the single source of truth for the language version; the
+          # selected patch release comes from its toolchain line (see the next step).
+          go-version-file: go.mod
+          cache: false
+      - name: Assert the go.mod toolchain
+        timeout-minutes: 10
+        run: bash script/ci/assert-go-toolchain.sh
       - name: Transport prerequisites
         timeout-minutes: 20
         run: bash script/ci/apt-install.sh skopeo coreutils jq python3 curl tar apache2-utils

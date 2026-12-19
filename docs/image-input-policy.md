@@ -754,8 +754,8 @@ a secret that does not parse as X.509; all structure and hash checks run before
 apt or any trust write. The successful path installs the certificate and records
 `sha256:<hash>` at `/opt/agent-vm/base/build-ca-sha256` and in the
 `org.agent-vm.build-ca.sha256` label; a build without a CA records `none`.
-`script/release/build.py` inspects that label after the base build and refuses to
-continue when it is missing or nonempty, and `script/release/operations.py`
+`script/release/build-standard.sh` (`avm-release build`) inspects that label after the base build and refuses to
+continue when it is missing or nonempty, and `avm-release`
 refuses `--label org.agent-vm.build-ca.sha256=...` on a public build, so a
 published standard image is never built through the build-CA interface of this
 repository. `CA_SHIM_CACHEBUST` is removed; the declared
