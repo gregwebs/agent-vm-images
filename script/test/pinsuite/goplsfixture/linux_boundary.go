@@ -49,7 +49,7 @@ func bringUpLoopback() error {
 	if err != nil {
 		return err
 	}
-	defer syscall.Close(fd)
+	defer func() { _ = syscall.Close(fd) }()
 	var request [40]byte
 	copy(request[:16], "lo")
 	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd),
@@ -71,10 +71,10 @@ func bringUpLoopback() error {
 func restrictExec(executables []string) error {
 	version, _, errno := syscall.Syscall(landlockCreateRuleset, 0, 0, landlockCreateVersion)
 	if errno != 0 {
-		return fmt.Errorf("Landlock is required for the Linux direct-exec restriction and is not available (%v)", errno)
+		return fmt.Errorf("landlock is required for the Linux direct-exec restriction and is not available (%v)", errno)
 	}
 	if version < 1 {
-		return errors.New("Landlock reported no usable ABI version")
+		return errors.New("landlock reported no usable ABI version")
 	}
 	allowed := map[string]bool{}
 	for _, path := range executables {
@@ -93,13 +93,13 @@ func restrictExec(executables []string) error {
 	ruleset, _, errno := syscall.Syscall(landlockCreateRuleset,
 		uintptr(unsafe.Pointer(&attribute[0])), uintptr(len(attribute)), 0)
 	if errno != 0 {
-		return fmt.Errorf("Landlock create ruleset: %w", errno)
+		return fmt.Errorf("landlock create ruleset: %w", errno)
 	}
-	defer syscall.Close(int(ruleset))
+	defer func() { _ = syscall.Close(int(ruleset)) }()
 	for path := range allowed {
 		descriptor, err := syscall.Open(path, openPath|syscall.O_CLOEXEC, 0)
 		if err != nil {
-			return fmt.Errorf("Landlock open %s: %w", path, err)
+			return fmt.Errorf("landlock open %s: %w", path, err)
 		}
 		var rule [12]byte
 		binary.LittleEndian.PutUint64(rule[0:8], landlockExecute)
@@ -108,14 +108,14 @@ func restrictExec(executables []string) error {
 			uintptr(unsafe.Pointer(&rule[0])), 0, 0, 0)
 		_ = syscall.Close(descriptor)
 		if errno != 0 {
-			return fmt.Errorf("Landlock add rule %s: %w", path, errno)
+			return fmt.Errorf("landlock add rule %s: %w", path, errno)
 		}
 	}
 	if _, _, errno := syscall.Syscall6(syscall.SYS_PRCTL, prSetNoNewPrivs, 1, 0, 0, 0, 0); errno != 0 {
 		return fmt.Errorf("cannot set no_new_privs: %w", errno)
 	}
 	if _, _, errno := syscall.Syscall(landlockRestrictSelf, ruleset, 0, 0); errno != 0 {
-		return fmt.Errorf("Landlock restrict self: %w", errno)
+		return fmt.Errorf("landlock restrict self: %w", errno)
 	}
 	_ = os.Setenv(execRestrictedEnv, "1")
 	return nil
@@ -130,7 +130,7 @@ func programInterpreters(path string) []string {
 	if err != nil {
 		return nil
 	}
-	defer handle.Close()
+	defer func() { _ = handle.Close() }()
 	head := make([]byte, 64)
 	if _, err := io.ReadFull(handle, head); err != nil && len(head) < 4 {
 		return nil
