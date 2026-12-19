@@ -4,12 +4,15 @@ on:
     # A conservative superset of every example build input, so an unrelated PR
     # starts no layer workflow at all. This envelope is not the selection policy:
     # the `changes` job narrows a relevant event to the contexts that changed
-    # (script/ci/layer-changes.py, ADR 0010), and `examples/layers/*/**` is
-    # deliberately a wildcard so a new layer joins without a YAML edit. The layer
+    # (script/ci/layer-changes.sh, backed by cmd/avm-ci, ADR 0010), and
+    # `examples/layers/*/**` is deliberately a wildcard so a new layer joins
+    # without a YAML edit. The layer
     # root README is not a build input. Path filters cannot use YAML aliases.
     paths:
       - 'examples/layers/*/**'
-      - 'script/ci/layer-changes.py'
+      - 'script/ci/layer-changes.sh'
+      - 'cmd/avm-ci/**'
+      - 'internal/layerchanges/**'
       - 'script/test/layer-build.sh'
       - 'script/test/host-watchdog.py'
       - 'script/test/require-daemon-builder.sh'
@@ -36,7 +39,9 @@ on:
     # Same list as above, repeated because aliases are not allowed here.
     paths:
       - 'examples/layers/*/**'
-      - 'script/ci/layer-changes.py'
+      - 'script/ci/layer-changes.sh'
+      - 'cmd/avm-ci/**'
+      - 'internal/layerchanges/**'
       - 'script/test/layer-build.sh'
       - 'script/test/host-watchdog.py'
       - 'script/test/require-daemon-builder.sh'
@@ -64,9 +69,10 @@ permissions:
 jobs:
   changes:
     runs-on: ubuntu-24.04
-    # 5 checkout + 10 selector + 5 summary + 10 upload = 30 minutes inside 35, which
-    # also covers the selector's bounded missing-object fetch.
-    timeout-minutes: 35
+    # 5 checkout + 10 setup-go + 10 toolchain assertion + 10 selector + 5 summary
+    # + 10 upload = 50 minutes inside 55, which also covers the selector's
+    # bounded missing-object fetch.
+    timeout-minutes: 55
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
       has_layers: ${{ steps.select.outputs.has_layers }}
@@ -78,6 +84,17 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        timeout-minutes: 10
+        with:
+          # go.mod is the single source of truth for the language version; the
+          # selected patch release comes from its toolchain line (see the next step).
+          go-version-file: go.mod
+          # The selector builds from the committed vendor tree under -mod=vendor.
+          cache: false
+      - name: Assert the go.mod toolchain
+        timeout-minutes: 10
+        run: bash script/ci/assert-go-toolchain.sh
       - name: Select layer rows
         id: select
         timeout-minutes: 10
@@ -86,7 +103,7 @@ jobs:
           EVENT_PATH: ${{ github.event_path }}
         run: |
           mkdir -p target/ci-logs
-          python3 script/ci/layer-changes.py --event-name "$EVENT_NAME" --event-path "$EVENT_PATH" \
+          bash script/ci/layer-changes.sh --event-name "$EVENT_NAME" --event-path "$EVENT_PATH" \
             --output "$GITHUB_OUTPUT" --evidence-dir target/ci-logs/layer-selection
       - name: Evidence summary
         if: always()

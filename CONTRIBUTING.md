@@ -617,9 +617,10 @@ Example images under `examples/layers/` are not part of the standard product and
 publish nothing. `contracts.sh` checks them statically, and
 `example-layers.yml` builds every one of them cold on amd64 and arm64 when a
 change touches that context or a shared build input; an unrelated change starts
-no layer build. `script/ci/layer-changes.py` does the per-layer narrowing and
-`script/test/layer-build.sh` does the cold build, including the parent pull and
-the platform inspections ([ADR 0010](docs/adr/0010-layer-build-ci.md)).
+no layer build. `script/ci/layer-changes.sh` (the `avm-ci` binary) does the
+per-layer narrowing and `script/test/layer-build.sh` does the cold build,
+including the parent pull and the platform inspections
+([ADR 0010](docs/adr/0010-layer-build-ci.md)).
 `chrome-devtools` additionally keeps its runtime suite, and the interrupted-run
 path (cleanup after the workflow watchdog fires) is re-proved by
 `bash script/test/chrome-example-watchdog.sh` in the arm64 row after the suite,

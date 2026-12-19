@@ -66,7 +66,7 @@ directly. These Debian-based examples are not portable to every minimal boot ima
 builds every context here on `linux/amd64` and `linux/arm64` when a change
 touches it. Its `paths` list is a conservative superset of the build inputs, so an
 unrelated change starts nothing;
-[`script/ci/layer-changes.py`](../../script/ci/layer-changes.py) then narrows the
+[`script/ci/layer-changes.sh`](../../script/ci/layer-changes.sh) then narrows the
 event to the contexts that changed — a layer's own directory selects that layer, a
 shared build input (the shared watchdog, the apt helper, the parent inventory, the
 workflow itself) selects all of them, and everything else selects none. A new

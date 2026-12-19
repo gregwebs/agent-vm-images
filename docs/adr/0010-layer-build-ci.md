@@ -39,9 +39,9 @@ first 300 changed files, so a very large changeset can miss a layer file that th
 selector would otherwise have selected; the selector's full diff cannot
 compensate, and no engineering is spent on that here.
 
-**Level two, the selector.** `script/ci/layer-changes.py` diffs the event's own
-endpoints (`base...head` from the merge base for a PR, `before..after` for a push,
-nothing for a dispatch) and returns a validated matrix. A layer's own directory
+**Level two, the selector.** `script/ci/layer-changes.sh` (the `avm-ci` binary)
+diffs the event's own endpoints (`base...head` from the merge base for a PR,
+`before..after` for a push, nothing for a dispatch) and returns a validated matrix. A layer's own directory
 selects that layer; a shared build input selects all of them; the Chrome runtime
 helpers select Chrome only; everything else selects nothing. Discovery is the
 filesystem, so a new `examples/layers/<name>` with a `Dockerfile` produces rows

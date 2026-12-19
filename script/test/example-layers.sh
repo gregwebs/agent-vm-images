@@ -59,7 +59,7 @@ checksum_token() {
 # One whole name per comparison, for every list this file consults. Padding a
 # list with spaces and matching " $name " is a substring test: `go-dev roc-dev`
 # matches the two adjacent entries, so a directory with that name was a listed
-# layer here while the CI selector's name grammar (script/ci/layer-changes.py)
+# layer here while the CI selector's name grammar (script/ci/layer-changes.sh)
 # refused the same tree (#303). The same shape reads a path spanning two adjacent
 # guarded entries as guarded (#318). Membership decides which layer recipes,
 # helper files and data inputs are reviewed, so it is one exact per-entry rule

@@ -807,10 +807,10 @@ func TestProbeRows(t *testing.T) {
 		// escaped containment -- the opposite of what this case asserts.
 		//
 		// The line reported from `contracts / fast` on PR #285 (issue #286) was measured
-		// to come from elsewhere in the same job log: `layer-changes`'s self-test row "an
-		// unavailable comparison commit fails closed" (script/ci/layer-changes.py, the
-		// `'f' * 40` commit) runs one bounded `git fetch` that must fail, and prints git's
-		// stderr unreflowed under its own `layer-changes:` line 27 minutes after this case
+		// to come from elsewhere in the same job log: the layer selector's test row "an
+		// unavailable comparison commit fails closed" (the repeated `f` SHA) runs one
+		// bounded `git fetch` that must fail, and prints git's stderr unreflowed under its
+		// own `layer-changes:` line 27 minutes after this case
 		// passed in that run. It is that suite's fixture, not this fixture's output.
 		for _, git := range []string{"upload-pack", "not our ref"} {
 			if strings.Contains(output, git) {
