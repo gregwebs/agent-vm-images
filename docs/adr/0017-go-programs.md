@@ -637,6 +637,18 @@ record, and now the first classified line names the code. `download.sh` truncate
 receipt and writes exactly one line, so no build can reach the difference; where the
 predecessor joined `$3`, this takes the first matching line.
 
+**The example-layer selector is `avm-ci layer-changes` (#189).**
+`script/ci/layer-changes.sh` is the stable entry point over `cmd/avm-ci`; it
+builds under the checkout's ignored scratch with `go -C`, so a caller's relative
+argv keeps its meaning, and the binary resolves its checkout from its build
+location as the retired script did from its own path. `script/ci/layer-changes.py`
+is deleted, and its self-test cases are Go tests in `internal/layerchanges` over
+a scratch repository. The workflow's `changes` job installs the `go.mod`
+toolchain before running the wrapper, and its path envelope names the wrapper,
+`cmd/avm-ci/**` and `internal/layerchanges/**`; a change under either source
+prefix is a shared input that selects every layer. The remaining example-layer CI
+shell harness (`script/test/layer-build.sh`) is #384, blocked by #189.
+
 **The tool-layer upgrades publish through `avm-pin publish` (#262).** The five
 upgrades — dsh, Pi, the bridge, the Antigravity provider and the OpenCode plugin —
 stage in shell as before and end in `exec "$AVM_PIN" publish …`, an argv adapter over
