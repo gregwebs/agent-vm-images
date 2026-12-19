@@ -8181,7 +8181,7 @@ fn no_build_path_refreshes_parent_pins() {
 // hides a listed file, and an extension default that is not a real manifest hash.
 
 const BASE_INPUT_MANIFEST: &str = "images/base-inputs.sha256";
-/// The canonical root list, also declared by `script/build/base-inputs.sh`
+/// The canonical root list, also declared by `internal/baseinputs/baseinputs.go`
 /// (`generated_base_input_roots` proves the two agree).
 const BASE_INPUT_ROOTS: [&str; 11] = [
     ".dockerignore",
@@ -8329,8 +8329,8 @@ fn check_base_input_coverage(entries: &[BaseInput]) -> Result<(), String> {
 /// silently: adding a root in one place fails this gate until it is added in
 /// both places and in the mount lists.
 fn generated_base_input_roots() -> Result<Vec<String>, String> {
-    let source = read_text("script/build/base-inputs.sh");
-    let prefix = "BASE_INPUT_ROOTS=(";
+    let source = read_text("internal/baseinputs/baseinputs.go");
+    let prefix = "var InputRoots = []string{";
     let mut collected = String::new();
     let mut inside = false;
     for line in source.lines() {
@@ -8343,15 +8343,20 @@ fn generated_base_input_roots() -> Result<Vec<String>, String> {
         } else {
             collected.push_str(line);
         }
-        if collected.trim_end().ends_with(')') {
+        if collected.trim_end().ends_with('}') {
             break;
         }
         collected.push(' ');
     }
-    let Some(body) = collected.trim_end().strip_suffix(')') else {
-        return Err("base-inputs.sh no longer declares a closed BASE_INPUT_ROOTS array".into());
+    let Some(body) = collected.trim_end().strip_suffix('}') else {
+        return Err("baseinputs.go no longer declares a closed InputRoots array".into());
     };
-    Ok(body.split_whitespace().map(str::to_owned).collect())
+    Ok(body
+        .split(',')
+        .flat_map(|part| part.split_whitespace())
+        .map(|token| token.trim_matches('"').to_owned())
+        .filter(|token| !token.is_empty())
+        .collect())
 }
 
 /// BuildKit reads a mount flag wherever it sits on a RUN, so the context-source
@@ -8962,7 +8967,7 @@ fn the_committed_base_inputs_bind_both_recipes_and_the_extension() {
     assert_eq!(
         generated_base_input_roots().unwrap(),
         BASE_INPUT_ROOTS.map(str::to_owned).to_vec(),
-        "BASE_INPUT_ROOTS and script/build/base-inputs.sh disagree"
+        "BASE_INPUT_ROOTS and internal/baseinputs/baseinputs.go disagree"
     );
     let base = read_text("images/Dockerfile");
     let standard = read_text("images/standard/Dockerfile");
