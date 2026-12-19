@@ -39,9 +39,9 @@ import (
 // through ProbeConfinement.
 //
 // The bwrap prefix duplicates part of script/test/fixtures/rust-toolchain/sandbox.py,
-// which owns network isolation and Landlock for the Python gopls suites. This one is
-// exec-only for the Go suites; the shared prefix logic is a known second writer until
-// those suites are Go (ADR-0017).
+// which still serves the Rust fixture suites. This harness is an exec boundary by
+// default; a suite that also needs network isolation sets Allowance.NetworkNamespace
+// and raises the namespace-local loopback in its own second pass.
 
 // Mechanism names the OS facility a confined run is launched by. It is what a report
 // prints, so a reader can tell an exec allowlist from a filesystem view.
@@ -107,6 +107,11 @@ type Allowance struct {
 	// compiled program gives the child its checkout and its Go root without
 	// binding the whole host.
 	Readable []string
+	// NetworkNamespace asks the Linux bwrap prefix for a fresh network namespace.
+	// The namespace starts with loopback down, so the caller's second pass must
+	// raise it before anything under test uses loopback. It is ignored on macOS,
+	// whose sandbox profile is the caller's responsibility.
+	NetworkNamespace bool
 }
 
 // Confinement is a probed mechanism and its launcher: the value a suite holds so that a
@@ -180,8 +185,12 @@ func (c Confinement) bubblewrapPrefix(dir string, allow Allowance) []string {
 	// --unshare-net is deliberately absent: exec confinement does not need a network
 	// namespace, and it is the failure mode the planner measured (RTM_NEWADDR).
 	prefix := []string{c.launcher.invoked,
-		"--unshare-user", "--unshare-pid", "--die-with-parent",
-		"--tmpfs", "/", "--dev", "/dev", "--proc", "/proc"}
+		"--unshare-user", "--unshare-pid"}
+	if allow.NetworkNamespace {
+		prefix = append(prefix, "--unshare-net")
+	}
+	prefix = append(prefix, "--die-with-parent",
+		"--tmpfs", "/", "--dev", "/dev", "--proc", "/proc")
 
 	binds := []string{}
 	for _, executable := range allow.Executables {

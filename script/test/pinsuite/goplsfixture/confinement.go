@@ -113,6 +113,7 @@ func Reexec(scratch string, allow harness.Allowance, markerEnv, root string, ext
 	}
 	env := MergeEnv(updates)
 	spec := harness.Spec{Argv: append([]string(nil), os.Args...), Env: updates}
+	allow.NetworkNamespace = true
 	wrapped := confinement.Wrap(spec, allow)
 	if len(wrapped.Argv) == 0 {
 		return fmt.Errorf("the confinement produced no argv")
@@ -164,6 +165,9 @@ func (b Boundary) Enter(prove func() string) error {
 			return err
 		}
 		return nil
+	}
+	if err := PrepareSecondPass(b.Executables); err != nil {
+		return &Refusal{Reason: err.Error()}
 	}
 	if b.SecondPass != nil {
 		b.SecondPass()
