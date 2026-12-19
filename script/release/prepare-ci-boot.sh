@@ -31,6 +31,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 [ -r /dev/kvm ] && [ -w /dev/kvm ] || { echo '/dev/kvm is not readable and writable after the udev grant' >&2; exit 1; }
 # Permission bits are not proof; open the device the way the runtime will.
-python3 "$ROOT/script/release/prepare-ci-boot-kvm.py"
+release_bin=$(/bin/bash "$ROOT/script/release/avm-release.sh" --print-binary)
+"$release_bin" open-kvm
 probe > "$logs/kvm-after.log"
 cat "$logs/kvm-after.log" "$logs/capacity-after.log"
