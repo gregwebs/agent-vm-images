@@ -435,7 +435,7 @@ func SupervisedPid(requested, childPid int) (int, bool) {
 	if !ok || pid == childPid {
 		return 0, false
 	}
-	owner, err := syscall.Getsid(pid)
+	owner, err := sessionOwner(pid)
 	if err != nil {
 		return 0, false
 	}
