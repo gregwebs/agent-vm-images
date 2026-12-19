@@ -144,10 +144,14 @@ func TestStorageMeasureProbeAndHostIdentity(t *testing.T) {
 			_ = os.Unsetenv("RELEASE_VM_BACKING_PATH")
 		}
 	}()
-	freeBefore, err := freeBytes(scratch)
-	if err != nil {
-		t.Fatal(err)
+	const scratchFree int64 = 17 * GIB
+	probedPath := ""
+	savedFree := scratchFreeBytes
+	scratchFreeBytes = func(path string) (int64, error) {
+		probedPath = path
+		return scratchFree, nil
 	}
+	defer func() { scratchFreeBytes = savedFree }()
 	snapshot, err := MeasureStorage(context.Background(), scratch, output)
 	if err != nil {
 		t.Fatal(err)
@@ -163,12 +167,9 @@ func TestStorageMeasureProbeAndHostIdentity(t *testing.T) {
 	if snapshot.ScratchFilesystem.Host != "client:"+hostname || snapshot.ScratchFilesystem.Path != scratch {
 		t.Fatalf("scratch record=%+v", snapshot.ScratchFilesystem)
 	}
-	freeAfter, err := freeBytes(scratch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if snapshot.ScratchFilesystem.FreeBytes > freeBefore || snapshot.ScratchFilesystem.FreeBytes < freeAfter {
-		t.Fatalf("scratch free bytes %d outside [%d,%d]", snapshot.ScratchFilesystem.FreeBytes, freeAfter, freeBefore)
+	if probedPath != scratch || snapshot.ScratchFilesystem.FreeBytes != scratchFree {
+		t.Fatalf("scratch free bytes %d from %q, want %d from %q",
+			snapshot.ScratchFilesystem.FreeBytes, probedPath, scratchFree, scratch)
 	}
 	if len(probes) != 1 {
 		t.Fatalf("probes=%d", len(probes))

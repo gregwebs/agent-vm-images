@@ -35,6 +35,11 @@ func (s StorageSnapshot) JSON() any {
 // not release actions.
 var checkOutput = defaultCheckOutput
 
+// scratchFreeBytes is the filesystem probe the measurement uses for the scratch
+// path. It is a variable so the measurement test can hold a stable value while
+// the host filesystem is shared with other processes.
+var scratchFreeBytes = freeBytes
+
 func defaultCheckOutput(ctx context.Context, argv []string, timeout time.Duration, env []string) ([]byte, error) {
 	childCtx := ctx
 	var cancel context.CancelFunc
@@ -236,7 +241,7 @@ func MeasureStorage(ctx context.Context, scratch, output string) (StorageSnapsho
 	if err != nil {
 		return StorageSnapshot{}, err
 	}
-	scratchFree, err := freeBytes(scratch)
+	scratchFree, err := scratchFreeBytes(scratch)
 	if err != nil {
 		return StorageSnapshot{}, err
 	}
