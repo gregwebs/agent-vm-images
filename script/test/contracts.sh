@@ -172,8 +172,9 @@ if [ "$guard_only" = false ]; then
     # maintenance table (#96, #179), the agy owner writer's (#131, #182), the
     # Codex payload closure's (#97, #203), the Claude closure's (#98, #202), the
     # dsh installed-payload gate (#213 slice 5, #265), the dsh preparation and
-    # owning-install suite (#213 slice 6, #266) and the dsh upgrade workflow
-    # (#213 slice 7, #267) drive the shipped entry points end to end and hold the
+    # owning-install suite (#213 slice 6, #266), the dsh upgrade workflow
+    # (#213 slice 7, #267) and the pnpm bootstrap suite (#211) drive the shipped
+    # entry points end to end and hold the
     # fixture builders their shell suites call. They run
     # concurrently: each suite compiles into its own path, and the wrappers'
     # shared output is installed by rename, so a reader never sees a
@@ -258,7 +259,7 @@ if [ "$guard_only" = false ]; then
         opencode-plugins-verify run-pnpm pi-install pi-bridge-install \
         pi-prepare-lock pi-verify pi-wrapper shipped-installer-contracts tool-access \
         vendored-installers upgrade-scripts \
-        install-build-ca install-shellcheck install-zellij install-pnpm host-watchdog transactional-publish \
+        install-build-ca install-shellcheck install-zellij host-watchdog transactional-publish \
         standard-certification build-entrypoint contracts-formatter release-content release-operations release-http \
         ci-boot-bind ci-boot-runtime ci-boot-evidence ci-boot-prepare; do
         echo "=== $suite ==="

@@ -10326,8 +10326,8 @@ fn base_pnpm_pin_and_launcher_ownership() {
     //
     // The "never edits upstream bytes" rule is proved where the bootstrap runs:
     // `internal/pnpm`'s publication test compares every published regular file with
-    // the authenticated archive member, and `script/test/install-pnpm.py`'s `valid`
-    // case compares the whole published inventory.
+    // the authenticated archive member, and `script/test/pinsuite/installpnpm`'s
+    // `valid` case compares the whole published inventory.
     let mut base_pnpm_files: Vec<String> = std::fs::read_dir(repo_path("images/pnpm"))
         .expect("the base pnpm directory")
         .map(|entry| {
