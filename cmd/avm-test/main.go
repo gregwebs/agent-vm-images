@@ -25,6 +25,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -38,6 +39,7 @@ import (
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/claude"
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/codex"
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
+	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/pnpmruntime"
 )
 
 type arguments struct {
@@ -47,6 +49,7 @@ type arguments struct {
 	Elf                   *elfCommand                   `arg:"subcommand:elf" help:"write one ELF-shaped blob for a fixture payload"`
 	Closure               *closureCommand               `arg:"subcommand:closure" help:"write one consistent Claude closure"`
 	TwoPrimaries          *twoPrimariesCommand          `arg:"subcommand:two-primaries" help:"concatenate two armored public keys into one file"`
+	PnpmRuntime           *pnpmRuntimeCommand           `arg:"subcommand:pnpm-runtime" help:"run the in-image pnpm runtime matrix (mounted read-only with the checkout)"`
 }
 
 func (arguments) Description() string {
@@ -125,6 +128,14 @@ func (twoPrimariesCommand) Description() string {
 	return "Concatenate two armored public keys into one key file."
 }
 
+type pnpmRuntimeCommand struct {
+	Source string `arg:"--source" placeholder:"DIR" help:"the checkout mounted read-only at /source (default: /source)"`
+}
+
+func (pnpmRuntimeCommand) Description() string {
+	return "Run the pnpm runtime matrix as the invoking uid against the built image."
+}
+
 func main() {
 	os.Exit(run(os.Args[1:]))
 }
@@ -158,6 +169,8 @@ func run(argv []string) int {
 		return runClosure(*parsed.Closure)
 	case parsed.TwoPrimaries != nil:
 		return runTwoPrimaries(*parsed.TwoPrimaries)
+	case parsed.PnpmRuntime != nil:
+		return runPnpmRuntime(*parsed.PnpmRuntime)
 	}
 	parser.WriteHelp(os.Stderr)
 	return 2
@@ -334,6 +347,21 @@ func runClosure(command closureCommand) int {
 			Subkey:      command.Subkey,
 		})
 	})
+}
+
+func runPnpmRuntime(command pnpmRuntimeCommand) int {
+	source := command.Source
+	if source == "" {
+		source = pnpmruntime.DefaultSource
+	}
+	if err := absolute("--source", source); err != nil {
+		return usage(err)
+	}
+	if err := pnpmruntime.Run(context.Background(), pnpmruntime.Options{Source: source}); err != nil {
+		fmt.Fprintf(os.Stderr, "avm-test: pnpm-runtime: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 func runTwoPrimaries(command twoPrimariesCommand) int {

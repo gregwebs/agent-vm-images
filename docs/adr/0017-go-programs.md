@@ -342,6 +342,26 @@ boundary, and it is in scope of build egress above: with `--download` it
 fetches the pin's own URL through `internal/fetch`, and with `--archive` it
 authenticates bytes the caller already holds. Neither path skips the pin.
 
+**The pnpm harnesses are Go (#211).** `script/test/install-pnpm.py` and
+`script/test/pnpm-runtime.py` are deleted. The bootstrap suite's fifteen cases
+live in `script/test/pinsuite/installpnpm` over `pinsuite/harness`, importing
+nothing under `internal`: it builds the composed helper through the same
+`script/build/recipe-contract.sh --native` adapter and takes a private copy
+under the publication lock, keeps the `pnpm-bootstrap --fixture-archive
+ABSOLUTE_PATH` seam and every case name, and asserts that a refused fixture
+archive leaves no destination behind. `script/test/install-pnpm.sh` and its
+`contracts.sh` slow-loop entry are deleted.
+
+The in-image runtime matrix is `avm-test pnpm-runtime`, built by
+`script/test/pnpm-runtime.sh` for the image's Linux architecture and mounted
+read-only with the checkout. It carries its own fixture registry, package
+builder and precedence assertions instead of running Python or calling a
+recipe-contract helper inside the container, so the shipped image gains no
+build helper; the shell wrapper is only the docker, uid and platform
+orchestrator. The Go fixture duplicates the registry and precedence
+logic of `script/test/fixtures/pnpm/{registry,scenarios,make-packages,precedence}.py`
+while the other Python suites still import those files.
+
 **The dsh probe and three of its four hooks are Go (#184).**
 `recipe-contract dsh-probe` replaces `images/tools/dsh/probe-dsh.py`, which is
 deleted. It keeps the source job: monotonic deadlines, a private session,
