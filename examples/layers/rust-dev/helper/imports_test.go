@@ -124,6 +124,21 @@ var reviewedImporters = map[string][]string{
 	// runs stays the guards' and the suites' subject.
 	mainModulePath + "/internal/publication/child.go": {"os/exec"},
 	mainModulePath + "/internal/fetch/fetch.go":       {"net/http", "net/url"},
+	// The remaining maintainer programs (#191) start the reviewed host tools each
+	// owns: git for the base manifest, the three installer wrappers and the
+	// fixture/host commands for the bumper, python3 for the Pi adoption driver,
+	// docker/curl/gh/sh for the Chrome MCP updater, and gpg/sha256sum/cmp for the
+	// Rust toolchain writer. They are maintainer-only subcommands of `avm-pin`,
+	// never build helpers, and each argv is composed by its one package.
+	mainModulePath + "/cmd/avm-pin/adoptpi.go":                  {"os/exec"},
+	mainModulePath + "/internal/agentversions/agentversions.go": {"os/exec"},
+	mainModulePath + "/internal/baseinputs/baseinputs.go":       {"os/exec"},
+	mainModulePath + "/internal/chromemcp/chromemcp.go":         {"os/exec"},
+	mainModulePath + "/internal/rustupgrade/rustupgrade.go":     {"os/exec"},
+	mainModulePath + "/cmd/avm-pin/parentpins_fixture.go":       {"os/exec"},
+	mainModulePath + "/internal/parentpins/model.go":            {"net/url"},
+	mainModulePath + "/internal/parentpins/refresh.go":          {"os/exec"},
+	mainModulePath + "/internal/parentpins/resolve.go":          {"os/exec"},
 }
 
 // TestImportsAreReviewed holds the writer's and both helpers' whole compile

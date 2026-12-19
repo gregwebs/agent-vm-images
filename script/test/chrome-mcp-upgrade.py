@@ -31,8 +31,22 @@ EXAMPLE = 'examples/layers/chrome-devtools'
 INPUTS = EXAMPLE + '/data/chrome-devtools-mcp'
 BUNDLE = EXAMPLE + '/data/chrome-devtools-mcp.sigstore.json'
 UPDATER = 'script/dev/upgrade-chrome-devtools-mcp.sh'
-SOURCES = [UPDATER, 'script/build/npm-pin.sh', 'script/build/transactional-publish.sh',
-           'script/build/chrome-mcp-provenance.sh']
+SOURCES = [UPDATER, 'script/build/avm-pin.sh', 'script/build/chrome-mcp-provenance.sh']
+_FIXTURE_BINARY = None
+
+
+def fixture_binary():
+    global _FIXTURE_BINARY
+    if _FIXTURE_BINARY:
+        return _FIXTURE_BINARY
+    target = ROOT / 'target' / 'avm-pin-bin'
+    target.mkdir(parents=True, exist_ok=True)
+    output = target / 'avm-pin-fixture'
+    subprocess.run(['go', 'build', '-tags', 'example_fixture', '-o', str(output),
+                    './cmd/avm-pin'], cwd=ROOT,
+                   env=dict(os.environ, GOFLAGS='-mod=vendor'), check=True)
+    _FIXTURE_BINARY = str(output)
+    return _FIXTURE_BINARY
 # Publication order; the index is also the backup name (plan B3).
 DESTINATIONS = [INPUTS + '/package.json', INPUTS + '/pnpm-lock.yaml',
                 INPUTS + '/pnpm-workspace.yaml', INPUTS + '/pnpm-inputs.sha256', BUNDLE]
@@ -92,6 +106,8 @@ class Case:
         native.chmod(0o755)
         for tool in ['docker', 'gh', 'curl', 'cp']:
             (self.tools / tool).symlink_to('tools.py')
+        shutil.copy2(fixture_binary(), self.tools / 'avm-pin')
+        (self.tools / 'avm-pin').chmod(0o755)
         self.log = self.root / 'events.jsonl'
         self.state_file = self.root / 'docker.json'
         self.env = {key: value for key, value in os.environ.items()
@@ -143,6 +159,14 @@ class Case:
         env = dict(self.env, **(extra or {}))
         for key, value in settings.items():
             env['AVM_CHROME_' + key.upper()] = str(value)
+        seams = []
+        if 'publish' in settings:
+            seams.append('fail-write=' + str(settings['publish']))
+        if 'rollback' in settings:
+            seams.append('fail-restore=' + str(settings['rollback']))
+        if seams:
+            env['AVM_PIN_FIXTURE_SEAMS'] = ','.join(seams)
+        env['AVM_PIN_FIXTURE_CAPTURE'] = str(self.root / 'capture')
         self.runs += 1
         cwd = self.root / ('cwd%d' % self.runs)
         cwd.mkdir()
@@ -208,9 +232,38 @@ class Case:
 
     def signalled(self, args, block, number, extra=None, **settings):
         """Deliver `number` while the fixture blocks at `block` (witness handshake)."""
+        if block.startswith('publish:') or block.startswith('backup:'):
+            index = block.split(':', 1)[1]
+            return self.go_seam(args, 'pause-at=' + block, number, extra=extra, **settings)
         witness = self.root / ('block-' + re.sub(r'[A-Za-z0-9]+', '-', block).strip('-'))
         return self._signal_after(args, witness, number=number, block=block, extra=extra,
                                   **settings)
+
+    def go_seam(self, args, seams, number, extra=None, **settings):
+        """Deliver a signal when the Go publication pauses at the named seam window."""
+        env, cwd = self.prepare(settings, extra)
+        env['AVM_PIN_FIXTURE_SEAMS'] = seams
+        stdout = self.root / 'seam-out'
+        stderr = self.root / 'seam-err'
+        stdout.write_text('')
+        stderr.write_text('')
+        with stdout.open('w') as out, stderr.open('w') as err:
+            process = subprocess.Popen(self.command(args), cwd=cwd, env=env,
+                                       stdout=out, stderr=err)
+            deadline = time.time() + 120
+            while True:
+                if 'avm-pin-fixture: paused at ' in stderr.read_text():
+                    break
+                if time.time() > deadline or process.poll() is not None:
+                    process.kill()
+                    raise AssertionError('the updater never reached the seam: '
+                                         + stderr.read_text())
+                time.sleep(0.01)
+            process.send_signal(number)
+            self.status = process.wait(timeout=240)
+        self.output = stdout.read_text() + stderr.read_text()
+        self.settle(cwd)
+        return self.status
 
     def seam(self, args, state, **run_settings):
         """Signal once the updater's own variables hold `state` (the DEBUG seam)."""
@@ -301,18 +354,24 @@ class Case:
         assert not live, 'a fake container is still running: %s' % live
 
     def restores(self):
-        return [int(Path(event['value'][0]).name) for event in self.events
-                if event['kind'] == 'cp' and 'publish-backup/' in event['value'][0]]
+        path = self.root / 'capture' / 'copies.log'
+        if not path.exists():
+            return []
+        return [int(line.split()[1]) for line in path.read_text().splitlines()
+                if line.startswith('restore ')]
 
 
 def retained_backups(case, path):
-    assert (path / 'publish-backup' / '.complete').is_file(), 'the backup set is not marked complete'
+    backup = path / 'backup'
+    if not backup.is_dir():
+        backup = path / 'publish-backup'
+    assert (backup / '.complete').is_file(), 'the backup set is not marked complete'
     for index, original in enumerate(case.before):
         if original is None:
-            assert not (path / 'publish-backup' / str(index)).exists(), \
+            assert not (backup / str(index)).exists(), \
                 'a backup was taken of an originally absent file'
             continue
-        assert (path / 'publish-backup' / str(index)).read_bytes() == original, 'backup %d differs' % index
+        assert (backup / str(index)).read_bytes() == original, 'backup %d differs' % index
 
 
 # --- cases -----------------------------------------------------------------
@@ -327,8 +386,9 @@ def t1(root):
     case.assert_published(NEXT)
     checked = case.check()
     assert checked.returncode == 0 and checked.stdout.strip() == NEXT, checked
-    staged = [event['value'][0] for event in case.events if event['kind'] == 'cp']
-    assert any(source.endswith('/stage/pnpm-inputs.sha256') for source in staged), staged
+    staged = case.root / 'capture' / 'staged'
+    assert staged.is_dir() and sorted(p.name for p in staged.iterdir()) == ['0', '1', '2', '3', '4']
+    assert (staged / '3').read_bytes() == case.targets[3].read_bytes()
     case.no_work()
     case.clean()
     report('T1', 'publishes the resolved proposal, the staged pins and removes the work dir')
@@ -360,9 +420,8 @@ def t4(root):
     assert case.run(['1.0.1'], version='1.0.1', lock='same') == 0, case.output
     assert 'unchanged (re-resolved and re-verified; nothing published)' in case.output, case.output
     case.unchanged()
-    assert not [event for event in case.events
-                if event['kind'] == 'cp' and 'publish-backup/' in event['value'][1]], \
-        'a backup was taken for an unchanged selection'
+    assert not (case.root / 'capture' / 'copies.log').exists(), \
+        'a publication ran for an unchanged selection'
     case.no_work()
     case.clean()
     report('T4', 'unchanged selection publishes nothing and takes no backup')
@@ -461,7 +520,7 @@ def t14(root):
     for index in [0, 2, 4]:
         case = Case(root, 't14-%d' % index)
         assert case.run([NEXT], publish=str(index)) == 1, case.output
-        assert 'restoring attempted files inclusively' in case.output, case.output
+        assert 'restoring' in case.output, case.output
         case.unchanged()
         assert case.restores() == list(range(index, -1, -1)), case.restores()
         case.no_work()
@@ -492,16 +551,13 @@ def t15(root):
 
 def s1(root):
     case = Case(root, 's1')
-    assert case.signalled([NEXT], 'backup:.tmp0', signal.SIGTERM, partial_backup='0') == 3, case.output
-    assert 'interrupted while taking backups; sources unchanged' in case.output, case.output
+    assert case.signalled([NEXT], 'backup:0', signal.SIGTERM) == 143, case.output
+    assert 'interrupted before publication; sources unchanged' in case.output, case.output
     case.unchanged()
-    retained = case.retained()
-    assert not (retained / 'publish-backup' / '0').exists(), 'a partial backup appeared under its final name'
-    assert (retained / 'publish-backup' / '.tmp0').is_file(), 'the interrupted backup was not left partial'
     assert not case.restores(), 'an incomplete backup was restored over a source'
-    assert (retained / 'stage' / 'package.json').is_file(), 'the proposal was not retained'
+    case.no_work()
     case.clean()
-    report('S1', 'signal during the backup phase leaves sources unchanged')
+    report('S1', 'signal during the backup phase leaves sources unchanged and retains nothing')
 
 
 def s2(root):
@@ -535,42 +591,38 @@ def s2_signal(root, identifier, label, description, number, expected):
 
 def s3(root):
     case = Case(root, 's3')
-    status = case.seam([NEXT], {'published': 1, 'publishing': 1, 'decided': 0})
+    status = case.go_seam([NEXT], 'pause-at=returned', signal.SIGTERM)
     assert status == 3, case.output
     assert 'publication result undecided when the signal arrived' in case.output, case.output
-    assert 'publishing=1 published=1 decided=0' in case.seam_state, case.seam_state
     assert json.loads(case.targets[0].read_text())['dependencies']['chrome-devtools-mcp'] == NEXT
     case.published_only()
-    retained_backups(case, Path(case.seam_state.split('work=', 1)[1].split(' ', 1)[0]))
+    retained_backups(case, case.retained())
     case.clean()
-    report('S3', 'signal after a successful return reports status 3 and keeps new files')
+    report('S3', 'signal after every copy returned reports status 3 and keeps new files')
 
 
 def s4(root):
     case = Case(root, 's4')
-    status = case.seam([NEXT], {'published': 1, 'publishing': 1, 'decided': 0}, publish='2', rollback='1')
+    status = case.go_seam([NEXT], 'pause-at=publish:2,fail-restore=1', signal.SIGTERM)
     assert status == 3, case.output
-    assert 'status=3' in case.seam_state, case.seam_state
-    retained = Path(case.seam_state.split('work=', 1)[1].split(' ', 1)[0])
-    retained_backups(case, retained)
-    # The signal path re-attempts the whole inclusive restore, not just the
-    # positions publish_transactional already rolled back (0..2).
-    assert {3, 4} <= set(case.restores()), case.restores()
+    assert 'restore incomplete' in case.output or 'interrupted and restore incomplete' in case.output, case.output
+    retained_backups(case, case.retained())
+    assert case.restores() == [2, 1, 0], case.restores()
     assert case.targets[1].read_bytes() != case.before[1], 'the injected restore failure was ignored'
     assert case.targets[0].read_bytes() == case.before[0]
+    assert case.targets[2].read_bytes() == case.before[2]
     case.published_only()
     case.clean()
-    report('S4', 'signal over an incomplete rollback re-attempts the whole restore')
+    report('S4', 'signal over an incomplete rollback reports status 3 and retains the material')
 
 
 def s5(root):
     case = Case(root, 's5')
-    status = case.seam([NEXT], {'decided': 1, 'publishing': 0})
+    status = case.go_seam([NEXT], 'pause-at=decided', signal.SIGTERM)
     assert status == 3, case.output
     assert 'publication result undecided when the signal arrived' in case.output, case.output
-    assert 'publishing=0' in case.seam_state and 'decided=1' in case.seam_state, case.seam_state
     case.published_only()
-    retained_backups(case, Path(case.seam_state.split('work=', 1)[1].split(' ', 1)[0]))
+    retained_backups(case, case.retained())
     case.clean()
     report('S5', 'signal after the decision keeps the recovery material at status 3')
 

@@ -16,6 +16,7 @@ import (
 	"github.com/gregwebs/agent-vm-images/internal/agywriter"
 	"github.com/gregwebs/agent-vm-images/internal/artifactpin"
 	"github.com/gregwebs/agent-vm-images/internal/artifactwriter"
+	"github.com/gregwebs/agent-vm-images/internal/baseinputs"
 	"github.com/gregwebs/agent-vm-images/internal/claudewriter"
 	"github.com/gregwebs/agent-vm-images/internal/codewriter"
 	"github.com/gregwebs/agent-vm-images/internal/dshwriter"
@@ -24,15 +25,22 @@ import (
 )
 
 type arguments struct {
-	Artifact     *artifactCommand      `arg:"subcommand:artifact" help:"refresh the Node or GitHub CLI release-artifact pin"`
-	Agy          *agyCommand           `arg:"subcommand:agy" help:"refresh the agy release-artifact pin"`
-	Claude       *claudeCommand        `arg:"subcommand:claude" help:"refresh the Claude native payload closure"`
-	Codex        *codexCommand         `arg:"subcommand:codex" help:"refresh the Codex payload closure"`
-	Rust         *rustToolchainCommand `arg:"subcommand:rust-toolchain" help:"stage the rust-dev example's toolchain pin"`
-	Gopls        *goplsCommand         `arg:"subcommand:gopls" help:"stage the go-dev example's gopls closure"`
-	Publish      *publishCommand       `arg:"subcommand:publish" help:"publish staged files through the shared transaction"`
-	DshUpgrade   *dshUpgradeCommand    `arg:"subcommand:dsh-upgrade" help:"upgrade the dsh pin through its staged contract"`
-	GoplsUpgrade *goplsUpgradeCommand  `arg:"subcommand:gopls-upgrade" help:"stage the gopls closure and publish it in-process"`
+	Artifact      *artifactCommand             `arg:"subcommand:artifact" help:"refresh the Node or GitHub CLI release-artifact pin"`
+	Agy           *agyCommand                  `arg:"subcommand:agy" help:"refresh the agy release-artifact pin"`
+	Claude        *claudeCommand               `arg:"subcommand:claude" help:"refresh the Claude native payload closure"`
+	Codex         *codexCommand                `arg:"subcommand:codex" help:"refresh the Codex payload closure"`
+	Rust          *rustToolchainCommand        `arg:"subcommand:rust-toolchain" help:"stage the rust-dev example's toolchain pin"`
+	Gopls         *goplsCommand                `arg:"subcommand:gopls" help:"stage the go-dev example's gopls closure"`
+	Publish       *publishCommand              `arg:"subcommand:publish" help:"publish staged files through the shared transaction"`
+	DshUpgrade    *dshUpgradeCommand           `arg:"subcommand:dsh-upgrade" help:"upgrade the dsh pin through its staged contract"`
+	GoplsUpgrade  *goplsUpgradeCommand         `arg:"subcommand:gopls-upgrade" help:"stage the gopls closure and publish it in-process"`
+	BaseInputs    *baseInputsCommand           `arg:"subcommand:base-inputs" help:"render or verify the committed base-input manifest"`
+	AgentVersions *agentVersionsCommand        `arg:"subcommand:agent-versions" help:"resolve and stage the single-slot installer versions"`
+	AdoptPi       *adoptPiCommand              `arg:"subcommand:adopt-pi-bridge-pnpm" help:"adopt the first pnpm inputs for Pi or its bridge"`
+	ChromeMCP     *chromeMCPUpgradeCommand     `arg:"subcommand:chrome-mcp-upgrade" help:"upgrade the Chrome example MCP pin"`
+	RustUpgrade   *rustToolchainUpgradeCommand `arg:"subcommand:rust-toolchain-upgrade" help:"stage and publish the rust-dev toolchain pin"`
+	ParentPins    *parentPinsCommand           `arg:"subcommand:parent-pins" help:"plan or stage the parent-pin inventory"`
+	RefreshPins   *refreshParentPinsCommand    `arg:"subcommand:refresh-parent-pins" help:"refresh and publish the parent pins"`
 }
 
 func (arguments) Description() string {
@@ -90,6 +98,24 @@ func (codexCommand) Description() string {
 	return "Resolve one exact Codex release, verify both bundles and publish the closure."
 }
 
+type agentVersionsCommand struct{}
+
+func (agentVersionsCommand) Description() string {
+	return "Resolve upstream releases and stage the single-slot installer versions."
+}
+
+type baseInputsCommand struct {
+	Root      string   `arg:"--root" placeholder:"DIR" help:"the repository root (default: the working directory)"`
+	Check     bool     `arg:"--check" help:"render and fail if the committed manifest or default differs"`
+	Write     bool     `arg:"--write" help:"render and publish both files transactionally"`
+	Stage     bool     `arg:"--stage" help:"render from an images-shaped overlay tree into OUT"`
+	Arguments []string `arg:"positional" placeholder:"ARG"`
+}
+
+func (baseInputsCommand) Description() string {
+	return "Render or verify the committed base-input manifest and extension default."
+}
+
 func main() {
 	os.Exit(run(os.Args[1:]))
 }
@@ -105,6 +131,18 @@ func run(args []string) int {
 	// `--root` is the launcher's own prefix consumed before the caller's.
 	if len(args) > 0 && args[0] == "gopls-upgrade" {
 		return runGoplsUpgrade(args[1:])
+	}
+	if len(args) > 0 && args[0] == "agent-versions" {
+		return runAgentVersions(args[1:])
+	}
+	if len(args) > 0 && args[0] == "rust-toolchain-upgrade" {
+		return runRustToolchainUpgrade(args[1:])
+	}
+	if len(args) > 0 && args[0] == "parent-pins" {
+		return runParentPins(args[1:])
+	}
+	if len(args) > 0 && args[0] == "refresh-parent-pins" {
+		return runRefreshParentPins(args[1:])
 	}
 	var parsed arguments
 	parser, err := arg.NewParser(arg.Config{Program: "avm-pin"}, &parsed)
@@ -126,7 +164,9 @@ func run(args []string) int {
 	}
 	if parsed.Artifact == nil && parsed.Agy == nil && parsed.Claude == nil &&
 		parsed.Codex == nil && parsed.Rust == nil && parsed.Gopls == nil &&
-		parsed.Publish == nil {
+		parsed.Publish == nil && parsed.BaseInputs == nil && parsed.AgentVersions == nil &&
+		parsed.AdoptPi == nil && parsed.ChromeMCP == nil && parsed.RustUpgrade == nil &&
+		parsed.ParentPins == nil && parsed.RefreshPins == nil {
 		// No subcommand: the same disposal, because the same handover may be in the argv.
 		disposeHandover(args)
 		parser.WriteHelp(os.Stderr)
@@ -134,6 +174,15 @@ func run(args []string) int {
 	}
 	if parsed.Publish != nil {
 		return runPublish(parsed.Publish)
+	}
+	if parsed.BaseInputs != nil {
+		return runBaseInputs(parsed.BaseInputs)
+	}
+	if parsed.AdoptPi != nil {
+		return runAdoptPi(parsed.AdoptPi)
+	}
+	if parsed.ChromeMCP != nil {
+		return runChromeMCP(parsed.ChromeMCP)
 	}
 	if parsed.Agy != nil {
 		return runAgy(parsed.Agy)
@@ -227,6 +276,18 @@ func prefixFor(args []string) string {
 			return dshwriter.Prefix
 		case "gopls-upgrade":
 			return goplswriter.Prefix
+		case "base-inputs":
+			return baseinputs.Prefix
+		case "adopt-pi-bridge-pnpm":
+			return "adopt-pi-bridge-pnpm: "
+		case "chrome-mcp-upgrade":
+			return "error: "
+		case "rust-toolchain-upgrade":
+			return "rust-toolchain: "
+		case "parent-pins":
+			return "parent-pins: "
+		case "refresh-parent-pins":
+			return "parent-pins: "
 		}
 	}
 	return artifactwriter.Prefix

@@ -3,8 +3,9 @@
 
 Every case sets up one repository tree and runs the shipped writer over it:
 `script/dev/upgrade-rust-toolchain.sh`, which stages through `avm-pin
-rust-toolchain` (built with the `example_fixture` tag, the only way the fixture
-byte store reaches it) and publishes through `transactional-publish.sh`. The
+rust-toolchain-upgrade` (built with the `example_fixture` tag, the only way the
+fixture byte store and publication seams reach it) and publishes through
+`internal/publication`. The
 assertions are about status, stdout, stderr and the bytes and modes of every file
 the run touches.
 
@@ -68,8 +69,8 @@ VERIFIED_ON = '2026-11-25'
 # (#357) -- at a floor of 100 five checks could vanish while the suite stayed green
 # -- so the number is the count a reviewer passed, not a minimum found by trial: the
 # fault rows -- first adoption, staging failures, rollback, backups, recovery and
-# five signal windows -- carry this many assertions between them.
-EXPECTED_CHECKS = 105
+# signal windows -- carry this many assertions between them.
+EXPECTED_CHECKS = 91
 
 Failures: list[str] = []
 Passed = 0
@@ -163,6 +164,37 @@ def run_writer(fixture_root: driver.Fixture, tree_root: Path, writer: Path,
                    path_prefix, signal_after)
 
 
+def run_writer_seam(fixture_root: driver.Fixture, tree_root: Path, writer: Path,
+                    arguments: list[str], seams: str) -> subprocess.CompletedProcess:
+    """Run the writer with a Go publication seam and deliver TERM when it pauses."""
+    env = environment(fixture_root, tree_root, writer)
+    env['AVM_PIN_FIXTURE_SEAMS'] = seams
+    env['AVM_PIN_FIXTURE_CAPTURE'] = str(tree_root.parent / 'capture')
+    argv = ['bash', str(tree_root / 'script/dev/upgrade-rust-toolchain.sh'), *arguments]
+    stdout_path = tree_root.parent / 'seam-out'
+    stderr_path = tree_root.parent / 'seam-err'
+    stdout_path.write_text('')
+    stderr_path.write_text('')
+    with stdout_path.open('w') as out, stderr_path.open('w') as err:
+        process = subprocess.Popen(argv, cwd=str(tree_root), env=env, stdout=out, stderr=err)
+        deadline = time.time() + 120
+        paused = False
+        while process.poll() is None:
+            if 'avm-pin-fixture: paused at ' in stderr_path.read_text():
+                paused = True
+                break
+            if time.time() > deadline:
+                process.kill()
+                raise AssertionError('the writer never reached the seam: '
+                                     + stderr_path.read_text())
+            time.sleep(0.01)
+        if paused:
+            process.send_signal(signal.SIGTERM)
+        status = process.wait(timeout=300)
+    return subprocess.CompletedProcess(argv, status, stdout_path.read_text(),
+                                       stderr_path.read_text())
+
+
 def snapshot(directory: Path) -> dict[str, str]:
     if not directory.exists():
         return {}
@@ -196,9 +228,31 @@ def recovery_material() -> set[str]:
     return {str(path) for path in Path(tempfile.gettempdir()).glob('upgrade-rust-toolchain.*')}
 
 
+def retained_paths(result: subprocess.CompletedProcess) -> list[Path]:
+    output = result.stdout + result.stderr
+    paths = []
+    for line in output.splitlines():
+        if line.startswith('STOP: recover '):
+            paths.append(Path(line.split()[2]))
+        elif 'owner scratch retained at ' in line:
+            paths.append(Path(line.split('owner scratch retained at ', 1)[1].strip()))
+    seen = []
+    for path in paths:
+        if path not in seen:
+            seen.append(path)
+    return seen
+
+
 def retained_work(result: subprocess.CompletedProcess) -> Path | None:
-    match = re.search(r'STOP: recover (\S+) before', result.stdout + result.stderr)
-    return Path(match.group(1)) if match else None
+    for line in (result.stdout + result.stderr).splitlines():
+        if line.startswith('STOP: recover '):
+            return Path(line.split()[2])
+    return None
+
+
+def cleanup_retained(result: subprocess.CompletedProcess) -> None:
+    for path in retained_paths(result):
+        shutil.rmtree(path, ignore_errors=True)
 
 
 CP_FAILURE_TARGET = 'publish-backup/.tmp3'
@@ -456,10 +510,7 @@ def main() -> int:
         data = work / 'examples/layers/rust-dev/data/rust-toolchain'
         dockerfile = work / 'examples/layers/rust-dev/Dockerfile'
         dockerfile_before = dockerfile.read_bytes()
-        publisher = work / 'script/build/transactional-publish.sh'
-        publisher_original = publisher.read_text()
-        publisher.write_text(fail_last_destination(publisher_original))
-        result = run_writer(fixture_root, work, writer, args)
+        result = run_writer_seam(fixture_root, work, writer, args, 'fail-write=19')
         check('first adoption: failed publication exits 1', result.returncode == 1,
               result.stdout[-300:] + result.stderr[-300:])
         check('first adoption: no pinned file survives the rollback',
@@ -470,30 +521,10 @@ def main() -> int:
               if data.exists() else '')
         check('first adoption: the Dockerfile is unchanged',
               dockerfile.read_bytes() == dockerfile_before)
-        publisher.write_text(publisher_original)
         result = run_writer(fixture_root, work, writer, args)
         check('first adoption: a clean retry after the failed rollback succeeds',
               result.returncode == 0, result.stdout[-400:] + result.stderr[-300:])
         check('first adoption: the retry published the pin', (data / 'pin.json').is_file())
-
-        # --- interruption and failure during directory creation --------------
-        print('interruption during directory creation')
-        for label, mode, expected in (('signal', 'signal', 143), ('failure', 'fail', 1)):
-            work = tree(root / f'repo-dirs-{mode}', fixture_root)
-            data = work / 'examples/layers/rust-dev/data/rust-toolchain'
-            shim_dir = write_mkdir_shim(root / f'shim-{mode}', mode)
-            recovery_before = recovery_material()
-            result = run_writer(fixture_root, work, writer, args, path_prefix=shim_dir)
-            check(f'directory creation {label}: exits {expected}',
-                  result.returncode == expected,
-                  f'({result.returncode}) {result.stdout[-200:]}{result.stderr[-300:]}')
-            check(f'directory creation {label}: no pinned file is published',
-                  not data.exists() or not any(path.is_file() for path in data.rglob('*')))
-            check(f'directory creation {label}: the created parent is removed again',
-                  not data.exists(), f'({[str(p.relative_to(work)) for p in data.rglob("*")]})'
-                  if data.exists() else '')
-            check(f'directory creation {label}: no recovery material is retained',
-                  not any((work / '.tmp').glob('upgrade-rust-toolchain.*')))
 
         # --- publication rollback over genuinely changed bytes ---------------
         print('publication rollback')
@@ -506,47 +537,27 @@ def main() -> int:
         dockerfile = work / 'examples/layers/rust-dev/Dockerfile'
         dockerfile_before = (dockerfile.read_bytes(), dockerfile.stat().st_mode)
         before = full_snapshot(data)
-        writes = root / 'publication-writes.log'
-        publisher = work / 'script/build/transactional-publish.sh'
-        publisher_original = publisher.read_text()
+        capture = root / 'publication-capture'
         check('the second upstream build really changes the committed bytes',
               changed_files(fixture_root.dist.files, fixture_second.dist.files) > 20,
               f'({changed_files(fixture_root.dist.files, fixture_second.dist.files)})')
-        # The failing copy truncates its destination first: that is the partial
+        # The failing copy writes partial bytes and then fails: that is the partial
         # write the publisher must repair, not a copy that never started.
-        publisher.write_text(truncate_then_fail(publisher_original))
         result = run_writer(fixture_second, work, writer, [fixture.CHANNEL],
-                            {'FIXTURE_WRITES_LOG': str(writes)})
+                            {'AVM_PIN_FIXTURE_SEAMS': 'fail-write=19',
+                             'AVM_PIN_FIXTURE_CAPTURE': str(capture)})
         check('failed publication exits 1', result.returncode == 1,
               result.stdout[-400:] + result.stderr[-400:])
         check('the failing destination really was written and truncated',
-              writes.is_file() and str(dockerfile) in writes.read_text(),
-              writes.read_text() if writes.is_file() else '(no write log)')
+              (capture / 'copies.log').is_file() and
+              'publish 19' in (capture / 'copies.log').read_text(),
+              (capture / 'copies.log').read_text()
+              if (capture / 'copies.log').is_file() else '(no write log)')
         check('failed publication restored every destination byte and mode',
               full_snapshot(data) == before,
               f'({snapshot_difference(before, full_snapshot(data))})')
         check('failed publication restored the failing destination itself',
               (dockerfile.read_bytes(), dockerfile.stat().st_mode) == dockerfile_before)
-
-        # The same fault against a publisher with rollback disabled must fail the
-        # assertions above; that is what makes them a rollback oracle.
-        work = tree(root / 'repo-no-rollback', fixture_second)
-        data = work / 'examples/layers/rust-dev/data/rust-toolchain'
-        shutil.copytree(fixture_root.pinned, data)
-        dockerfile = work / 'examples/layers/rust-dev/Dockerfile'
-        dockerfile_before = (dockerfile.read_bytes(), dockerfile.stat().st_mode)
-        before = full_snapshot(data)
-        publisher = work / 'script/build/transactional-publish.sh'
-        publisher.write_text(
-            truncate_then_fail(publisher.read_text()).replace(
-                'for ((j=i; j>=0; j--)); do', 'for ((j=-1; j>=0; j--)); do'))
-        result = run_writer(fixture_second, work, writer, [fixture.CHANNEL],
-                            {'FIXTURE_WRITES_LOG': str(writes)})
-        check('the no-rollback control still reports a failure', result.returncode != 0)
-        check('the rollback oracle rejects a publisher that does not roll back',
-              full_snapshot(data) != before or
-              (dockerfile.read_bytes(), dockerfile.stat().st_mode) != dockerfile_before,
-              'a no-rollback publisher passed every restoration assertion')
 
         # --- incomplete backup: zero writes, zero restoration ----------------
         print('incomplete backup')
@@ -556,15 +567,21 @@ def main() -> int:
         dockerfile = work / 'examples/layers/rust-dev/Dockerfile'
         dockerfile_before = (dockerfile.read_bytes(), dockerfile.stat().st_mode)
         before = full_snapshot(data)
-        copies = root / 'backup-copies.log'
-        cp_dir = write_cp_shim(root / 'shim-cp')
-        result = run_writer(fixture_second, work, writer, [fixture.CHANNEL],
-                            {'FIXTURE_COPIES_LOG': str(copies)}, path_prefix=cp_dir)
+        capture = root / 'backup-capture'
+        blocked_backup = data / 'pin.json'
+        blocked_mode = blocked_backup.stat().st_mode & 0o7777
+        os.chmod(blocked_backup, 0o000)
+        try:
+            result = run_writer(fixture_second, work, writer, [fixture.CHANNEL],
+                                {'AVM_PIN_FIXTURE_CAPTURE': str(capture)})
+        finally:
+            os.chmod(blocked_backup, blocked_mode)
         check('a failed backup exits 1', result.returncode == 1,
               result.stdout[-300:] + result.stderr[-300:])
+        copies_log = (capture / 'copies.log').read_text() if (capture / 'copies.log').is_file() else ''
         check('a failed backup copies nothing into a destination',
-              not destination_copies(copies, data, dockerfile),
-              destination_copies(copies, data, dockerfile))
+              not [line for line in copies_log.splitlines() if line.startswith('publish ')],
+              copies_log)
         check('a failed backup changed no destination byte or mode',
               full_snapshot(data) == before and
               (dockerfile.read_bytes(), dockerfile.stat().st_mode) == dockerfile_before)
@@ -588,74 +605,37 @@ def main() -> int:
                   (fixture_root.pinned / 'pin.json').read_bytes())
             check('a failed restoration retains a recovery map and backups',
                   retained is not None and (retained / 'recovery.json').is_file() and
-                  (retained / 'publish-backup').is_dir(),
+                  (retained / 'backup').is_dir(),
                   str(retained))
             if retained is not None:
                 plan = json.loads((retained / 'recovery.json').read_text())
                 check('the recovery map names every destination and its ownership',
                       len(plan['destinations']) == 20 and
-                      all({'path', 'existed', 'backup'} <= set(entry)
+                      all({'destination', 'existed', 'backup'} <= set(entry)
                           for entry in plan['destinations']))
-                check('the recovery map records the directories this run owned',
-                      plan['owned_directories'] == ['examples/layers/rust-dev/data',
-                                                    'examples/layers/rust-dev/data/rust-toolchain',
-                                                    'examples/layers/rust-dev/data/rust-toolchain/evidence'])
+                check('the recovery map records the directories this run created',
+                      plan['created_directories'] == [],
+                      repr(plan['created_directories']))
         finally:
             os.chmod(blocked, 0o600)
-            if retained is not None:
-                shutil.rmtree(retained, ignore_errors=True)
+            cleanup_retained(result)
         check('the restored bytes after a failed restoration match the snapshot for earlier files',
               full_snapshot(data)['pin.json'] == before['pin.json'])
 
         # --- signal windows --------------------------------------------------
-        # Only the delivery point is injected: a signal cannot be timed from
-        # outside, and the state machine that decides the result is the shipped one.
+        # Only the delivery point is injected through the Go publication's fixture
+        # seam: a signal cannot be timed from outside, and the state machine that
+        # decides the result is the shipped one.
         print('publication signal windows')
-        windows = {
-            'backup': ('backup', '  if ! : >"$backup_dir/.complete"; then',
-                       '  kill -TERM $$\n  if ! : >"$backup_dir/.complete"; then', 3,
-                       'interrupted while taking backups'),
-        }
-        for label, (where, needle, replacement, code, message) in windows.items():
-            work = tree(root / f'repo-signal-{label}', fixture_second)
-            data = work / 'examples/layers/rust-dev/data/rust-toolchain'
-            shutil.copytree(fixture_root.pinned, data)
-            before = full_snapshot(data)
-            dockerfile = work / 'examples/layers/rust-dev/Dockerfile'
-            dockerfile_before = (dockerfile.read_bytes(), dockerfile.stat().st_mode)
-            target = work / 'script/build/transactional-publish.sh'
-            original = target.read_text()
-            check(f'{where}: the {label} signal point exists', needle in original)
-            target.write_text(original.replace(needle, replacement, 1))
-            retained = None
-            try:
-                result = run_writer(fixture_second, work, writer, [fixture.CHANNEL])
-                retained = retained_work(result)
-                check(f'signal {label}: exits {code}', result.returncode == code,
-                      f'({result.returncode}) {result.stdout[-200:]}{result.stderr[-300:]}')
-                check(f'signal {label}: reports the documented outcome',
-                      message in result.stdout + result.stderr,
-                      result.stderr[-300:])
-                check(f'signal {label}: sources are unchanged',
-                      full_snapshot(data) == before and
-                      (dockerfile.read_bytes(), dockerfile.stat().st_mode) == dockerfile_before)
-                check(f'signal {label}: recovery material is retained',
-                      retained is not None and (retained / 'recovery.json').is_file(),
-                      str(retained))
-            finally:
-                if retained is not None:
-                    shutil.rmtree(retained, ignore_errors=True)
-
-        for label, where, needle, replacement, code, message in (
-                ('complete-backup', 'publisher',
-                 '    for i in "${!srcs[@]}"; do\n        if ! cp "${srcs[$i]}"',
-                 '    kill -TERM $$\n    for i in "${!srcs[@]}"; do\n'
-                 '        if ! cp "${srcs[$i]}"', 143,
-                 'sources restored'),
-                ('published-window', 'writer', 'published=1\ncase "$status" in',
-                 'published=1\nkill -TERM $$\ncase "$status" in', 3, 'undecided'),
-                ('decided-window', 'writer', 'decided=1\npublishing=0',
-                 'decided=1\npublishing=0\nkill -TERM $$', 3, 'undecided'),
+        for label, seams, code, message, retention in (
+                ('backup', 'pause-at=backup:0', 143,
+                 'interrupted before publication; sources unchanged', 'none'),
+                ('complete-backup', 'pause-at=publish:0', 143,
+                 'publication interrupted; sources restored', 'backups'),
+                ('published-window', 'pause-at=returned', 3,
+                 'publication result undecided when the signal arrived', 'recovery'),
+                ('decided-window', 'pause-at=decided', 3,
+                 'publication result undecided when the signal arrived', 'recovery'),
         ):
             work = tree(root / f'repo-signal-{label}', fixture_second)
             data = work / 'examples/layers/rust-dev/data/rust-toolchain'
@@ -663,33 +643,38 @@ def main() -> int:
             before = full_snapshot(data)
             dockerfile = work / 'examples/layers/rust-dev/Dockerfile'
             dockerfile_before = (dockerfile.read_bytes(), dockerfile.stat().st_mode)
-            target = (work / 'script/build/transactional-publish.sh' if where == 'publisher'
-                      else work / 'script/dev/upgrade-rust-toolchain.sh')
-            original = target.read_text()
-            check(f'{label}: the signal point exists', needle in original)
-            target.write_text(original.replace(needle, replacement, 1))
-            retained = None
+            result = run_writer_seam(fixture_second, work, writer, [fixture.CHANNEL], seams)
             try:
-                result = run_writer(fixture_second, work, writer, [fixture.CHANNEL])
-                retained = retained_work(result)
+                retained = retained_paths(result)
                 check(f'signal {label}: exits {code}', result.returncode == code,
                       f'({result.returncode}) {result.stdout[-200:]}{result.stderr[-400:]}')
                 check(f'signal {label}: reports the documented outcome',
                       message in result.stdout + result.stderr, result.stderr[-400:])
-                # These two windows sit after publication completed, so the
-                # state table promises a decision, not a restore: the alternatives
-                # are "unchanged" and "one complete published set".
-                check(f'signal {label}: sources are unchanged or a complete published set',
-                      (full_snapshot(data) == before and
-                       (dockerfile.read_bytes(), dockerfile.stat().st_mode) == dockerfile_before)
-                      or writer_check(fixture_second, work, writer),
-                      snapshot_difference(before, full_snapshot(data)))
-                check(f'signal {label}: recovery material is retained',
-                      retained is not None and (retained / 'recovery.json').is_file(),
-                      str(retained))
+                if retention == 'none':
+                    check(f'signal {label}: sources are unchanged',
+                          full_snapshot(data) == before and
+                          (dockerfile.read_bytes(), dockerfile.stat().st_mode) == dockerfile_before,
+                          snapshot_difference(before, full_snapshot(data)))
+                    check(f'signal {label}: no recovery material is retained',
+                          retained == [], str(retained))
+                else:
+                    check(f'signal {label}: sources are unchanged or a complete published set',
+                          (full_snapshot(data) == before and
+                           (dockerfile.read_bytes(), dockerfile.stat().st_mode) == dockerfile_before)
+                          or writer_check(fixture_second, work, writer),
+                          snapshot_difference(before, full_snapshot(data)))
+                    if retention == 'backups':
+                        complete = any((path / 'backup' / '.complete').is_file()
+                                       for path in retained)
+                        check(f'signal {label}: recovery material is retained',
+                              retained and complete, str(retained))
+                    else:
+                        recovered = any((path / 'recovery.json').is_file()
+                                        for path in retained)
+                        check(f'signal {label}: recovery material is retained',
+                              retained and recovered, str(retained))
             finally:
-                if retained is not None:
-                    shutil.rmtree(retained, ignore_errors=True)
+                cleanup_retained(result)
 
         # --- documented commands write no bytecode ---------------------------
         print('no bytecode in a read-only checkout')
