@@ -15,9 +15,9 @@
 // (internal/goplswriter), and `script/dev/upgrade-gopls.sh` is that verb's launcher;
 // everything this package writes is under the caller's `--out` plus an
 // invocation-owned scratch tree it removes. The Python stager that was this package's
-// host-only oracle for the differentials (script/test/gopls-stage-parity.py,
-// gopls-writer-parity.py) was deleted by #254; both suites now hold the staged trees
-// frozen against this package, and script/test/gopls-closure-maintenance.py drives the
+// host-only oracle for the differentials (script/test/pinsuite/goplsstage,
+// pinsuite/goplswriter) was deleted by #254; both suites now hold the staged trees
+// frozen against this package, and script/test/pinsuite/goplsmaintenance drives the
 // Go writer.
 //
 // # Rule table
@@ -39,7 +39,7 @@
 //	carried review, or a dated one, or a retained proposal      543-565                   TestCarriedReviewIsRetained, TestRenewalNeedsReview
 //	the candidate is written and re-loaded before it is shown   567-575                   TestStageCrossBuildsBothTargets (the re-read itself is unwitnessed defence in depth)
 //	the Dockerfile assertion is rewritten exactly once          213-219                   TestDockerfileAssertion
-//	the summary is the reviewed proposal                       596-692                   gopls-stage-parity.py (stdout, stderr and summary.txt byte for byte)
+//	the summary is the reviewed proposal                       596-692                   pinsuite/goplsstage (stdout, stderr and summary.txt byte for byte)
 //	the scratch tree belongs to this invocation                 317-330                   TestScratchIsRemoved
 //
 // # Limits stated rather than implied

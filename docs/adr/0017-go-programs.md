@@ -141,11 +141,11 @@ tag, not a flag, for the reason D1 gives — the stager's suite drives a
 **A ported reader has two implementations until the Python is deleted.** The
 go-dev example was in that state for its reader (`#249`): `go-dev-helper check`
 shipped in the image and the Python reader it replaced stayed host-only as the
-oracle, compared case by case in `script/test/gopls-closure-parity.py` with floors
+oracle, compared case by case in `script/test/pinsuite/goplsclosure` with floors
 and a case counter, and with each difference declared by name. `verify-installed`
 joined it in `#250`: the image's `--network=none` verifier runs the Go verb, the
 native verifier bundle ships the Linux-target binary instead of a copy of the
-Python reader, and `script/test/gopls-closure-pins.py` ran both readers over the
+Python reader, and `script/test/pinsuite/goplspins` ran both readers over the
 same installation on both targets, with the two defects the Go verb fixes declared
 as divergences and asserted from both sides. Python was the only installer there
 until `#251`, so the layer's apt line carried `python3` until then. `#254` deleted
@@ -768,6 +768,33 @@ carries no such variable and no such flag, which
 the shipped bytes and present in the fixture build's, and the shipped binary ignores the
 variable a fixture run honours. A pause blocks until the delivered signal is recorded
 and never on a timer (#248: the reader owns the atomicity).
+
+**The gopls closure harness is Go (#349).** The five Python suites that drove the
+go-dev layer's reader, installer, stager and writer are now Go packages under
+`script/test/pinsuite`: `goplsclosure` (68 cases in 13 families plus the deletion
+guard), `goplsstage` (13 cases, 7 families, 60 frozen comparisons), `goplspins` (143
+checks in 7 families), `goplsmaintenance` (138 checks in 30 families; 135 in 29 when
+this host has no second Go compiler) and `goplswriter` (31 rows, 38 comparisons, 212
+checks, SC-1 to SC-4). Each runs in the pinsuite aggregate of `contracts.sh` and
+fails a `-run`-filtered invocation unless its acknowledgement variable says the run
+is not a gate, because a floor is a whole-suite property. The fixtures they share
+are `script/test/pinsuite/goplsfixture`: the synthetic module proxy and closure
+builder, the writer repository and signal channel, the read-only tree remover, the
+deletion guard scan, and the feasibility probe as `TestSandboxFeasibility`. The
+gopls Python fixtures under `script/test/fixtures/gopls-closure/` are deleted; the
+two frozen documents remain where they were, because they are the only record of
+the last live comparison and their `VERIFIED_ON`/`VERIFIED_AT`/`FROZEN_TARGET`
+values travel with them.
+
+The OS boundary is `pinsuite/harness/confine.go`, which is exec-only; the suites no
+longer claim its Linux view is an executable allowlist. The shared
+`script/test/fixtures/deletion_guard.py` stays because the Rust toolchain pins suite
+is still Python and imports it; the Go closure guard carries its own table and scan.
+The deletion guard's on-disk absence and tracked-listing absence are now two named
+rules rather than one shared sentence (#349). The go-example harness fixtures
+(`lsp-smoke`, `fake-gopls`, `mutate-closure`, `input-digests`) are Go verbs of
+`avm-test`, so `script/test/go-example.sh` starts no Python fixture; the native
+`go-example.sh` harness keeps its own Python watchdog and canary-runtime probe.
 
 ## Considered options
 

@@ -973,8 +973,8 @@ lsp_smoke_controls() { # SCRATCH LOG
     # The transcript is plain text (content-length framed JSON-RPC), so it is a
     # .log like every other log here, not a .json document.
     run_lsp() { # MODE
-        python3 "$ROOT/$FIXTURES/lsp-smoke.py" --deadline 10 --log "$scratch/lsp-$1-transcript.log" -- \
-            python3 "$ROOT/$FIXTURES/fake-gopls.py" --mode "$1" >>"$out" 2>&1
+        bash "$ROOT/script/dev/avm-test.sh" lsp-smoke --deadline 10 --log "$scratch/lsp-$1-transcript.log" -- \
+            bash "$ROOT/script/dev/avm-test.sh" fake-gopls --mode "$1" >>"$out" 2>&1
     }
     for mode in healthy no-diagnostics wrong-definition corrupt-formatting hang crash; do
         status=0
@@ -1009,7 +1009,7 @@ mutate_closure_controls() { # SCRATCH LOG
     copy=$scratch/mutant-closure
     mkdir -p "$copy"
     cp -R "$ROOT/$EXAMPLE/data/gopls-closure/." "$copy/"
-    python3 "$ROOT/$FIXTURES/mutate-closure.py" --data "$copy" \
+    bash "$ROOT/script/dev/avm-test.sh" mutate-closure --data "$copy" \
         --wrong-zip-h1 'github.com/fatih/camelcase@v1.0.0' >>"$out" 2>&1
     status=0
     build_host_helper
@@ -1349,11 +1349,11 @@ elf_machine_matches() { # BINARY ARCH
 # the dirty count says how many tracked files differ -- not which bytes were
 # built. So the log also records a digest per build input and one over the set.
 input_digests() { # ROOT EXAMPLE -- print "<sha256>  <path>" per input, then the set
-    python3 "$ROOT/$FIXTURES/input_digests.py" "$1" "$2"
+    bash "$ROOT/script/dev/avm-test.sh" input-digests "$1" "$2"
 }
 
 # An independent hasher for the digest control: the harness hashes with the
-# sibling input_digests.py, so the control must not reuse that code. A host with
+# avm-test input-digests verb, so the control must not reuse that code. A host with
 # neither tool is a prerequisite failure, never a silent fallback.
 sha256_file() { # FILE
     if command -v sha256sum >/dev/null 2>&1; then
@@ -1927,7 +1927,7 @@ for identity in 0:0 12345:23456; do
     label=${identity%%:*}
     [ "$label" = 0 ] && label=root
     if run_bounded "lsp-$label" "$LSP_SECONDS" "$LOG_DIR/lsp-$label.log" \
-            python3 "$ROOT/$FIXTURES/lsp-smoke.py" --deadline 60 \
+            bash "$ROOT/script/dev/avm-test.sh" lsp-smoke --deadline 60 \
             --log "$LOG_DIR/lsp-$label-transcript.log" -- \
             "$DOCKER" run -i --rm --network none --label "$LABEL" -u "$identity" \
             --tmpfs /tmp:rw,mode=1777,exec -e HOME=/tmp -e TMPDIR=/tmp \
@@ -2082,7 +2082,7 @@ MUTANT_ROOT="$LOG_DIR/mutant"
 mkdir -p "$MUTANT_ROOT"
 cp -R "$ROOT/$EXAMPLE/." "$MUTANT_ROOT/"
 if run_bounded mutant-mutation "$RUN_SECONDS" "$LOG_DIR/mutant-mutation.log" \
-        python3 "$ROOT/$FIXTURES/mutate-closure.py" --data "$MUTANT_ROOT/data/gopls-closure" \
+        bash "$ROOT/script/dev/avm-test.sh" mutate-closure --data "$MUTANT_ROOT/data/gopls-closure" \
         --wrong-zip-h1 'github.com/fatih/camelcase@v1.0.0'; then
     if run_bounded mutant-offline "$RUN_SECONDS" "$LOG_DIR/mutant-offline.log" \
             "$HOST_HELPER" check "$MUTANT_ROOT/data/gopls-closure" \

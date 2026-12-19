@@ -1,6 +1,6 @@
 package goplsstage
 
-// The staging writer's own witnesses. script/test/gopls-stage-parity.py held this
+// The staging writer's own witnesses. script/test/pinsuite/goplsstage held this
 // writer and the Python stager to each other over the fixture closure and the real
 // release until #254 deleted that stager; these tests hold the rules that a comparison
 // over accepted runs could not see: the refusal before any child, the compiler that is

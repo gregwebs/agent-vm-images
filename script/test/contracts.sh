@@ -183,7 +183,10 @@ if [ "$guard_only" = false ]; then
     # unfiltered: a suite's floor is a whole-suite property, and `-run` there fails
     # unless the suite's own acknowledgement variable says this run is not a gate
     # (AGENT_VM_DSH_VERIFY_ALLOW_PARTIAL_RUN, AGENT_VM_DSHPREPARELOCK_ALLOW_PARTIAL_RUN,
-    # AGENT_VM_DSHUPGRADE_ALLOW_PARTIAL_RUN).
+    # AGENT_VM_DSHUPGRADE_ALLOW_PARTIAL_RUN, AGENT_VM_GOPLS_CLOSURE_ALLOW_PARTIAL_RUN,
+    # AGENT_VM_GOPLS_STAGE_ALLOW_PARTIAL_RUN, AGENT_VM_GOPLS_PINS_ALLOW_PARTIAL_RUN,
+    # AGENT_VM_GOPLS_MAINTENANCE_ALLOW_PARTIAL_RUN,
+    # AGENT_VM_GOPLS_WRITER_ALLOW_PARTIAL_RUN).
     #
     # -timeout 30m: the dsh upgrade suite is serial (it must be: its signal rows are
     # timing-sensitive) and measures 252 s for one rotation and 509 s for -count=2 on
@@ -227,32 +230,19 @@ if [ "$guard_only" = false ]; then
     # programs (`guards.install`, the OS re-exec and its program list).
     python3 script/test/rust-toolchain-pins.py
     python3 script/test/rust-toolchain-maintenance.py
-    # The Go example's gopls closure (#103): the real-go pin/install table and the
-    # maintenance writer's faults. Native Go runs only inside the OS sandbox, and
-    # --go-root is the already selected go1.27.3 root, so nothing downloads a
-    # compiler; both suites refuse any other toolchain.
-    python3 script/test/gopls-closure-pins.py --go-root "$selected_goroot"
-    python3 script/test/gopls-closure-maintenance.py --go-root "$selected_goroot"
-    # The gopls closure reader (#249, one-sided since #254): the layer's own `check`
-    # over the committed bytes and a mutant corpus, in 13 families with their own floors,
-    # plus the deletion guard that holds no copy of the deleted implementations returns.
-    # It builds the host helper with the same flags the layer's stage uses, so it needs no
-    # daemon.
-    python3 script/test/gopls-closure-parity.py
-    # The gopls *staging* writer (#252, one-sided since #254): `avm-pin gopls stage` over
-    # the synthetic fixture closure, held to the values frozen while the comparison was
-    # still live (status, refusal line, every written file's digest and mode, the module
-    # objects asked for). The real-release leg of the same suite needs the reviewed proxy,
-    # so it is `--same-release` and never part of this gate.
-    python3 script/test/gopls-stage-parity.py --go-root "$selected_goroot"
-    # The gopls *writer* (#253 step 7, one-sided since #254): every row of the plan's table
-    # runs `avm-pin gopls-upgrade` through its launcher over a scratch checkout and holds it
-    # to the values frozen while the comparison was still live -- status, classified stream,
-    # every changed path with its mode and digest, the declared TMPDIR entries and R01's
-    # module objects. The shell writer it was compared against is deleted. `-u`: the suite
-    # prints `row N/M` before each row, so a stall names its row instead of hanging
-    # silently, and the row census and the floors are printed on every run.
-    python3 -u script/test/gopls-writer-parity.py --go-root "$selected_goroot"
+    # The Go example's gopls closure (#103, ported from Python in #349): its five
+    # suites are Go packages in the pinsuite aggregate above --
+    # script/test/pinsuite/goplspins (the real-go pin/install table),
+    # goplsmaintenance (the maintenance writer's faults), goplsclosure (the reader
+    # over the committed bytes and a mutant corpus, in 13 families with their own
+    # floors, plus the deletion guard that holds no copy of the deleted
+    # implementations returns), goplsstage (`avm-pin gopls stage` against the frozen
+    # values; the real-release leg is `GOPLS_STAGE_SAME_RELEASE=1` and never part of
+    # this gate), and goplswriter (every row of the writer table against the frozen
+    # values, 212 checks). The Go root is the selected toolchain the test process
+    # already runs under, so nothing downloads a compiler. The shared fixture
+    # machinery and the feasibility probe are script/test/pinsuite/goplsfixture, also
+    # run by that aggregate.
     for suite in agent-versions apt-sources agy-installer claude-installer codex-installer copilot-installer copilot-verify \
         opencode-installer opencode-pnpm-prepare-lock opencode-pnpm-install opencode-pnpm-upgrade \
         opencode-plugins-verify run-pnpm pi-install pi-bridge-install \

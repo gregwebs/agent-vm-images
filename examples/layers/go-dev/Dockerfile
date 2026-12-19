@@ -69,7 +69,7 @@ ARG BASE_IMAGE=ghcr.io/gregwebs/agent-vm-standard@sha256:04701db70ef6c2c75078ca3
 #
 # The host check in `script/test/example-layers.sh` (the same module, built with the
 # same flags, over the same data the image mounts) and the parity suite
-# (`script/test/gopls-closure-parity.py`, this reader over the committed bytes and a
+# (`script/test/pinsuite/goplsclosure`, this reader over the committed bytes and a
 # mutant corpus) bind the reader's *behaviour*, not its source: they fail when the
 # rules or their verdicts change, and they stay green for an edit that changes
 # neither. Binding source bytes for a product image is #233's

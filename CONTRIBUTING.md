@@ -162,10 +162,9 @@ bash script/dev/upgrade-gopls.sh v0.23.0 \
   --review-determination YYYY-MM-DD --reviewer NAME   # the day a human reviewed it
 bash script/dev/upgrade-gopls.sh v0.23.0    # expected: unchanged
 bash script/dev/upgrade-gopls.sh --check    # offline verification
-python3 script/test/gopls-closure-pins.py --go-root /abs/native/go1.27.3
-python3 script/test/gopls-closure-maintenance.py --go-root /abs/native/go1.27.3
-python3 script/test/gopls-stage-parity.py --go-root /abs/native/go1.27.3 \
-  --same-release                                     # the real release, frozen trees
+go test -count=1 ./script/test/pinsuite/goplspins
+go test -count=1 ./script/test/pinsuite/goplsmaintenance
+GOPLS_STAGE_SAME_RELEASE=1 go test -count=1 ./script/test/pinsuite/goplsstage   # the real release, frozen trees
 bash script/test/example-layers.sh --self-test
 bash script/test/go-example.sh --self-test           # harness controls, no daemon
 ```
@@ -190,9 +189,9 @@ Prerequisites: host `go` >= 1.24 and network access; the writer re-runs the stag
 with the layer's pinned Go (`GOTOOLCHAIN=go<GO_VERSION>`, asserted), so `--go` is
 never a free choice. No Python is involved in a writer run. The staging rules are
 the layer's own `closure` package, which the image compiles too, so the maintainer's
-writer and the image's installer cannot disagree; `script/test/gopls-stage-parity.py`
+writer and the image's installer cannot disagree; `script/test/pinsuite/goplsstage`
 held the Go staging verb and the Python stager (a host-only oracle until #254 deleted
-it) to each other over the synthetic fixture, and `--same-release` repeats that
+it) to each other over the synthetic fixture, and `GOPLS_STAGE_SAME_RELEASE=1` repeats that
 comparison on the reviewed release with the real proxy. The staged trees are frozen in
 `frozen-stage.json`, recorded on the last date both programs existed. The run regenerates the module graph
 and sums through the checksum database, cross-builds both Linux targets from the

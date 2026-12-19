@@ -15,7 +15,7 @@ import (
 // deletion mutation that leaves the suite green is a rule without a witness. The
 // Python column below is the *historical* reader #254 deleted: the line ranges are
 // that file's, and its verdicts on the same mutants are frozen in
-// script/test/gopls-closure-parity.py, which is now a one-sided table over this
+// script/test/pinsuite/goplsclosure, which is now a one-sided table over this
 // reader.
 //
 //	rule                                               Python                          test

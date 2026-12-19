@@ -49,7 +49,7 @@ Commit the selection, then let one deep helper compile from it.
   gone because `install` owns the same pre-fetch check over the same five committed
   files. The Python reader was a **host-only oracle** until #254 deleted it: nothing
   in the layer mounted it, the layer installs no interpreter, and its differences from
-  the Go reader were recorded per case in `script/test/gopls-closure-parity.py` — where
+  the Go reader were recorded per case in `script/test/pinsuite/goplsclosure` — where
   the defects the Go reader fixes (#188 G3) are still listed as the cases that witness
   them. After #254 that suite is a one-sided table over the Go reader, frozen on the
   last date the two were compared.
@@ -90,7 +90,7 @@ Commit the selection, then let one deep helper compile from it.
   root with `go env`, and compares the binary's own build info with the reviewed
   selection and Linux target settings. The verifier runs it under
   `--network=none`; while the Python reader lived it was the oracle on the host for
-  the installed state too, compared per case in `script/test/gopls-closure-pins.py`, and
+  the installed state too, compared per case in `script/test/pinsuite/goplspins`, and
   the two defects this verb owns (a mode compared with its special bits, and the notice
   file's mode) were declared divergences with both verdicts asserted; the strict
   build-info decoder added a third and a fourth (a duplicate key whose value agrees, a
@@ -127,7 +127,7 @@ Commit the selection, then let one deep helper compile from it.
   temporary file, and withdraws **only** the paths and directories that invocation
   created — so a same-target retry after a late failure succeeds where the Python
   installer's leftover `share/gopls` made its own preflight refuse. Both of those were
-  declared divergences with both verdicts asserted in `script/test/gopls-closure-pins.py`
+  declared divergences with both verdicts asserted in `script/test/pinsuite/goplspins`
   until #254 deleted that installer.
 
   Destination ownership is exclusive, not merely preflighted: the binary is hard-linked
@@ -180,8 +180,8 @@ Commit the selection, then let one deep helper compile from it.
   replaced the stager with `avm-pin gopls stage`, which resolves through the layer's
   own `closure` package and compiles both Linux targets through the image's
   `install.Build`; while both engines ran,
-  `script/test/gopls-stage-parity.py` compared them over the synthetic fixture (status,
-  stdout/stderr, and every written file's bytes and mode) and, with `--same-release`,
+  `script/test/pinsuite/goplsstage` compared them over the synthetic fixture (status,
+  stdout/stderr, and every written file's bytes and mode) and, with `GOPLS_STAGE_SAME_RELEASE=1`,
   over the reviewed `v0.23.0` with the real proxy. That run reproduced all six committed
   paths byte for byte from the Go writer, including `pin.json`, so the record's renderer
   (Go's JSON encoder with HTML escaping off) was held to the Python `json.dumps(indent=2)`
@@ -190,7 +190,7 @@ Commit the selection, then let one deep helper compile from it.
   unchanged: the writer's own resolution commands stay out of the layer, and the Python
   stager's `check`/`current`/`compare` were thin projections over the same loader.
   #254 deleted that stager and the shell writer with it; the staged trees are frozen in
-  `frozen-stage.json` and `script/test/gopls-closure-maintenance.py` drives the Go
+  `frozen-stage.json` and `script/test/pinsuite/goplsmaintenance` drives the Go
   writer.
   The stager regenerates the graph and sums with the layer's **pinned Go**
   (`GOTOOLCHAIN=go<GO_VERSION>`, asserted via `go env GOVERSION`), fetches and
@@ -382,10 +382,10 @@ not claim.
 Hermetic, real `go`, inside the unchanged OS network boundary:
 
 ```sh
-python3 script/test/gopls-closure-pins.py --go-root /abs/native/go1.27.3   # both installers, loopback
+go test -count=1 ./script/test/pinsuite/goplspins   # both installers, loopback
 
-python3 script/test/gopls-closure-maintenance.py --go-root /abs/native/go1.27.3
-python3 script/test/fixtures/gopls-closure/sandbox-feasibility.py --go-root /abs/native/go1.27.3
+go test -count=1 ./script/test/pinsuite/goplsmaintenance
+go test -count=1 ./script/test/pinsuite/goplsfixture -run TestSandboxFeasibility
 ```
 
 Static: `bash script/test/example-layers.sh` and

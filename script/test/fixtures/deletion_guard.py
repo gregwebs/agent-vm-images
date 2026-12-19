@@ -2,7 +2,7 @@
 """The shared deletion guard: the deleted implementations are absent and unnamed.
 
 Two suites need the same three mechanisms — the Rust toolchain's deleted oracle
-(``rust-toolchain-pins.py``) and the gopls closure's (``gopls-closure-parity.py``,
+(``rust-toolchain-pins.py``) and the gopls closure's (``pinsuite/goplsclosure``,
 which is where #254's seven deleted files are checked). This module is the one
 implementation of them, so a rule cannot be fixed in one table and left wrong in the
 other:

@@ -593,8 +593,8 @@ mounts, `--network=none` on the verifier, exactly one `ENV GOTOOLCHAIN=local`, t
 absence of any other `GO*` policy ENV, and banned unpinned-install /
 graph-regeneration / checksum-bypass tokens — by `script/test/example-layers.sh`.
 Hermetic behaviour on a pinned native Go:
-`python3 script/test/gopls-closure-pins.py --go-root PATH` and
-`python3 script/test/gopls-closure-maintenance.py --go-root PATH`. Native
+`go test -count=1 ./script/test/pinsuite/goplspins` and
+`go test -count=1 ./script/test/pinsuite/goplsmaintenance`. Native
 evidence: `bash script/test/go-example.sh --platform linux/arm64|linux/amd64
 --no-cache` on a native daemon, including a real LSP session and a hard
 content-replacement negative.

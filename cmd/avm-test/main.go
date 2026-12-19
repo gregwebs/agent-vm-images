@@ -37,6 +37,7 @@ import (
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/agy"
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/claude"
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/codex"
+	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/goexample"
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
 )
 
@@ -47,6 +48,10 @@ type arguments struct {
 	Elf                   *elfCommand                   `arg:"subcommand:elf" help:"write one ELF-shaped blob for a fixture payload"`
 	Closure               *closureCommand               `arg:"subcommand:closure" help:"write one consistent Claude closure"`
 	TwoPrimaries          *twoPrimariesCommand          `arg:"subcommand:two-primaries" help:"concatenate two armored public keys into one file"`
+	InputDigests          *inputDigestsCommand          `arg:"subcommand:input-digests" help:"print the digests of the go-dev layer's build inputs"`
+	MutateClosure         *mutateClosureCommand         `arg:"subcommand:mutate-closure" help:"rewrite one committed gopls-closure record coherently"`
+	LspSmoke              *lspSmokeCommand              `arg:"subcommand:lsp-smoke" help:"drive an editor-facing LSP session against a command"`
+	FakeGopls             *fakeGoplsCommand             `arg:"subcommand:fake-gopls" help:"serve the deliberately unreliable LSP fixture"`
 }
 
 func (arguments) Description() string {
@@ -125,6 +130,44 @@ func (twoPrimariesCommand) Description() string {
 	return "Concatenate two armored public keys into one key file."
 }
 
+type inputDigestsCommand struct {
+	Root    string `arg:"positional,required" placeholder:"ROOT" help:"the repository root"`
+	Example string `arg:"positional,required" placeholder:"EXAMPLE" help:"the example layer relative to root"`
+}
+
+func (inputDigestsCommand) Description() string {
+	return "Print one input digest per go-dev build input, then one over the set."
+}
+
+type mutateClosureCommand struct {
+	Data       string `arg:"--data,required" placeholder:"DIR" help:"the committed gopls-closure directory to mutate"`
+	WrongZipH1 string `arg:"--wrong-zip-h1,required" placeholder:"MODULE@VERSION" help:"the module version whose zip h1 is replaced"`
+}
+
+func (mutateClosureCommand) Description() string {
+	return "Rewrite one committed gopls-closure record so a build reaches Go's checksum."
+}
+
+type lspSmokeCommand struct {
+	Project  string   `arg:"--project" placeholder:"DIR" help:"the fixture project (default: the checkout's go-example project)"`
+	Log      string   `arg:"--log" placeholder:"FILE" help:"the LSP transcript to write"`
+	Deadline *float64 `arg:"--deadline" placeholder:"SECONDS" help:"per-request deadline in seconds (default 60)"`
+	Command  []string `arg:"positional" help:"the command that speaks LSP, after --"`
+}
+
+func (lspSmokeCommand) Description() string {
+	return "Drive a real editor-facing LSP session against a command that speaks LSP."
+}
+
+type fakeGoplsCommand struct {
+	Mode    string `arg:"--mode,required" placeholder:"MODE" help:"healthy|no-diagnostics|wrong-definition|corrupt-formatting|hang|crash"`
+	Project string `arg:"--project" placeholder:"DIR" help:"the fixture project (default: the checkout's go-example project)"`
+}
+
+func (fakeGoplsCommand) Description() string {
+	return "Serve one deliberately unreliable LSP fixture."
+}
+
 func main() {
 	os.Exit(run(os.Args[1:]))
 }
@@ -158,6 +201,30 @@ func run(argv []string) int {
 		return runClosure(*parsed.Closure)
 	case parsed.TwoPrimaries != nil:
 		return runTwoPrimaries(*parsed.TwoPrimaries)
+	case parsed.InputDigests != nil:
+		return goexample.InputDigests(parsed.InputDigests.Root, parsed.InputDigests.Example, os.Stdout, os.Stderr)
+	case parsed.MutateClosure != nil:
+		return goexample.MutateClosure(parsed.MutateClosure.Data, parsed.MutateClosure.WrongZipH1, os.Stdout, os.Stderr)
+	case parsed.LspSmoke != nil:
+		command := parsed.LspSmoke.Command
+		if len(command) > 0 && command[0] == "--" {
+			command = command[1:]
+		}
+		project := parsed.LspSmoke.Project
+		if project == "" {
+			project = defaultExampleProject()
+		}
+		deadline := 60.0
+		if parsed.LspSmoke.Deadline != nil {
+			deadline = *parsed.LspSmoke.Deadline
+		}
+		return goexample.RunLspSmoke(project, parsed.LspSmoke.Log, deadline, command, os.Stdout, os.Stderr)
+	case parsed.FakeGopls != nil:
+		project := parsed.FakeGopls.Project
+		if project == "" {
+			project = defaultExampleProject()
+		}
+		return goexample.RunFakeGopls(parsed.FakeGopls.Mode, project, os.Stdin, os.Stdout, os.Stderr)
 	}
 	parser.WriteHelp(os.Stderr)
 	return 2
@@ -448,4 +515,17 @@ func emit(build func(harness.Reporter) string) int {
 	}
 	fmt.Print(summary)
 	return 0
+}
+
+func defaultExampleProject() string {
+	if exe, err := os.Executable(); err == nil {
+		candidate := filepath.Join(filepath.Dir(filepath.Dir(exe)), "script", "test", "fixtures", "go-example", "project")
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			return candidate
+		}
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		return goexample.DefaultProject(cwd)
+	}
+	return "script/test/fixtures/go-example/project"
 }
