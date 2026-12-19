@@ -680,7 +680,7 @@ tracked base files ─────host generator───────► images/
   byte-sorted, no header and no self entry. New files must be `git add`ed before
   they can be listed. The **identity** is `sha256:` plus the SHA-256 of the
   manifest bytes.
-- `script/build/base-inputs.sh` is the only writer: `inputs`, `--check`,
+- `script/build/base-inputs.sh` (over `avm-pin base-inputs`) is the only writer: `inputs`, `--check`,
   `--write` and an internal `--stage TREE OUT`. No image build can regenerate it.
   `--check` and `--write` hash the *worktree* under `images/` on purpose, so they
   publish exactly the bytes a local build would read; the tracked set still comes
@@ -879,10 +879,10 @@ bash script/dev/refresh-parent-pins.sh golang-builder
 bash script/dev/refresh-parent-pins.sh standard-release X.Y.Z
 ```
 
-Prerequisites on that host: Docker with a reachable Linux daemon and buildx,
-`python3`, `git`, GNU coreutils (`sha256sum`), `diff`, `jq`, and `gh` with
-`attestation verify` (tested 2.97.0). `gh` needs no login — parent attestations
-are verified anonymously.
+Prerequisites on that host: Go (the wrapper builds `avm-pin`), Docker with a
+reachable Linux daemon and buildx, `git`, GNU coreutils (`sha256sum`), `diff`,
+`jq`, and `gh` with `attestation verify` (tested 2.97.0). `gh` needs no login —
+parent attestations are verified anonymously.
 
 It resolves against the live registries, authenticates the release metadata,
 stages complete candidate copies, prints the proposal (old/new references,
@@ -926,7 +926,7 @@ bash script/test/parent-identity.sh agent-vm-base:local --platform linux/arm64
 fails when the example layer's builder `FROM` is not that tag at the recorded
 digest. A Go toolchain change is a coordinated change of `go.mod`, this
 inventory and the recipes, not a side effect of a refresh. Changing the
-Debian release in `script/dev/parent_pins.py` is likewise a reviewed source
+Debian release in `internal/parentpins/model.go` is likewise a reviewed source
 change.
 
 ## Work still owned elsewhere

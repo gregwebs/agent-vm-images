@@ -49,7 +49,7 @@ one.
 reviewed `BUILD_CA_SHA256`, installs the certificate, and records the hash in
 the image and in a label the public release refuses. The only writer
 of the pins and the baseline is
-`script/dev/refresh-parent-pins.sh` (with `script/dev/parent_pins.py`), which
+`script/dev/refresh-parent-pins.sh` over `avm-pin refresh-parent-pins` (with the staging rules in `internal/parentpins`), which
 refuses CI execution; builds and the isolated release entrypoints only read them.
 `images/Dockerfile:20` and the four `examples/layers/*` `ARG BASE_IMAGE`
 declarations must name the pinned references literally. Policy, exceptions and
@@ -136,7 +136,7 @@ whole directories (`images/tools/pi/`), the shared filesystem module
 sources and the composed `recipe-contract` directory. The new
 `images/tools/pi/prepare-project.py` is the single owning preparation driver for
 a changed or refreshed Pi/extension selection, and the maintainer-only
-`script/dev/adopt-pi-bridge-pnpm.py` is the initial adoption driver that reads
+`script/dev/adopt-pi-bridge-pnpm.sh` (`avm-pin adopt-pi-bridge-pnpm`) is the initial adoption driver that reads
 the fixed reviewed baseline git objects and never runs from an ordinary
 preparation. Historical transfer entries below are historical, not current
 install instructions. See [runtime defaults](node-package-defaults.md),
@@ -183,7 +183,7 @@ READMEs may be adapted to their new owner):
   frozen validation, four-input publication)
 - `images/tools/pi/check-installed-bytes.mjs`, `check-runtime.mjs` — added in
   #52, build-only
-- `script/dev/adopt-pi-bridge-pnpm.py` — added in #52, maintainer-only initial
+- `script/dev/adopt-pi-bridge-pnpm.sh` — added in #52, maintainer-only initial
   adoption from the fixed reviewed baseline; never a runtime or build caller
 - `images/tools/pi/seed-claude-bridge-config.sh`
 - `images/tools/pi/README.md`

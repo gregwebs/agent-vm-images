@@ -801,6 +801,10 @@ scales only the resource caps for tiny OCI interface fixtures; shipped builds
 carry the real caps and no fixture seam. The remaining Python release harness
 stays as the interface oracle and is tracked by [#386](https://github.com/gregwebs/agent-vm-images/issues/386), blocked by #190.
 
+**The remaining maintainer programs are Go (#191).** `base-inputs`, the parent-pin resolver and refresher, `agent-versions`, the Chrome MCP updater, the Rust toolchain writer and `adopt-pi-bridge-pnpm` are now subcommands of `avm-pin` over `internal/baseinputs`, `internal/parentpins`, `internal/agentversions`, `internal/chromemcp`, `internal/rustupgrade` and a thin dispatch in `cmd/avm-pin`. The stable `.sh` paths (`script/build/base-inputs.sh`, `script/dev/refresh-parent-pins.sh`, `script/dev/upgrade-chrome-devtools-mcp.sh`, `script/dev/upgrade-rust-toolchain.sh`, `script/build/agent-versions.sh` and `script/dev/adopt-pi-bridge-pnpm.sh`) stay as thin locators, and `script/dev/parent_pins.py` and `script/dev/adopt-pi-bridge-pnpm.py` are deleted.
+
+The four remaining shell-engine consumers moved to `internal/publication`: `internal/publication/consumers_test.go` now holds an empty reviewed consumer set, and the shell engine remains only for its own harness. The two staging writers keep their suite-only publication faults in the `example_fixture` build, and the parent-pin fixture retains a fixture-only stager command so the defensive output validation rows still drive a hostile stager. The in-process Python parser/policy tables were removed with the Python module and replaced by Go tests in `internal/parentpins/model_test.go`; the remaining external harnesses stay as the interface oracle and are tracked by the harness follow-up [#388](https://github.com/gregwebs/agent-vm-images/issues/388), blocked by #191.
+
 **The gopls closure harness is Go (#349).** The five Python suites that drove the
 go-dev layer's reader, installer, stager and writer are now Go packages under
 `script/test/pinsuite`: `goplsclosure` (68 cases in 13 families plus the deletion

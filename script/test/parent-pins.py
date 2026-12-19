@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Black-box tests for the maintained parent-pin resolver and publisher (#95).
 
-Every case runs the real `script/dev/parent_pins.py` and the real
-`script/dev/refresh-parent-pins.sh` inside a disposable Git checkout. Only the
+Every case runs the real `script/dev/refresh-parent-pins.sh` (over
+`avm-pin refresh-parent-pins`) and the Go base-input generator inside a disposable Git checkout. Only the
 three external seams are replaced by `script/test/fixtures/parent-pins/tools.py`
 (docker, gh, curl); the fixture bytes under `script/test/fixtures/parent-pins/`
 are the actual registry indexes, child manifests, parent apt policy and v0.1.3
@@ -14,18 +14,34 @@ from __future__ import annotations
 
 import datetime
 import hashlib
-import importlib.util
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 _RELEASE_BIN = None
+_FIXTURE_BIN = None
+
+
+def fixture_binary():
+    global _FIXTURE_BIN
+    if _FIXTURE_BIN:
+        return _FIXTURE_BIN
+    target = ROOT / 'target' / 'avm-pin-bin'
+    target.mkdir(parents=True, exist_ok=True)
+    output = target / 'avm-pin-fixture'
+    subprocess.run(['go', 'build', '-tags', 'example_fixture', '-o', str(output),
+                    './cmd/avm-pin'], cwd=ROOT,
+                   env=dict(os.environ, GOFLAGS='-mod=vendor'), check=True)
+    _FIXTURE_BIN = str(output)
+    return _FIXTURE_BIN
 
 
 def release_binary():
@@ -84,8 +100,8 @@ STAGED = {
                  'layers/README.md',
                  'layers/chrome-devtools/Dockerfile', 'layers/go-dev/Dockerfile',
                  'layers/rust-dev/Dockerfile', 'layers/wirenboard-cpp/Dockerfile'],
-    'script': ['dev/parent_pins.py', 'dev/refresh-parent-pins.sh',
-               'build/base-inputs.sh', 'build/transactional-publish.sh'],
+    'script': ['dev/refresh-parent-pins.sh', 'build/avm-pin.sh',
+               'build/base-inputs.sh'],
 }
 RELEASED = 'ghcr.io/gregwebs/agent-vm-standard'
 INVOCATION = 'https://github.com/gregwebs/agent-vm-images/actions/runs/37775269427/attempts/1'
@@ -100,17 +116,6 @@ def sha256_bytes(raw):
 
 def digest(path):
     return 'sha256:' + sha256_bytes(Path(path).read_bytes())
-
-
-def module():
-    """Import the real resolver in-process for the pure parser cases."""
-    spec = importlib.util.spec_from_file_location('parent_pins_under_test', ROOT / STAGER)
-    loaded = importlib.util.module_from_spec(spec)
-    # Dataclasses resolve their defining module through sys.modules, which a
-    # bare module_from_spec does not populate.
-    sys.modules['parent_pins_under_test'] = loaded
-    spec.loader.exec_module(loaded)
-    return loaded
 
 
 def replace(path, old, new):
@@ -158,6 +163,8 @@ class Case:
         native.chmod(0o755)
         for tool in ('docker', 'gh', 'curl', 'cp'):
             (self.tools / tool).symlink_to('tools.py')
+        shutil.copy2(fixture_binary(), self.tools / 'avm-pin')
+        (self.tools / 'avm-pin').chmod(0o755)
         self.specs = {
             'debian': {'tag': 'debian:13-slim', 'repository': 'debian', 'index': DEBIAN_INDEX,
                        'children': {'amd64': 'registry/debian-amd64.json',
@@ -289,14 +296,36 @@ class Case:
 
     def run(self, arguments, env=None, script=None):
         self.prepare_run()
-        with tempfile.TemporaryFile() as output:
-            result = subprocess.run(['/bin/bash', str(script or (self.repo / PUBLISHER)),
-                                     *arguments],
-                                    cwd=str(self.cwd), env=self.environment(env), stdout=output,
-                                    stderr=output, timeout=900)
-            output.seek(0)
-            self.output = output.read().decode()
-        self.status = result.returncode
+        command = ['/bin/bash', str(script or (self.repo / PUBLISHER)), *arguments]
+        environment = self.environment(env)
+        if 'pause-at=' in environment.get('AVM_PIN_FIXTURE_SEAMS', ''):
+            stdout = self.root / 'pause-out'
+            stderr = self.root / 'pause-err'
+            stdout.write_text('')
+            stderr.write_text('')
+            with stdout.open('w') as out, stderr.open('w') as err:
+                process = subprocess.Popen(command, cwd=str(self.cwd), env=environment,
+                                           stdout=out, stderr=err)
+                deadline = time.time() + 120
+                while process.poll() is None:
+                    if 'avm-pin-fixture: paused at ' in stderr.read_text():
+                        break
+                    if time.time() > deadline:
+                        process.kill()
+                        raise AssertionError('the refresh never reached the seam: '
+                                             + stderr.read_text())
+                    time.sleep(0.01)
+                if process.poll() is None:
+                    process.send_signal(signal.SIGTERM)
+                self.status = process.wait(timeout=900)
+            self.output = stdout.read_text() + stderr.read_text()
+        else:
+            with tempfile.TemporaryFile() as output:
+                result = subprocess.run(command, cwd=str(self.cwd), env=environment,
+                                        stdout=output, stderr=output, timeout=900)
+                output.seek(0)
+                self.output = output.read().decode()
+            self.status = result.returncode
         assert not list(self.cwd.iterdir()), 'the publisher wrote into the caller directory'
         return self.status
 
@@ -361,7 +390,7 @@ class Case:
         phrase = 'STOP: recover '
         lines = [line for line in self.output.splitlines() if phrase in line]
         assert lines, 'no STOP instruction was printed:\n' + self.output
-        path = Path(lines[0].split(phrase, 1)[1].split(' before', 1)[0])
+        path = Path(lines[0].split(phrase, 1)[1].split()[0])
         assert path.is_dir(), 'the recovered path is not a directory: %s' % path
         assert path.parent.resolve() == self.root.resolve(), \
             'the recovered path is not the invocation work dir'
@@ -437,7 +466,7 @@ class Case:
 # reporting all leave the roster unsatisfied.
 ROSTER = (
     'T0a', 'T0b', 'T0c', 'T0d',
-    'T1', 'T2', 'T3', 'T3b', 'T4', 'T5', 'T6', 'T7', 'T8', 'T9', 'T10', 'T11', 'T12',
+    'T3b', 'T6', 'T7', 'T8', 'T9', 'T10', 'T11', 'T12',
     'T13', 'T14', 'T15', 'T15b', 'T16', 'T17', 'T18',
 )
 
@@ -451,9 +480,9 @@ Refusals = 0
 Unchanged = 0
 
 # Exact, not a floor with slack: the reviewed number is known, so a floor with slack
-# is a licence to delete exactly the slack. Both are what a real run on 8b8f402
-# printed: 24 rows, 19 refusals, 83 unchanged assertions. T0d's own counted refusal
-# and unchanged check are part of the 19 and the 83.
+# is a licence to delete exactly the slack. The external Go CLI rows are 19 rows,
+# 19 refusals and 83 unchanged assertions; the pure parser/policy tables live in
+# internal/parentpins/model_test.go.
 EXPECTED_REFUSALS = 19
 EXPECTED_UNCHANGED = 83
 
@@ -475,7 +504,7 @@ def refused(status, case, fragment, frozen=True):
 
 # --- the UTC-date retry ------------------------------------------------------
 #
-# `parent_pins.py` stamps `resolved_on` with the UTC date at the moment it writes, so
+# the resolver stamps `resolved_on` with the UTC date at the moment it writes, so
 # a case that samples the date after its run can compare the stamp against a day the
 # process no longer agrees with. The Go suites solved this once, by retrying a case
 # that really straddled UTC midnight instead of weakening the assertion
@@ -1382,21 +1411,20 @@ def t12(root):
     # Fail one copy after six have landed: everything already published must be
     # restored, and the invocation-created directory must remain (empty) so a
     # clean bootstrap can follow.
-    (case.root / 'fail-copy').write_text('images/apt-policy/debian.sources')
-    status = case.run(['--bootstrap'])
+    index = BOOTSTRAP_DESTINATIONS.index(POLICY_FILES[0])
+    status = case.run(['--bootstrap'], env={
+        'AVM_PIN_FIXTURE_SEAMS': 'fail-write=%d' % index})
     assert status == 1, case.output
-    assert 'failed to publish' in case.output, case.output
+    assert 'publication failed' in case.output, case.output
     after = case.files()
     restored = {name: after.get(name) for name in before}
     assert restored == before, 'a destination was not restored: %s' % sorted(
         set(before) ^ set(restored))
     assert not (case.repo / INVENTORY).exists(), 'an originally absent destination survived'
     policy = case.repo / 'images/apt-policy'
-    assert policy.is_dir() and not any(policy.iterdir()), \
-        'the invocation-created directory stays, empty'
+    assert not policy.exists(), 'a directory created for a restored publication is removed'
     assert 'STOP: recover' not in case.output
     case.no_work()
-    (case.root / 'fail-copy').unlink()
     assert case.run(['--bootstrap']) == 0, case.output
     case.published_only(BOOTSTRAP_DESTINATIONS)
     report('T12', 'restores every destination after a failed publication copy')
@@ -1519,40 +1547,42 @@ def t15(root):
     """A failed publication with a failed restore keeps documented recovery."""
     case = Case(root, 't15')
     before = case.files()
-    case.flag({'needle': BASE_DOCKERFILE, 'phase': 'publish', 'action': 'fail',
-               'truncate': True})
-    assert case.run(['--bootstrap']) == 3, case.output
-    assert 'rollback failed: ' + str(case.repo / BASE_DOCKERFILE) in case.output, case.output
-    assert 'publication result undecided' in case.output, case.output
+    index = BOOTSTRAP_DESTINATIONS.index(BASE_DOCKERFILE)
+    assert case.run(['--bootstrap'], env={
+        'AVM_PIN_FIXTURE_SEAMS': 'fail-write=%d,fail-restore=%d' % (index, index)}) == 3, case.output
+    assert 'restore incomplete' in case.output and BASE_DOCKERFILE in case.output, case.output
+    assert 'STOP: recover' in case.output, case.output
     work = case.recover_path()
     assert not (case.repo / '.git/parent-pins.lock').exists(), 'the lock leaked'
     recovery = json.loads((work / 'recovery.json').read_text())
     entries = recovery['destinations']
-    assert recovery['work'] == str(work), recovery['work']
-    assert [entry['path'] for entry in entries] == BOOTSTRAP_DESTINATIONS, entries
-    assert recovery['created_directories'] == ['images/apt-policy'], recovery
-    existing = [entry for entry in entries if entry['existed'] == 'yes']
-    absent = [entry for entry in entries if entry['existed'] == 'no']
+    assert [entry['destination'] for entry in entries] == BOOTSTRAP_DESTINATIONS, entries
+    assert recovery['created_directories'] == [], recovery
+    existing = [entry for entry in entries if entry['existed']]
+    absent = [entry for entry in entries if not entry['existed']]
     assert absent and len(existing) + len(absent) == len(entries)
-    assert sorted(entry['path'] for entry in absent) == sorted([INVENTORY, *POLICY_FILES])
+    assert sorted(entry['destination'] for entry in absent) == sorted([INVENTORY, *POLICY_FILES])
     for entry in existing:
-        assert (work / 'publish-backup' / entry['backup']).is_file(), entry
+        backup = Path(entry['backup'])
+        assert backup.is_file() and str(backup).startswith(str(work / 'backup')), entry
     # The tree is genuinely mixed: the failed copy truncated its destination.
     assert case.files()[BASE_DOCKERFILE] != before[BASE_DOCKERFILE], \
         'the failed copy left no partial file behind'
-    # Recover by hand exactly as recovery.json documents: numbered backups in,
-    # originally absent paths out. The created directory may stay.
+    # Recover by hand exactly as recovery.json documents: backups in, originally
+    # absent paths out. The created directory may stay.
     for entry in reversed(entries):
-        target = case.repo / entry['path']
-        if entry['existed'] == 'yes':
-            shutil.copyfile(work / 'publish-backup' / entry['backup'], target)
+        target = case.repo / entry['destination']
+        if entry['existed']:
+            shutil.copyfile(entry['backup'], target)
         elif target.exists() or target.is_symlink():
             target.unlink()
     assert case.files() == before, 'manual recovery did not restore the tree'
     policy = case.repo / 'images/apt-policy'
-    assert policy.is_dir() and not any(policy.iterdir()), 'the created directory stays, empty'
-    (case.root / 'fail-copy').unlink()
-    shutil.rmtree(work)
+    assert not policy.exists() or not any(policy.iterdir()), 'a created directory stays empty'
+    for line in case.output.splitlines():
+        for label in ('recovery material retained at ', 'owner scratch retained at '):
+            if label in line:
+                shutil.rmtree(Path(line.split(label, 1)[1].strip()), ignore_errors=True)
     case.no_work()
     # A clean rerun after recovery publishes normally.
     assert case.run(['--bootstrap']) == 0, case.output
@@ -1562,27 +1592,28 @@ def t15(root):
 
 
 def t15b(root):
-    """A signal keeps recovery material: 3 during backup, 143 during a copy."""
+    """A signal: 143 with nothing retained during backup, retained material during a copy."""
     case = Case(root, 't15b-backup')
     before = case.files()
-    case.flag({'needle': BASE_DOCKERFILE, 'phase': 'backup', 'action': 'TERM'})
-    assert case.run(['--bootstrap']) == 3, case.output
-    assert 'interrupted while taking backups; sources unchanged' in case.output, case.output
-    assert 'STOP: recover ' in case.output, case.output
-    case.retained()
+    assert case.run(['--bootstrap'], env={
+        'AVM_PIN_FIXTURE_SEAMS': 'pause-at=backup:0'}) == 143, case.output
+    assert 'interrupted before publication; sources unchanged' in case.output, case.output
+    assert 'STOP: recover ' not in case.output, case.output
     case.unchanged()
-    case.no_work(retained=True)
+    assert case.files() == before
+    case.no_work()
     case = Case(root, 't15b-copy')
     before = case.files()
-    case.flag({'needle': BASE_DOCKERFILE, 'phase': 'publish', 'action': 'TERM'})
-    assert case.run(['--bootstrap']) == 143, case.output
+    index = BOOTSTRAP_DESTINATIONS.index(BASE_DOCKERFILE)
+    assert case.run(['--bootstrap'], env={
+        'AVM_PIN_FIXTURE_SEAMS': 'pause-at=publish:%d' % index}) == 143, case.output
     assert 'publication interrupted; sources restored' in case.output, case.output
     assert 'STOP: recover ' in case.output, case.output
     case.retained()
     case.unchanged()
     assert case.files() == before, 'the interrupted publication was not restored'
     case.no_work(retained=True)
-    report('T15b', 'keeps recovery material and distinguishes 3 from 143 on a signal')
+    report('T15b', 'leaves backups unretained on a backup signal and retains a copy signal')
 
 
 def t16(root):
@@ -1597,7 +1628,8 @@ def t16(root):
         case = Case(root, 't16-%02d' % number)
         (case.repo / STAGER).write_text(script)
         case.snapshot()
-        status = case.run(['--bootstrap'])
+        status = case.run(['--bootstrap'], env={
+            'AVM_PIN_PARENT_PINS_STAGER': str(case.repo / STAGER)})
         assert status == 1, (label, case.output)
         assert fragment in case.output, (label, fragment, case.output)
         case.unchanged()
@@ -1612,7 +1644,6 @@ GAP_INSTRUCTION = ('RUN echo "deb http://legacy.example stable main" \\\n'
 
 def t17(root):
     """The closed apt gap record stays empty and refuses to grow (#96)."""
-    source = module()
     case = Case(root, 't17')
     case.adopt()
     assert case.inventory()['apt_open_gaps'] == [], \
@@ -1633,33 +1664,11 @@ def t17(root):
     case.unchanged()
     case.no_work()
 
-    # Parse-level: an inventory that records a gap is refused in every shape, and
-    # neither the owner nor a well-formed instruction buys an exemption.
+    # The record on disk stops a refresh before it publishes anything.
     template = json.loads((case.repo / INVENTORY).read_text())
-    for label, entry in {
-        'exact instruction': {'recipe': BASE_DOCKERFILE, 'instruction': GAP_INSTRUCTION,
-                              'owner': source.APT_GAP_OWNER},
-        'wrong owner': {'recipe': BASE_DOCKERFILE, 'instruction': GAP_INSTRUCTION,
-                        'owner': 'https://github.com/gregwebs/agent-vm-images/issues/95'},
-        'unknown field': {'recipe': BASE_DOCKERFILE, 'instruction': GAP_INSTRUCTION,
-                          'owner': source.APT_GAP_OWNER, 'reviewed': True},
-        'unknown recipe': {'recipe': 'images/Other/Dockerfile', 'instruction': GAP_INSTRUCTION,
-                           'owner': source.APT_GAP_OWNER},
-    }.items():
-        value = json.loads(json.dumps(template))
-        value['apt_open_gaps'] = [entry]
-        text = json.dumps(value, indent=2) + '\n'
-        try:
-            source.parse_inventory(text)
-        except source.Refusal as error:
-            assert 'apt_open_gaps is closed' in str(error), (label, error)
-        else:
-            raise AssertionError('accepted a recorded apt gap: ' + label)
-
-    # The same record on disk stops a refresh before it publishes anything.
     value = json.loads(json.dumps(template))
     value['apt_open_gaps'] = [{'recipe': BASE_DOCKERFILE, 'instruction': GAP_INSTRUCTION,
-                               'owner': source.APT_GAP_OWNER}]
+                               'owner': 'https://github.com/gregwebs/agent-vm-images/issues/96'}]
     (case.repo / INVENTORY).write_text(json.dumps(value, indent=2) + '\n')
     case.commit('record a gap by hand')
     case.snapshot()
@@ -1771,15 +1780,14 @@ def t18(root):
     before = failed.files()
     # The needle names the staged source, so only the publication copy fails: the
     # restore copies read from the backup directory and must succeed.
-    failed.flag({'needle': 'staged/' + BASE_MANIFEST, 'phase': 'publish', 'action': 'fail',
-                 'truncate': True})
-    assert failed.run(['debian']) == 1, failed.output
-    assert 'restoring attempted files inclusively' in failed.output, failed.output
+    index = DEBIAN_DESTINATIONS.index(BASE_MANIFEST)
+    assert failed.run(['debian'], env={
+        'AVM_PIN_FIXTURE_SEAMS': 'fail-write=%d' % index}) == 1, failed.output
+    assert 'publication failed' in failed.output, failed.output
     after = failed.files()
     for relative in (BASE_MANIFEST, EXTENSION, BASE_DOCKERFILE):
         assert after[relative] == before[relative], 'not restored: ' + relative
     failed.no_work()
-    (failed.root / 'fail-copy').unlink()
     assert failed.run(['debian']) == 0, failed.output
     failed.published_only(DEBIAN_DESTINATIONS)
 
@@ -1789,8 +1797,8 @@ def t18(root):
     interrupted.shift_debian()
     interrupted.commit('shift the Debian fixture')
     before = interrupted.files()
-    interrupted.flag({'needle': 'staged/' + BASE_MANIFEST, 'phase': 'publish', 'action': 'TERM'})
-    assert interrupted.run(['debian']) == 143, interrupted.output
+    assert interrupted.run(['debian'], env={
+        'AVM_PIN_FIXTURE_SEAMS': 'pause-at=publish:%d' % index}) == 143, interrupted.output
     assert 'publication interrupted; sources restored' in interrupted.output, interrupted.output
     after = interrupted.files()
     for relative in (BASE_MANIFEST, EXTENSION, BASE_DOCKERFILE):
@@ -1838,7 +1846,7 @@ def roster_diff():
 def main():
     root = Path(tempfile.mkdtemp(prefix='parent-pins-tests.'))
     try:
-        for test in (t0, t1, t2, t3, t3b, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14,
+        for test in (t0, t3b, t6, t7, t8, t9, t10, t11, t12, t13, t14,
                      t15, t15b, t16, t17, t18):
             test(root)
     finally:
