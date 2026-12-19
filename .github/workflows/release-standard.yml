@@ -31,7 +31,7 @@ jobs:
   preflight:
     needs: contracts
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     # Deliberately outside the protected environment: a release takes exactly
     # one review, on `assemble`. Write is requested only so the draft-inclusive
     # Release list is authoritative; preflight performs GETs only and never
@@ -45,6 +45,16 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        timeout-minutes: 10
+        with:
+          # go.mod is the single source of truth for the language version; the
+          # selected patch release comes from its toolchain line (see the next step).
+          go-version-file: go.mod
+          cache: false
+      - name: Assert the go.mod toolchain
+        timeout-minutes: 10
+        run: bash script/ci/assert-go-toolchain.sh
       - name: Require exact trusted main publication source
         run: |
           set -euo pipefail
@@ -144,7 +154,7 @@ jobs:
         run: |
           set -euo pipefail
           # actions/attest reads $HOME/.docker/config.json directly and ignores
-          # DOCKER_CONFIG, while operations.py requires DOCKER_CONFIG. Satisfy
+          # DOCKER_CONFIG, while avm-release requires DOCKER_CONFIG. Satisfy
           # both from one file: log in to the default location, then point
           # DOCKER_CONFIG at it. This step runs after every build and audit step,
           # so no build RUN can read the publish credential.
@@ -260,6 +270,16 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        timeout-minutes: 10
+        with:
+          # go.mod is the single source of truth for the language version; the
+          # selected patch release comes from its toolchain line (see the next step).
+          go-version-file: go.mod
+          cache: false
+      - name: Assert the go.mod toolchain
+        timeout-minutes: 10
+        run: bash script/ci/assert-go-toolchain.sh
       - name: Require exact trusted main publication source
         run: |
           set -euo pipefail
@@ -285,7 +305,7 @@ jobs:
         run: |
           set -euo pipefail
           # See the native job: actions/attest only reads $HOME/.docker/config.json
-          # while operations.py requires DOCKER_CONFIG, so both share one file.
+          # while avm-release requires DOCKER_CONFIG, so both share one file.
           install -d -m 700 "$HOME/.docker"
           printf '%s' "$PUBLISH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           jq -e '.auths["ghcr.io"]' "$HOME/.docker/config.json" >/dev/null

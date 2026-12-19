@@ -769,6 +769,18 @@ the shipped bytes and present in the fixture build's, and the shipped binary ign
 variable a fixture run honours. A pause blocks until the delivered signal is recorded
 and never on a timer (#248: the reader owns the atomicity).
 
+
+**The release programs are `avm-release` (#190).** The sixteen Python modules
+under `script/release/` are ported to `cmd/avm-release` and `internal/release`;
+the existing shell entry points stay and resolve the host binary through
+`script/release/avm-release.sh`. The binary keeps the existing curl child
+interface for preflight and anonymous downloads because the release contract is
+the argv/environment isolation those commands carry (and the fixture suite
+observes `curl`), not a second Go HTTP client. A `release_fixture` build tag
+scales only the resource caps for tiny OCI interface fixtures; shipped builds
+carry the real caps and no fixture seam. The remaining Python release harness
+stays as the interface oracle and is tracked by [#386](https://github.com/gregwebs/agent-vm-images/issues/386), blocked by #190.
+
 ## Considered options
 
 - **Keep ADR 0004's byte parity.** Rejected: it cost a 213-vector differential
