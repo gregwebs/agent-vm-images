@@ -31,7 +31,7 @@ rm "$out/msb.download" "$out/libkrunfw.download"
 reported=$("$out/bin/msb" --version)
 [ "$reported" = "msb $version" ] || { echo "pinned msb reports '$reported', expected 'msb $version'" >&2; exit 1; }
 # MSB_LIBKRUN_EMBEDDED=1 is honest only while the executable resolves no libkrun;
-# verify.py re-checks the same linkage and records it.
+# avm-release verify re-checks the same linkage and records it.
 # Console diagnostics survive failed provisioning, which deliberately publishes no dir.
 ldd "$out/bin/msb" 2>&1 | tee "$out/msb-ldd.log"
 if grep -q 'libkrun\.' "$out/msb-ldd.log"; then

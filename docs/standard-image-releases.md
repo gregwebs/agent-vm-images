@@ -2,8 +2,9 @@
 
 This is the canonical operations contract for publishing exactly one public
 image product, `ghcr.io/gregwebs/agent-vm-standard`, and for consuming its
-released artifacts. It maps to the image sources in `images/`, the release
-module in `script/release/` and the workflows `.github/workflows/release-*.yml`.
+released artifacts. It maps to the image sources in `images/`, the Go release program
+(`cmd/avm-release`, `internal/release`) behind the entry points in
+`script/release/`, and the workflows `.github/workflows/release-*.yml`.
 
 The base image (`images/Dockerfile`) remains local-only. There is no base
 release, no per-tool artifact, no `latest` tag, no hourly rebuild, no launcher
@@ -41,7 +42,7 @@ images/Dockerfile --local FROM--> images/standard/Dockerfile (built once/arch)
   it reports the platform manifest hash; it is never asserted to equal the
   config digest.
 - The base build records any persisted host CA in
-  `org.agent-vm.build-ca.sha256`. `script/release/build.py` inspects that label
+  `org.agent-vm.build-ca.sha256`. `script/release/build-standard.sh` (`avm-release build`) inspects that label
   immediately after the base build and refuses to continue when it is missing,
   nonempty, malformed or unreadable, and a public build may not pass
   `--label org.agent-vm.build-ca.sha256=...`, so a standard image is never
@@ -199,7 +200,7 @@ remains an explicit constraint.
   operator daemon). The direct `type=oci,tar=false` exporter and Docker loader
   are proven by a tiny capability gate before the expensive build.
 - Native capacity is measured per filesystem and per phase
-  (`script/release/storage.py`, `script/release/capacity.py`). The daemon
+  (the `storage` and `capacity check` verbs of `avm-release`). The daemon
   filesystem must satisfy the summed peak budgets and the existing **>=25 GiB**
   post-base source floor. Insufficient or unmeasurable space is a hard failure;
   never prune to get tests passing.
@@ -269,7 +270,7 @@ release code). Assemble into a **new** path; this checks each part in signed ord
 full tar hash/size and OCI graph before exposing the output:
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 python3 script/release/content.py assemble-archive \
+bash script/release/avm-release.sh content assemble-archive \
   --release NEW_DIR/release.json --arch ARCH --assets-dir NEW_DIR \
   --output /owned/new/standard.oci.tar
 msb image load --input /owned/new/standard.oci.tar --tag my-owned-standard:VERSION
@@ -294,7 +295,7 @@ gate before stable promotion:
    recording source/version/run identity, the current attested `release.json`
    subject hash, index/child/config/layer identities, host/tools hashes, UID/GID
    pairs, cold-cache isolation and every check's status.
-3. `python3 -B script/release/content.py check-evidence --release release.json --evidence-dir DIR`
+3. `bash script/release/avm-release.sh content check-evidence --release release.json --evidence-dir DIR`
    hash-binds both architecture records. It validates evidence; it does **not**
    prove a boot occurred.
 4. The guest probe those runs execute is a **rendered, lightweight identity
@@ -475,7 +476,7 @@ remains to be observed at the next real release.
 
 A green run is amd64 evidence for maintainer review, **not promotion**. Combine
 `verification/` with native arm64 evidence and run unchanged
-`content.py check-evidence`, which still requires both architectures. A failed
+`avm-release content check-evidence`, which still requires both architectures. A failed
 post-publication boot leaves the immutable prerelease published and unpromoted.
 
 ## Evidence and independent cadence

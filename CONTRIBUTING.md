@@ -322,6 +322,15 @@ See [base pnpm maintenance](images/pnpm/README.md) and
 `AGENT_VERSION_PNPM` accept only empty or the reviewed base pin, never an
 independent version or dist-tag; see [dsh maintenance](#dsh-maintenance-and-graph-freeze).
 
+The pnpm harnesses are Go. `go test ./script/test/pinsuite/installpnpm` runs the
+bootstrap's fifteen hermetic cases against `images/install-pnpm.sh` through the
+`pnpm-bootstrap --fixture-archive ABSOLUTE_PATH` seam.
+`bash script/test/pnpm-runtime.sh BASE [STANDARD] [--platform linux/ARCH]`
+compiles `avm-test pnpm-runtime` for the image and mounts it read-only with the
+checkout; the image receives no recipe-contract helper and the matrix runs no
+Python. Its fixture logic has unit tests in
+`go test ./script/test/pinsuite/pnpmruntime`.
+
 The bumper resolves/validates all five upstream values (codex, opencode, claude,
 copilot, agy) before staging anything, then publishes in three ordered
 transactions: agy's closure and ARG first, then Claude's closure and ARG, then

@@ -233,6 +233,8 @@ func TestTheStatusIsTheContract(t *testing.T) {
 			status: 2,
 			needle: "--signer is not a flag --tool agy honours",
 		},
+		{name: "a relative pnpm runtime source", argv: []string{"pnpm-runtime", "--source", "relative"}, status: 2,
+			needle: "--source must be absolute"},
 		{name: "keygen without a directory", argv: []string{"keygen"}, status: 2, needle: "OUT"},
 		{name: "elf without a machine", argv: []string{"elf", "/tmp/avm-test/blob"}, status: 2,
 			needle: "machine"},

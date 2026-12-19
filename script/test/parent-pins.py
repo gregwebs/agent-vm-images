@@ -25,6 +25,18 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+_RELEASE_BIN = None
+
+
+def release_binary():
+    global _RELEASE_BIN
+    if _RELEASE_BIN is None:
+        _RELEASE_BIN = subprocess.check_output(
+            ['/bin/bash', str(ROOT / 'script/release/avm-release.sh'), '--print-binary'],
+            text=True).strip()
+    return _RELEASE_BIN
+
+
 FIXTURES = ROOT / 'script/test/fixtures/parent-pins'
 PUBLISHER = 'script/dev/refresh-parent-pins.sh'
 STAGER = 'script/dev/parent_pins.py'
@@ -265,7 +277,8 @@ class Case:
                               'GITHUB_ENTERPRISE_TOKEN', 'GH_CONFIG_DIR', 'GITHUB_ACTIONS',
                               'BASH_ENV', 'GH_PROMPT_DISABLED', 'GH_NO_UPDATE_NOTIFIER')}
         env.update(PATH=str(self.tools) + os.pathsep + os.environ['PATH'],
-                   TMPDIR=str(self.root), HOME=str(self.root))
+                   TMPDIR=str(self.root), HOME=str(self.root),
+                   AVM_RELEASE_BIN=release_binary())
         env.update(extra or {})
         return env
 

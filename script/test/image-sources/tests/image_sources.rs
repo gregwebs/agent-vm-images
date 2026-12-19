@@ -2814,7 +2814,7 @@ const DEBIAN_PIN: &str = "debian";
 const GO_PIN: &str = "golang-builder";
 const RELEASE_PIN: &str = "standard-release";
 const LOCAL_BASE: &str = "agent-vm-base:local";
-/// The trusted release identity, tied to `script/release/attestations.py`
+/// The trusted release identity, tied to `internal/release/attestations.go`
 /// (`REPO`/`WORKFLOW`) by `the_signer_identity_agrees_with_the_release_verifier`;
 /// composing the signer from the parsed repository would accept any repository
 /// that signs with a workflow of the same name.
@@ -5689,20 +5689,25 @@ fn the_go_dev_recipe_binds_its_helper_builder() {
     );
 }
 
-/// `attestations.py` is the verifier that refuses an inventory naming any other
-/// signer, and it reads `REPO`/`WORKFLOW` from its own module. The gate composes
-/// the same identity from two Rust literals, so a rename in the release module
-/// would make Python follow and Rust silently not.
+/// `internal/release/attestations.go` is the verifier that refuses an inventory
+/// naming any other signer, and it reads `ReleaseRepository`/`ReleaseWorkflow`
+/// from its own constants. The gate composes the same identity from two Rust
+/// literals, so a rename in the release module would make Go follow and Rust
+/// silently not.
 #[test]
 fn the_signer_identity_agrees_with_the_release_verifier() {
-    let source = read_text("script/release/attestations.py");
+    let source = read_text("internal/release/attestations.go");
+    let lines: Vec<String> = source
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
     for declaration in [
-        format!("REPO = '{RELEASE_REPOSITORY}'"),
-        format!("WORKFLOW = REPO + '/{RELEASE_WORKFLOW}'"),
+        format!("ReleaseRepository = \"{RELEASE_REPOSITORY}\""),
+        format!("ReleaseWorkflow = ReleaseRepository + \"/{RELEASE_WORKFLOW}\""),
     ] {
         assert!(
-            source.lines().any(|line| line.trim() == declaration),
-            "attestations.py no longer declares `{declaration}`; update RELEASE_REPOSITORY \
+            lines.iter().any(|line| line == &declaration),
+            "attestations.go no longer declares `{declaration}`; update RELEASE_REPOSITORY \
              and RELEASE_WORKFLOW with it"
         );
     }
@@ -5715,21 +5720,23 @@ fn the_base_build_ca_label_is_the_release_refusal_key() {
     // constant the release reads. A rename on either side would leave the
     // refusal inspecting a label no image carries, which is why the release
     // refuses an absent key and why the two spellings are tied here.
-    let operations = read_text("script/release/operations.py");
+    let operations = read_text("internal/release/operations.go");
     let declarations: Vec<&str> = operations
         .lines()
-        .filter_map(|line| line.strip_prefix("BUILD_CA_LABEL = "))
+        .filter_map(|line| {
+            let stripped = line.trim().strip_prefix("BuildCALabel")?;
+            stripped.split_once('=').map(|(_, value)| value.trim())
+        })
         .collect();
     assert_eq!(
         declarations.len(),
         1,
-        "operations.py declares exactly one BUILD_CA_LABEL: {declarations:?}"
+        "operations.go declares exactly one BuildCALabel: {declarations:?}"
     );
     let label = declarations[0]
-        .trim()
-        .strip_prefix('\'')
-        .and_then(|value| value.strip_suffix('\''))
-        .expect("BUILD_CA_LABEL is a single-quoted literal");
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+        .expect("BuildCALabel is a double-quoted literal");
     assert_eq!(
         label_value(&read_text("images/Dockerfile"), label),
         "${BUILD_CA_SHA256}",
@@ -8108,7 +8115,8 @@ fn no_build_path_refreshes_parent_pins() {
     let mut scanned = 0;
     let mut offenders = Vec::new();
     let mut build_sources = maintained_recipes();
-    build_sources.extend(repository_files("script/release", None, Some("py")));
+    build_sources.extend(repository_files("internal/release", None, Some("go")));
+    build_sources.extend(repository_files("cmd/avm-release", None, Some("go")));
     build_sources.extend(repository_files("images", None, Some("sh")));
     for (relative, source) in build_sources {
         for needle in ["refresh-parent-pins", "imagetools inspect"] {
@@ -10326,8 +10334,8 @@ fn base_pnpm_pin_and_launcher_ownership() {
     //
     // The "never edits upstream bytes" rule is proved where the bootstrap runs:
     // `internal/pnpm`'s publication test compares every published regular file with
-    // the authenticated archive member, and `script/test/install-pnpm.py`'s `valid`
-    // case compares the whole published inventory.
+    // the authenticated archive member, and `script/test/pinsuite/installpnpm`'s
+    // `valid` case compares the whole published inventory.
     let mut base_pnpm_files: Vec<String> = std::fs::read_dir(repo_path("images/pnpm"))
         .expect("the base pnpm directory")
         .map(|entry| {

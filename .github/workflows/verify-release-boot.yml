@@ -162,7 +162,7 @@ jobs:
           VERSION: ${{ steps.bind.outputs.version }}
           MSB: ${{ steps.msb.outputs.msb }}
           # Reviewed runtime declaration (script/release/tool-pins.json): libkrun is
-          # statically linked into the pinned msb; install-ci-msb.sh and verify.py
+          # statically linked into the pinned msb; install-ci-msb.sh and avm-release verify
           # both refuse this declaration if ldd resolves a libkrun.
           MSB_LIBKRUNFW_PATH: ${{ steps.msb.outputs.libkrunfw }}
           MSB_LIBKRUN_VERSION: ${{ steps.msb.outputs.libkrun_version }}
@@ -193,7 +193,7 @@ jobs:
         run: |
           set -euo pipefail
           status=0
-          python3 harness/script/test/host-watchdog.py 420 python3 harness/script/release/check-ci-boot-evidence.py \
+          python3 harness/script/test/host-watchdog.py 420 bash harness/script/release/check-ci-boot-evidence.sh \
             "$GITHUB_WORKSPACE/source" "$ASSETS" "$RUNNER_TEMP/boot-evidence" "$VERSION" "$SOURCE_SHA" \
             2>&1 | tee "$RUNTIME_LOGS/staged-validation.log" || status=$?
           # Retain the validation error even on failure; never mask the checker's status.
