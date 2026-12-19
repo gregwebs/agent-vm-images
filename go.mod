@@ -9,6 +9,7 @@ require (
 	github.com/failsafe-go/failsafe-go v0.9.8
 	github.com/gregwebs/agent-vm-images/examples/layers/go-dev/helper v0.0.0
 	github.com/gregwebs/agent-vm-images/examples/layers/rust-dev/helper v0.0.0
+	github.com/pelletier/go-toml/v2 v2.2.4
 	github.com/ulikunitz/xz v0.5.17
 	go.yaml.in/yaml/v3 v3.0.5
 )
@@ -16,7 +17,6 @@ require (
 require (
 	github.com/alexflint/go-scalar v1.2.0 // indirect
 	github.com/bits-and-blooms/bitset v1.24.4 // indirect
-	github.com/pelletier/go-toml/v2 v2.2.4 // indirect
 )
 
 // Each example layer's own module is compiled from the layer (what the image builds)
