@@ -641,7 +641,7 @@ digest that is not one lowercase SHA-256, runs `sha256sum --strict -c` on the
 downloaded tarball before it extracts anything, and requires the archive's
 entries to be exactly the release directory and three regular files
 (`script/test/example-layers.sh` holds the check-before-extract order as a text
-guard; `script/test/layer-build.sh --self-test` runs the installer against a fake
+guard; `script/test/pinsuite/layerbuild` runs the installer against a fake
 download and requires the refusals). There is no pin file, writer or helper.
 
 The digests are the build's only authentication. Roc's release is immutable on

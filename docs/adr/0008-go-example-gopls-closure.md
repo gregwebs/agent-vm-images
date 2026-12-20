@@ -65,7 +65,7 @@ Commit the selection, then let one deep helper compile from it.
   and read back from the container's own image before the legs start.
 
   Two limits stated rather than implied. **No CI job runs `go-example.sh`**: the layer
-  workflow runs `script/test/layer-build.sh` (pull, cold build, inspect, egress), so
+  workflow runs `script/ci/layer-build.sh` (`avm-ci layer-build`: pull, cold build, inspect, egress), so
   the acceptance for the native suite is a recorded native run and the PR evidence;
   what CI exercises is `go-example.sh --self-test`, whose fake docker drives the
   carrier, the ref grammar and both refusal arms. The missing harness row is filed as

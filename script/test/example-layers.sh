@@ -929,7 +929,7 @@ installer_runs=$(printf '%s\n' "$instructions" | grep -cF 'install-rust.sh' || t
     # both tar runs see an emptied environment, so no TAR_OPTIONS, GZIP or TAPE can
     # filter the listing while the extraction still sees the archive, and no input
     # is matched as a pattern, which an exported `nocasematch` would widen. The
-    # behavioural controls are `layer-build.sh --self-test`'s.
+    # behavioural controls are the Go suite's (`script/test/pinsuite/layerbuild`).
     [ "$(grep -cF 'env -i PATH="$PATH" LC_ALL=C tar ' <<<"$roc_install" || true)" -eq 2 ] ||
         fail 'roc-dev: install-roc.sh must list and extract under an emptied environment'
     if grep -qE '=\~' <<<"$roc_install"; then

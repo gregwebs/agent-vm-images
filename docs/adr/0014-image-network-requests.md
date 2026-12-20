@@ -146,8 +146,8 @@ not contain a full key: a reader grepping for keys sees only real labels.
 |---|---|---|
 | Sources | `python3 script/test/network_requests.py check-sources` | `contracts.sh`, every PR, no Docker |
 | Built base, standard, extension | `check-image` in `ci-native.sh`'s `build` phase | `build-local`, both native archs |
-| Built example layer | `check-image --dockerfile … --inherits parent-inspect.log` in `layer-build.sh`'s INSPECT phase | `example-layers`, both native archs |
-| Restricted-egress smoke | `network-requests-egress.sh` from `layer-build.sh`'s EGRESS phase | `example-layers`, layers with a fixture |
+| Built example layer | `check-image --dockerfile … --inherits parent-inspect.log` in `avm-ci layer-build`'s INSPECT phase | `example-layers`, both native archs |
+| Restricted-egress smoke | `network-requests-egress.sh` from `avm-ci layer-build`'s EGRESS phase | `example-layers`, layers with a fixture |
 
 `script/test/network_requests.py` is the single owner of the grammar, the key
 scheme, the source form, the ownership table and the image comparison. It is
@@ -394,13 +394,14 @@ them.
   retention half of that check is vacuous -- there is nothing to retain -- so it
   must not be read as evidence that a layer preserved its parent.
 - **CI bounds grow only where a phase was added.** A layer with an egress fixture
-  gets a 105-minute cold-build step and a 155-minute row (230 if a runtime-suite
+  gets a 105-minute cold-build step and a 185-minute row (260 if a runtime-suite
   layer ever gains a fixture); the runner is 830 s active plus a 90 s finalizer,
   and the supervisor needs 5700 s with a 290 s grace because it has to outlast
   both escalation windows of the smoke's own watchdog. Rows without a fixture keep
-  80/130/205 minutes and 4500 s with a 90 s grace. Discovery is the filesystem,
-  never a list of layer names, and the relations are asserted by
-  `layer-build.sh --self-test`, so a future edit cannot quietly break them.
+  80/160/235 minutes and 4500 s with a 90 s grace. Discovery is the filesystem,
+  never a list of layer names, and the relations are asserted by the Go suite
+  (`script/test/pinsuite/layerbuild` and `internal/layerbuild`), so a future edit
+  cannot quietly break them.
 - **These are provisional floors.** ADR 0010's rule applies: raise every bound to
   at least 1.5× the measured first green duration per layer and architecture.
 - **The smoke covers what has a fixture.** A component without one keeps only the

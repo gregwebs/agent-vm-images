@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Self-test only: the real host watchdog with a group check that never settles.
 
-`layer-build.sh --self-test` has to prove that the outer supervisor's grace
-outlasts BOTH escalation windows of the watchdog an EGRESS run nests inside it.
+`script/test/pinsuite/layerbuild` has to prove that the outer supervisor's
+grace outlasts BOTH escalation windows of the watchdog an EGRESS run nests
+inside it.
 Only a watchdog that always waits its whole grace and then reports the group
 present consumes both, so this is a fault injection, not a second watchdog.
 
 The real one is loaded from `host-watchdog.py` beside this file and its `main` is
 run with the argv it was given: the seam replaces the group check and nothing
-else. `layer-build.sh --self-test` asserts that the watchdog it configures is
-exactly that sibling, so moving either file fails the test instead of quietly
-exercising something else. This is a committed file rather than a heredoc because
+else. `script/test/pinsuite/layerbuild` asserts that the watchdog the runner
+configures is exactly that sibling, so moving either file fails the test
+instead of quietly exercising something else. This is a committed file rather than a heredoc because
 the contracts gate refuses Python embedded in shell sources.
 
 `INNER_WATCHDOG_FAULT_RELEASE` names a file this fixture creates when the SECOND
