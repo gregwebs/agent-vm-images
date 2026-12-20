@@ -1,0 +1,4 @@
+"""A fixture that mentions git init in prose."""
+# git commit -qm x
+message = "run git init or git commit"
+literal = f"git commit -qm x"
