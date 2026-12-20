@@ -1,0 +1,57 @@
+name: M4 fsmonitor probe
+on:
+  workflow_dispatch:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  m4:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        timeout-minutes: 10
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Run M4 mutant against Python and Go fsmonitor controls
+        run: |
+          set -uo pipefail
+          go version
+          git --version
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('script/test/release-operations.py')
+          s = p.read_text()
+          old = "['config', 'core.fsmonitor', 'false'], "
+          assert old in s
+          p.write_text(s.replace(old, '', 1))
+          g = Path('script/test/pinsuite/release/fixture/repo.go')
+          s = g.read_text()
+          oldg = '\t\t{"git", "-C", repo, "config", "core.fsmonitor", "false"},\n'
+          assert oldg in s
+          g.write_text(s.replace(oldg, '', 1))
+          PY
+          git diff --stat
+          set +e
+          GITHUB_ACTIONS=true bash script/test/release-operations.sh FixtureRepositoryTests.test_global_fsmonitor_starts_no_daemon_in_fixture > /tmp/m4-python.log 2>&1
+          py_rc=$?
+          GITHUB_ACTIONS=true GOFLAGS=-mod=vendor go test -count=1 -v -run '^TestGlobalFsmonitorStartsNoDaemonInFixture$' ./script/test/pinsuite/release > /tmp/m4-go.log 2>&1
+          go_rc=$?
+          set -e
+          echo "M4_PYTHON_RC=$py_rc"
+          cat /tmp/m4-python.log
+          echo "M4_GO_RC=$go_rc"
+          cat /tmp/m4-go.log
+          if [ "$py_rc" -eq 0 ] || [ "$go_rc" -eq 0 ]; then
+            echo "M4_PARITY_FAILED: both suites must fail"
+            exit 1
+          fi
+          echo "M4_PARITY_OK: both suites failed"
+      - name: Ensure no fsmonitor daemons remain
+        if: always()
+        run: pgrep -af 'fsmonitor--daemon' || true
