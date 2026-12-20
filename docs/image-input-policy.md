@@ -327,7 +327,7 @@ rust-v0.172.0]` and `write-installer-fixture --tool codex --dir /abs/DIR
 [--package-version V] [--package-target TRIPLE]`: a synthetic committed-shape
 closure, and the closure plus the six upstream documents, the selected archive and
 the served tree that `script/test/codex-installer.sh`,
-`script/test/agent-versions.sh` and `script/test/vendored-installers.sh` mount.
+`go test ./script/test/pinsuite/agentversions` and `script/test/vendored-installers.sh` mount.
 Both are the same builders the cases call. Every path must be absolute: the
 wrapper runs from the checkout, so a relative path would name a different tree
 than it did for the caller.
@@ -389,7 +389,7 @@ bash script/build/agent-versions.sh --write --cosign /absolute/path/to/cosign
 
 The suite that holds this tool to its answers is `go test
 ./script/test/pinsuite/agy`; `script/dev/avm-test.sh write-fixture --tool agy
---dir /abs/DIR` builds the release fixtures it and `script/test/agent-versions.sh`
+--dir /abs/DIR` builds the release fixtures it and `go test ./script/test/pinsuite/agentversions`
 share, by publishing through the real writer.
 
 `--check` is offline: it re-hashes the committed evidence, requires it to agree
@@ -486,7 +486,7 @@ bash script/test/shipped-installer-network.sh agent-vm-base:local --platform lin
 The suite that holds this closure to its answers is
 `go test ./script/test/pinsuite/claude`; `bash script/dev/avm-test.sh write-fixture
 --tool claude --dir /abs/DIR --signer /abs/DIR` builds the closure fixtures it and
-`script/test/agent-versions.sh` share, signed by the throwaway key in `--signer`.
+`go test ./script/test/pinsuite/agentversions` share, signed by the throwaway key in `--signer`.
 
 `--check` is offline: it re-hashes the committed evidence, verifies the signature,
 requires the reviewed signer and the single ARG/label, and says it is not a fresh
@@ -914,8 +914,8 @@ Then review the diff, run the gates and rebuild both products:
 
 ```bash
 git diff -- images examples
-python3 script/test/parent-pins.py
-python3 script/test/base-inputs.py
+go test ./script/test/pinsuite/parentpins
+go test ./script/test/pinsuite/baseinputs
 bash script/test/contracts.sh
 bash images/build.sh base && bash images/build.sh standard
 bash script/test/parent-identity.sh agent-vm-base:local --platform linux/arm64

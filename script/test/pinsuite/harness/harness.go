@@ -104,15 +104,14 @@ func (c *commandReporter) Errorf(format string, args ...any) {
 	}
 }
 
-// Compile builds one program in this checkout, once per test process, and returns
-// the path to it.
+// Compile builds one program in this checkout, once per test process, into a
+// fresh directory private to this process and returns the path to it.
 //
 // The suites drive the maintainer wrapper for the one case that is about the
-// wrapper, because a per-case `go build` costs more than the run it starts. The
-// build goes to a per-suite path rather than the wrapper's shared one so that two
-// suites under one `go test` do not both relink the same file: `go build -o`
-// installs by rename and would stay correct, but two suites relinking one path is
-// two builds paid for one binary.
+// wrapper, because a per-case `go build` costs more than the run it starts. A
+// private build directory keeps two processes from relinking the same output;
+// the build wrappers publish their shared paths by rename under a per-output
+// lock, and BuildLocked returns immutable copies for the wrapper builds.
 var compiled = struct {
 	sync.Mutex
 	paths map[string]string
@@ -126,10 +125,15 @@ func Compile(r Reporter, name, packagePath string) string {
 		return path
 	}
 	root := Repository(r)
-	path := filepath.Join(root, "target", "pin-suite", name, filepath.Base(packagePath))
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	parent := filepath.Join(root, "target", "pin-suite", name)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
 		r.Fatalf("cannot create the build directory for %s: %v", packagePath, err)
 	}
+	uniqueDir, err := os.MkdirTemp(parent, "run-")
+	if err != nil {
+		r.Fatalf("cannot create a private build directory for %s: %v", packagePath, err)
+	}
+	path := filepath.Join(uniqueDir, filepath.Base(packagePath))
 	result := run(r, Spec{Argv: []string{"go", "build", "-o", path, packagePath}, Dir: root}, Timeout)
 	if result.Status != 0 {
 		r.Fatalf("cannot build %s\n%s", packagePath, result.Report())
@@ -457,8 +461,9 @@ func Start(r Reporter, spec Spec) *Process {
 	process.done = make(chan error, 1)
 	process.ended = make(chan struct{})
 	go func() {
-		process.done <- process.command.Wait()
+		err := process.command.Wait()
 		close(process.ended)
+		process.done <- err
 	}()
 	r.Cleanup(func() {
 		process.stop(r)

@@ -387,7 +387,7 @@ func TestPublishRefusesAnOwnerTokenWithoutAnOwner(t *testing.T) {
 // directory, and not the link either, so "unlinked the link and called it done" cannot
 // pass. The removal itself is witnessed elsewhere: a plain proved scratch is removed by
 // TestPublishRemovesAProvedScratchAfterASuccess, and the verification of that removal by
-// script/test/upgrade-scripts.sh's `pi-upgrade-removal-is-verified` row (the `keep-owner`
+// script/test/pinsuite/upgradescripts' `TestPiUpgradeRemovalIsVerified` row (the `keep-owner`
 // seam makes the removal report success while leaving the directory).
 func TestPublishRefusesAScratchSpellingItCannotProve(t *testing.T) {
 	shipped := buildAVMPin(t, "")

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
 )
 
 // The writer's own path, relative to a tree root.
@@ -92,35 +94,33 @@ func DockerfileText(goVersion, goplsVersion string) string {
 		goVersion, goplsVersion)
 }
 
-// BuildFixtureWriter builds the example_fixture avm-pin through the one builder.
+// BuildFixtureWriter builds the example_fixture avm-pin through the one builder
+// and returns an immutable per-call copy.
 func BuildFixtureWriter(goRoot string) (string, error) {
 	repoRoot, err := RepositoryRoot()
 	if err != nil {
 		return "", err
 	}
-	env := CleanEnv(map[string]string{
-		"PATH": filepath.Join(goRoot, "bin") + ":/usr/bin:/bin",
-		"HOME": envOr("HOME", "/tmp"), "LANG": "C", "TMPDIR": envOr("TMPDIR", "/tmp"),
-		"GOFLAGS": "-mod=vendor", "GOTOOLCHAIN": "local", "GOPROXY": "off",
-	})
-	result, runErr := Run([]string{"/bin/bash", filepath.Join(repoRoot, "script", "build", "avm-pin.sh"), "--fixture"},
-		Options{Dir: repoRoot, Env: env, Timeout: 30 * time.Minute})
-	if runErr != nil {
-		return "", runErr
-	}
-	if result.Status != 0 {
-		message := strings.TrimSpace(result.Stderr)
-		if message == "" {
-			message = strings.TrimSpace(result.Stdout)
+	return harness.BuildLocked(repoRoot, "gopls-fixture-writer", func() (string, error) {
+		env := CleanEnv(map[string]string{
+			"PATH": filepath.Join(goRoot, "bin") + ":/usr/bin:/bin",
+			"HOME": envOr("HOME", "/tmp"), "LANG": "C", "TMPDIR": envOr("TMPDIR", "/tmp"),
+			"GOFLAGS": "-mod=vendor", "GOTOOLCHAIN": "local", "GOPROXY": "off",
+		})
+		result, runErr := Run([]string{"/bin/bash", filepath.Join(repoRoot, "script", "build", "avm-pin.sh"), "--fixture"},
+			Options{Dir: repoRoot, Env: env, Timeout: 30 * time.Minute})
+		if runErr != nil {
+			return "", runErr
 		}
-		return "", fmt.Errorf("the fixture writer did not build: %s", message)
-	}
-	binary := strings.TrimSpace(result.Stdout)
-	info, statErr := os.Stat(binary)
-	if statErr != nil || info.IsDir() {
-		return "", fmt.Errorf("the fixture writer is not a file: %s", binary)
-	}
-	return binary, nil
+		if result.Status != 0 {
+			message := strings.TrimSpace(result.Stderr)
+			if message == "" {
+				message = strings.TrimSpace(result.Stdout)
+			}
+			return "", fmt.Errorf("the fixture writer did not build: %s", message)
+		}
+		return strings.TrimSpace(result.Stdout), nil
+	})
 }
 
 // WritePinDirectory links the fixture binary into the directory PATH resolves avm-pin from.

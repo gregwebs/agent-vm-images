@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/eventlog"
-	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/orderedjson"
+	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/orderedjson"
 )
 
 // managerValue is one package-manager call: what it was asked, where, and the

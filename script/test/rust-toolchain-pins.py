@@ -56,7 +56,7 @@ listed per row in the PR body; those tests are the authority now, and this suite
 holds the interface: the binaries' statuses, streams, fetch sets and event logs.
 
 Native acceptance is `script/test/rust-example.sh`; the writer's end-to-end fault
-table is `script/test/rust-toolchain-maintenance.py`.
+table is `go test ./script/test/pinsuite/rustmaintenance`.
 """
 from __future__ import annotations
 
@@ -1164,7 +1164,7 @@ DELETED_MACHINERY = (
 MACHINERY_SCOPE = (
     'script/test/fixtures/rust-toolchain/',
     'script/test/rust-toolchain-pins.py',
-    'script/test/rust-toolchain-maintenance.py',
+    'script/test/pinsuite/rustmaintenance',
 )
 
 

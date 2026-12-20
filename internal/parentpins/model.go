@@ -1401,6 +1401,9 @@ func readAptTree(apt, keyrings string) (AptTree, error) {
 		return AptTree{}, refusal("parent has no regular /etc/apt/sources.list.d/debian.sources")
 	}
 	trustedGPG, err := insideCopy(apt, "trusted.gpg")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return AptTree{}, err
+	}
 	if err == nil {
 		if _, statErr := os.Lstat(trustedGPG); statErr == nil {
 			return AptTree{}, refusal("parent ships /etc/apt/trusted.gpg; the reviewed policy has none")
@@ -1420,6 +1423,9 @@ func readAptTree(apt, keyrings string) (AptTree, error) {
 	}
 	files["usr/share/keyrings/"+filepath.Base(signed)] = signedRaw
 	trustedDir, err := insideCopy(apt, "trusted.gpg.d")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return AptTree{}, err
+	}
 	if err == nil {
 		if info, statErr := os.Stat(trustedDir); statErr == nil && info.IsDir() {
 			entries, readErr := os.ReadDir(trustedDir)

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -41,6 +42,10 @@ func PrepareSecondPass(executables []string) error {
 	if os.Getenv(execRestrictedEnv) == "1" {
 		return nil
 	}
+	// Landlock restricts the calling thread, not every thread of the process.
+	// Keep the inside process on this thread so every child it starts inherits
+	// the restriction instead of racing a scheduler migration.
+	runtime.LockOSThread()
 	return restrictExec(executables)
 }
 

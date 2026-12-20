@@ -115,4 +115,38 @@ if msb_mode_is_755 "$work/mutant/bin/msb" "$work/bsd-stat"; then
     fail 'msb mode guard accepted 0644'
 fi
 echo 'ci boot runtime rejected an msb with mode 644'
+# The helper's own control, including the failure that broke the suite: a stat
+# that prints a filesystem block for `-f` and THEN fails must contribute nothing
+# to the mode. Each dialect is forced through the stub, so every control runs on
+# every host instead of only where that stat ships.
+file_mode_dir="$work/file-mode"
+mkdir -p "$file_mode_dir/bin"
+: >"$file_mode_dir/probe"
+chmod 0640 "$file_mode_dir/probe"
+mode=$(file_mode "$file_mode_dir/probe") || fail 'file_mode cannot read a readable path'
+[ "$mode" = 640 ] || fail "file_mode returned '$mode', expected 640"
+[ "$(printf '%s\n' "$mode" | grep -c .)" = 1 ] ||
+    fail "file_mode returned a multi-line mode: '$mode'"
+cp "$file_mode_dir/probe" "$file_mode_dir/copy"
+chmod "$mode" "$file_mode_dir/copy" || fail "file_mode returned a mode chmod rejects: '$mode'"
+echo '  ok: file_mode returns one octal mode that chmod accepts'
+for shape in bsd gnu; do
+    install_file_mode_stat_shim "$file_mode_dir/bin/$shape"
+    mode=$(REAL_STAT="$REAL_STAT" FILE_MODE_STAT_SHAPE="$shape" \
+        PATH="$file_mode_dir/bin/$shape:$PATH" file_mode "$file_mode_dir/probe") ||
+        fail "file_mode cannot read a mode through the $shape stat dialect"
+    case "$mode" in
+        [0-7][0-7][0-7] | [0-7][0-7][0-7][0-7]) ;;
+        *) fail "the $shape stat dialect produced a contaminated mode: '$mode'" ;;
+    esac
+    [ "$mode" = 640 ] || fail "file_mode returned '$mode' through the $shape stat dialect"
+    echo "  ok: file_mode reads the mode through the $shape stat dialect"
+done
+install_file_mode_stat_shim "$file_mode_dir/bin/none"
+if mode=$(REAL_STAT="$REAL_STAT" FILE_MODE_STAT_SHAPE=none \
+    PATH="$file_mode_dir/bin/none:$PATH" file_mode "$file_mode_dir/probe"); then
+    fail 'file_mode reported success when neither stat dialect works'
+fi
+[ -z "$mode" ] || fail "file_mode printed '$mode' while failing"
+echo '  ok: file_mode reports a failed read as a status, not as an empty mode'
 echo 'ci boot runtime controls passed'

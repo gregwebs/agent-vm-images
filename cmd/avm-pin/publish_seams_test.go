@@ -6,7 +6,7 @@ package main
 // it (ADR 0017, decision D1). Two builds are made from this package and the assertions
 // are over the compiled bytes and the parser's grammar, so a seam that leaked into the
 // shipped binary fails here even if nothing calls it. The seam's own behaviour is held
-// by the shell suites that drive it (script/test/upgrade-scripts.sh,
+// by the suites that drive it (script/test/pinsuite/upgradescripts,
 // script/test/pinsuite/dshupgrade, script/test/opencode-pnpm-upgrade.sh).
 
 import (

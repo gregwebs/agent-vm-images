@@ -181,9 +181,11 @@ if [ "$guard_only" = false ]; then
     # (#213 slice 7, #267) and the pnpm bootstrap suite (#211) drive the shipped
     # entry points end to end and hold the
     # fixture builders their shell suites call. They run
-    # concurrently: each suite compiles into its own path, and the wrappers'
-    # shared output is installed by rename, so a reader never sees a
-    # half-written binary. `-v` is required, not cosmetic: each suite prints its
+    # concurrently: each suite compiles into a private path, the build wrappers
+    # take a per-output cross-process lock and publish by rename from a private
+    # stage (so direct wrapper callers cannot expose a partial binary), and
+    # BuildLocked copies to immutable per-process paths, so a reader never sees a
+    # half-written or rewritten binary. `-v` is required, not cosmetic: each suite prints its
     # own case count and floor, and a passing run is exactly when that count has
     # to be readable, so the package summariser may not swallow it. This line stays
     # unfiltered: a suite's floor is a whole-suite property, and `-run` there fails
@@ -193,7 +195,13 @@ if [ "$guard_only" = false ]; then
     # AGENT_VM_GOPLS_STAGE_ALLOW_PARTIAL_RUN, AGENT_VM_GOPLS_PINS_ALLOW_PARTIAL_RUN,
     # AGENT_VM_GOPLS_MAINTENANCE_ALLOW_PARTIAL_RUN,
     # AGENT_VM_GOPLS_WRITER_ALLOW_PARTIAL_RUN, AGENT_VM_LAYERBUILD_ALLOW_PARTIAL_RUN,
-    # AGENT_VM_RELEASE_ALLOW_PARTIAL_RUN).
+    # AGENT_VM_RELEASE_ALLOW_PARTIAL_RUN,
+    # AGENT_VM_PARENTPINS_ALLOW_PARTIAL_RUN, AGENT_VM_BASEINPUTS_ALLOW_PARTIAL_RUN,
+    # AGENT_VM_CHROMEMCP_ALLOW_PARTIAL_RUN, AGENT_VM_AGENTVERSIONS_ALLOW_PARTIAL_RUN,
+    # AGENT_VM_UPGRADESCRIPTS_ALLOW_PARTIAL_RUN,
+    # AGENT_VM_RUSTMAINTENANCE_ALLOW_PARTIAL_RUN).
+    # The new #388 packages in this aggregate are script/test/pinsuite/parentpins,
+    # baseinputs, chromemcp, agentversions, upgradescripts and rustmaintenance.
     # The example-layer runner's suite is script/test/pinsuite/layerbuild; the
     # runner's own bounds, evidence and JSON-parsing unit tests run in the fast
     # ./internal/... aggregate above (internal/layerbuild).
@@ -208,12 +216,6 @@ if [ "$guard_only" = false ]; then
     # times one rotation and just under four times two rotations is the margin this
     # needs on a loaded CI runner; the job's own ceiling is #276's, not this line's.
     (cd "$contract_module" && GOFLAGS=-mod=vendor GOTOOLCHAIN=auto go test -v -timeout 30m "${harness_packages[@]}")
-    # The bumper's own table: it drives all three writers in one run and is the
-    # end-to-end caller of the fixture builder the pin suites share
-    # (`script/dev/avm-test.sh`; the Claude and Codex hook suites and the
-    # vendored-installer suite below call it too), so leaving it ungated leaves
-    # that seam unexercised in CI.
-    bash script/test/agent-versions.sh
     # The committed Codex payload closure (#97) is the Go table above: the offline
     # pin/evidence/archive/preflight cases and the owner writer's staging rules.
     # The hook and the real patched installer are below; the real pin, real cosign
@@ -243,7 +245,6 @@ if [ "$guard_only" = false ]; then
     # still scans its fixtures for the names of the machinery that ran the deleted
     # programs (`guards.install`, the OS re-exec and its program list).
     python3 script/test/rust-toolchain-pins.py
-    python3 script/test/rust-toolchain-maintenance.py
     # The Go example's gopls closure (#103, ported from Python in #349): its five
     # suites are Go packages in the pinsuite aggregate above --
     # script/test/pinsuite/goplspins (the real-go pin/install table),
@@ -257,12 +258,12 @@ if [ "$guard_only" = false ]; then
     # already runs under, so nothing downloads a compiler. The shared fixture
     # machinery and the feasibility probe are script/test/pinsuite/goplsfixture, also
     # run by that aggregate.
-    for suite in agent-versions apt-sources agy-installer claude-installer codex-installer copilot-installer copilot-verify \
+    for suite in apt-sources agy-installer claude-installer codex-installer copilot-installer copilot-verify \
         opencode-installer opencode-pnpm-prepare-lock opencode-pnpm-install opencode-pnpm-upgrade \
         opencode-plugins-verify run-pnpm pi-install pi-bridge-install \
         pi-prepare-lock pi-verify pi-wrapper shipped-installer-contracts tool-access \
-        vendored-installers upgrade-scripts \
-        install-build-ca install-shellcheck install-zellij host-watchdog transactional-publish \
+        vendored-installers \
+        install-build-ca install-shellcheck install-zellij host-watchdog \
         standard-certification build-entrypoint contracts-formatter \
         ci-boot-bind ci-boot-runtime ci-boot-prepare; do
         echo "=== $suite ==="
@@ -334,14 +335,6 @@ if [ "$guard_only" = false ]; then
     # interrupted run, inspected parent on every build, LSP client faults): no
     # daemon, so they belong here; its native phases are the evidence run's work.
     bash script/test/go-example.sh --self-test
-    # Updater transaction and signal table (#41): the host-only writer's statuses.
-    python3 script/test/chrome-mcp-upgrade.py
-    # Parent-pin resolver/publisher table (#95): authenticated resolution,
-    # mutation refusals and publication containment, all hermetic.
-    python3 script/test/parent-pins.py
-    # Repository base identity (#95): the committed manifest, the generator, the
-    # in-build verifier and the copied extension default, all hermetic.
-    python3 script/test/base-inputs.py
     # The network-request label contract (ADR 0014): grammar boundaries,
     # launcher-parity vectors, the strict source form and the ownership table.
     python3 script/test/network-requests-tests.py

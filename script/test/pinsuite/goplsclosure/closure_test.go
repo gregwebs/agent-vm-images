@@ -1117,8 +1117,8 @@ func deletedOracleIsAbsent(t *testing.T, root string) []guardResult {
 	results = append(results,
 		guardResult{fmt.Sprintf("the scan covered at least %d tracked files", 1000),
 			len(bodies) >= 1000, fmt.Sprintf("(%d)", len(bodies))},
-		guardResult{fmt.Sprintf("the scan covered at least %d tracked Python files", 100),
-			pythonCount >= 100, fmt.Sprintf("(%d)", pythonCount)})
+		guardResult{fmt.Sprintf("the scan covered at least %d tracked Python files", 90),
+			pythonCount >= 90, fmt.Sprintf("(%d)", pythonCount)})
 	listing := map[string]bool{}
 	for _, file := range bodies {
 		listing[file[0]] = true

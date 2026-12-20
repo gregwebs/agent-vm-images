@@ -9,7 +9,9 @@
 #
 # It prints one absolute path: the binary it wrote. Pass `--fixture` to build with
 # `-tags example_fixture`, which is how a suite gets the fixture seams (decision
-# D1); the shipped binary never carries them.
+# D1); the shipped binary never carries them. Publication is staged under a
+# per-output lock and renamed into place so concurrent direct callers never
+# observe a partial helper.
 #
 # Before it compiles anything, a build from a checkout runs the guarded-import
 # register (owner ruling G2 of #188): "before any fixture child is built". The
@@ -127,6 +129,8 @@ esac
 
 out="$root/target/example-helper/$layer/$os-$arch"
 mkdir -p "$out"
+# shellcheck source=/dev/null
+. "$script_root/script/build/build-publication.sh"
 
 if [ -f "$root/cmd/avm-pin/main.go" ]; then
     # The guard's scope is the checkout it runs in, so it runs in $root: a fixture
@@ -153,12 +157,22 @@ fi
 # the build otherwise). On the host the module's own toolchain selection is what
 # makes the same rule hold, so this uses GOTOOLCHAIN=auto: go rewrites the
 # compiler to go.mod's `toolchain` line or refuses.
+AVM_BUILD_STAGE="$out/$binary.stage.$$"
+trap avm_build_cleanup EXIT
+avm_build_lock_acquire "$out/$binary.publish-lock" || {
+    echo 'example-helper: cannot lock the helper build' >&2
+    exit 1
+}
+rm -f "$AVM_BUILD_STAGE"
 (
     cd "$module" || exit 1
     env -u GOEXPERIMENT -u GOFLAGS -u CGO_ENABLED -u GOOS -u GOARCH -u GOWORK \
         GOTOOLCHAIN=auto GOENV=off GOWORK=off GOOS="$os" GOARCH="$arch" \
         GOAMD64=v1 GOARM64=v8.0 GOFLAGS=-mod=vendor GOPROXY=off CGO_ENABLED=0 \
-        go build -trimpath -buildvcs=false -o "$out/$binary" ${tags[@]+"${tags[@]}"} .
+        go build -trimpath -buildvcs=false -o "$AVM_BUILD_STAGE" ${tags[@]+"${tags[@]}"} .
 ) >&2
+mv -f "$AVM_BUILD_STAGE" "$out/$binary"
+AVM_BUILD_STAGE=''
+avm_build_lock_release
 
 printf '%s\n' "$out/$binary"

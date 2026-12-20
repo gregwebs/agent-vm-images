@@ -179,7 +179,7 @@ argument is still one publisher on two channels, and the pin is still hash-only.
   and the recipe's mounts, plus per-field mutations and the "not a base input"
   assertion.
 - `script/test/standard-image.sh`, `script/test/standard-certification.sh`,
-  `script/test/agent-versions.sh` and
+  `go test ./script/test/pinsuite/agentversions` and
   `script/test/shipped-installer-network.sh`: the finished-image audit (byte-exact
   report, empty stderr, `0:0` ownership, no `antigravity` name, switch on and mode
   `755`), the final gate and PATH identity, the bumper's manifest-only resolution

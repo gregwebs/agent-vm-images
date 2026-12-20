@@ -141,7 +141,7 @@ func (u *upgrade) keptScratch(status int) []string {
 func (u *upgrade) refuseBeforeAnyChild() (int, bool) {
 	// The names are pnpmenv.RuntimeOverrideKey's; this message is the one
 	// script/test/pinsuite/dshupgrade's TestRules/runtime-injection and
-	// script/test/upgrade-scripts.sh parse, so it is not pnpmenv's.
+	// script/test/pinsuite/upgradescripts parses, so it is not pnpmenv's.
 	if _, overridden := pnpmenv.RuntimeOverrideKey(os.Getenv); overridden {
 		return u.fail(1, "runtime injection is unsupported"), true
 	}
