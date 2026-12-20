@@ -192,10 +192,15 @@ if [ "$guard_only" = false ]; then
     # AGENT_VM_DSHUPGRADE_ALLOW_PARTIAL_RUN, AGENT_VM_GOPLS_CLOSURE_ALLOW_PARTIAL_RUN,
     # AGENT_VM_GOPLS_STAGE_ALLOW_PARTIAL_RUN, AGENT_VM_GOPLS_PINS_ALLOW_PARTIAL_RUN,
     # AGENT_VM_GOPLS_MAINTENANCE_ALLOW_PARTIAL_RUN,
-    # AGENT_VM_GOPLS_WRITER_ALLOW_PARTIAL_RUN, AGENT_VM_LAYERBUILD_ALLOW_PARTIAL_RUN).
+    # AGENT_VM_GOPLS_WRITER_ALLOW_PARTIAL_RUN, AGENT_VM_LAYERBUILD_ALLOW_PARTIAL_RUN,
+    # AGENT_VM_RELEASE_ALLOW_PARTIAL_RUN).
     # The example-layer runner's suite is script/test/pinsuite/layerbuild; the
     # runner's own bounds, evidence and JSON-parsing unit tests run in the fast
     # ./internal/... aggregate above (internal/layerbuild).
+    #
+    # The release interface and preflight controls run as script/test/pinsuite/release
+    # in this pinsuite aggregate; internal/release tests run in the fast Go aggregate.
+    # The deleted content/HTTP/CI-boot wrapper suites left with #386.
     #
     # -timeout 30m: the dsh upgrade suite is serial (it must be: its signal rows are
     # timing-sensitive) and measures 252 s for one rotation and 509 s for -count=2 on
@@ -258,8 +263,8 @@ if [ "$guard_only" = false ]; then
         pi-prepare-lock pi-verify pi-wrapper shipped-installer-contracts tool-access \
         vendored-installers upgrade-scripts \
         install-build-ca install-shellcheck install-zellij host-watchdog transactional-publish \
-        standard-certification build-entrypoint contracts-formatter release-content release-operations release-http \
-        ci-boot-bind ci-boot-runtime ci-boot-evidence ci-boot-prepare; do
+        standard-certification build-entrypoint contracts-formatter \
+        ci-boot-bind ci-boot-runtime ci-boot-prepare; do
         echo "=== $suite ==="
         bash "script/test/$suite.sh"
     done

@@ -798,6 +798,13 @@ bash script/test/standard-node-consumers.sh agent-vm-base:local --consumer dsh -
 bash script/test/standard-node-policy.sh agent-vm-base:local --consumer dsh --platform linux/arm64
 ```
 
+## Release verification pinsuite
+
+`go test ./script/test/pinsuite/release` runs the release interface, preflight and
+subprocess controls as a serial black-box pinsuite. A filtered run is not a gate:
+set `AGENT_VM_RELEASE_ALLOW_PARTIAL_RUN=1` only when running a selected subset
+locally (for example, one named control during diagnosis).
+
 ## Contributor prerequisites and fast gates
 
 Build users need Docker and Go: `images/build.sh` compiles the `recipe-contract`

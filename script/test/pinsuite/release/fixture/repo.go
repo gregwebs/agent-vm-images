@@ -246,9 +246,6 @@ var HandRolledExempt = map[string]Exemption{
 	"script/test/pinsuite/release/fixture_repo_test.go": {
 		2, "the #85 maintenance/fsmonitor control calls that must re-enable maintenance and leave fsmonitor unpinned to prove both directions",
 	},
-	"script/test/release-operations.py": {
-		2, "the #85 controls, which must re-enable maintenance to prove both directions",
-	},
 }
 
 var repositoryWritingSubcommands = map[string]bool{"init": true, "commit": true}

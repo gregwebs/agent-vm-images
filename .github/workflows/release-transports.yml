@@ -53,7 +53,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p target/ci-logs
-          python3 script/test/host-watchdog.py 7200 bash script/test/release-transports.sh \
+          python3 script/test/host-watchdog.py 7200 bash script/release/avm-release.sh transports \
             --arch "$NATIVE_ARCH" --scratch-root "$RUNNER_TEMP/transport-scratch" \
             2>&1 | tee target/ci-logs/transports.log
       - name: Evidence summary

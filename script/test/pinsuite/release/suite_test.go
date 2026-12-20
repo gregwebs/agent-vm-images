@@ -52,6 +52,7 @@ var roster = []string{
 	"TestChangedRecordedDraftStopsBeforeSigningOrUpload/draft-tag",
 	"TestChangedRecordedDraftStopsBeforeSigningOrUpload/draft-target",
 	"TestCleanCommittedEntrypointNeedsNoBytecodeEnvironment",
+	"TestDeletedPythonHarnessAbsent",
 	"TestFixtureCommitLeavesNoBackgroundMaintenance",
 	"TestFixtureRepositoriesAreCreatedOnlyByCommitFixture",
 	"TestGlobalFsmonitorStartsNoDaemonInFixture",

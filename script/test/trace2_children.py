@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Children a git command started, read from a trace2 event stream.
 
-Shared by `release-operations.py` and `ci-boot-bind.sh` so the argv predicate that guards
-cleanup has one implementation instead of a shell copy that drifts (#88). The command line
-form prints one matching argv per line and exits 0 whether or not it found any, so a shell
+Used by `ci-boot-bind.sh` and its mutants so the argv predicate that guards cleanup has one
+implementation instead of a shell copy that drifts (#88). The Go release suite has its own
+reader implementing the same predicate deliberately a second time, and failing on a
+missing, empty or malformed trace instead of returning an empty list. The command line form
+prints one matching argv per line and exits 0 whether or not it found any, so a shell
 caller reports the spawns rather than a status code.
 """
 from __future__ import annotations
