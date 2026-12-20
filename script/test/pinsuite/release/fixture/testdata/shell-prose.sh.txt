@@ -1,0 +1,3 @@
+#!/bin/sh
+echo "git commit -qm x"
+# git init -q

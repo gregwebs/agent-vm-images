@@ -1229,7 +1229,12 @@ def main():
         (contract / 'out/recipe-contract').write_bytes(b'fixture helper')
         (contract / 'out/run-install.sh').write_text('fixture run-install\n')
         assert not os.access(contract / 'out/recipe-contract', os.X_OK), 'the fake mount helper must not be executable'
+        # The scratch tree is a synthetic checkout, not a complete copy of the
+        # repository. Git status must inspect the source worktree it was built
+        # from; otherwise every tracked file absent from the scratch tree is
+        # listed as a deletion and its output can exceed the command bound.
         environment = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ['PATH'],
+                           GIT_WORK_TREE=str(source_root),
                            AGENT_VM_EVIDENCE_ROOT=str(work / 'evidence-subprocess'),
                            AGENT_VM_CONTRACT_DIR=str(host_shape / 'out'),
                            RECIPE_CONTRACT_CONTEXT=str(contract))

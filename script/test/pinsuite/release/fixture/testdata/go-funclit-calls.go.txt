@@ -1,0 +1,13 @@
+package p
+
+func f(git func(string) string, run func(func(), ...string)) {
+	run(func() {}, "git", "init")
+	go func() {
+		git("init")
+	}()
+	go func(command string) {}(git("commit"))
+	defer func() {
+		run("git", "commit")
+	}()
+	defer func(command string) {}(git("init"))
+}

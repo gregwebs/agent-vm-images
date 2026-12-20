@@ -1,0 +1,5 @@
+package p
+
+// git init -q
+
+var message = "a fixture that runs git init to build"
