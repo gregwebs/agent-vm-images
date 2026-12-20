@@ -1,0 +1,15 @@
+package p
+
+func f(git func(string) string) {
+	if git("init") {
+	}
+	for i := 0; i < 1; git("commit") {
+	}
+	for git("commit") != "" {
+	}
+	for range git("init") {
+	}
+	switch git("commit") {
+	case "x":
+	}
+}

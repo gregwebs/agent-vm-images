@@ -1,0 +1,3 @@
+import subprocess
+
+value = f"git init {git('commit')}"
