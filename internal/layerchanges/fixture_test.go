@@ -72,12 +72,18 @@ func newFixture(t *testing.T) *fixture {
 	}
 	f.git("init", "--quiet", "--initial-branch=main")
 	files := map[string]*string{
-		"README.md":                                             put("# fixture\n"),
-		"examples/layers/README.md":                             put("# layers\n"),
-		"examples/layers/go-dev/notes.txt":                      put("notes\n"),
-		"images/Dockerfile":                                     put("FROM scratch\n"),
-		"script/test/contracts.sh":                              put("#!/bin/sh\n"),
-		"script/test/chrome-example.sh":                         put("#!/bin/sh\n"),
+		"README.md":                        put("# fixture\n"),
+		"examples/layers/README.md":        put("# layers\n"),
+		"examples/layers/go-dev/notes.txt": put("notes\n"),
+		"images/Dockerfile":                put("FROM scratch\n"),
+		"script/test/contracts.sh":         put("#!/bin/sh\n"),
+		"script/ci/layer-build.sh":         put("#!/bin/sh\n"),
+		"script/ci/assert-go-toolchain.sh": put("#!/bin/sh\n"),
+		"go.mod":                           put("module fixture\n"),
+		"go.sum":                           put(""),
+		"internal/layerbuild/runner.go":    put("package layerbuild\n"),
+		"vendor/modules.txt":               put("# fixture\n"),
+		"script/test/chrome-example.sh":    put("#!/bin/sh\n"),
 		"script/test/fixtures/network-requests/run-in-image.sh": put("#!/bin/sh\n"),
 	}
 	for _, layer := range selfTestEgressLayers {

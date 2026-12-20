@@ -626,8 +626,9 @@ publish nothing. `contracts.sh` checks them statically, and
 `example-layers.yml` builds every one of them cold on amd64 and arm64 when a
 change touches that context or a shared build input; an unrelated change starts
 no layer build. `script/ci/layer-changes.sh` (the `avm-ci` binary) does the
-per-layer narrowing and `script/test/layer-build.sh` does the cold build,
-including the parent pull and the platform inspections
+per-layer narrowing and `script/ci/layer-build.sh` (the `avm-ci layer-build`
+binary) does the cold build, including the parent pull and the platform
+inspections
 ([ADR 0010](docs/adr/0010-layer-build-ci.md)).
 `chrome-devtools` additionally keeps its runtime suite, and the interrupted-run
 path (cleanup after the workflow watchdog fires) is re-proved by
@@ -811,6 +812,12 @@ Rust/rustfmt/clippy **1.98.1** for the independent test-only Cargo package.
 The fixture tests trace `commit`'s maintenance child, which git 2.30 introduced.
 `#!/bin/sh` scripts are syntax-checked with `dash -n` (macOS ships `/bin/dash`);
 without dash the gate falls back to `sh -n` with a note, and CI requires dash.
+The example-layer harness suite is `script/test/pinsuite/layerbuild` (over
+`pinsuite/harness`, plus `internal/layerbuild`'s bounds, evidence and JSON unit
+tests). Its baseline prerequisites are `bash`, `python3`, `git`, `go` and `tee`;
+GNU `sha256sum`, GNU `stat -c` and GNU `timeout` are checked only by the
+installer and Roc tests that need them, so a host without GNU coreutils still
+runs the runner lifecycle cases and fails only those tests.
 The Rust fixture suites (`rust-toolchain-pins.py`, `rust-toolchain-maintenance.py`)
 need a real `gpg` and `go`: both drive the layer's helper and the `avm-pin` writer
 as child processes over a signed synthetic distribution, and the maintenance suite
@@ -966,17 +973,18 @@ bash script/test/parent-identity.sh agent-vm-base:local --platform linux/arm64
 CI uses read-only permissions, pinned actions and checkout without persisted
 credentials. `example-layers.yml` has provisional bounds. Its `changes` job is
 5 minutes checkout + 10 selector + 5 summary + 10 upload inside a 35-minute job.
-Each native row is 5 checkout + 20 prerequisites + 80 cold build (the runner's own
-4500-second supervisor plus 90-second TERM grace) + 5 summary + 10 upload = 120
-inside 130; a row whose layer has an egress fixture spends 5 + 20 + 105 (the
+Each native row is 5 checkout + 10 setup-go + 10 toolchain assertion + 10 build
+avm-ci + 20 prerequisites + 80 cold build (the runner's own 4500-second
+supervisor plus 90-second TERM grace) + 5 summary + 10 upload = 150 inside 160; a
+row whose layer has an egress fixture spends 5 + 10 + 10 + 10 + 20 + 105 (the
 runner's 5700-second supervisor plus 290-second grace, because it must outlast
 both escalation windows of the smoke's own watchdog, of which the EGRESS phase is
-940 seconds plus two 100-second windows) + 5 + 10 = 145 inside 155. A Chrome row
+940 seconds plus two 100-second windows) + 5 + 10 = 175 inside 185. A Chrome row
 adds its 60-minute suite
 (3300-second watchdog plus
 110-second grace, 3520 < 3600) and the 14-minute arm64 watchdog control
-(600-second watchdog plus 110-second grace, 820 < 840), 194 inside 205 (219
-inside 230 if a runtime-suite layer gains a fixture). The selector picks both the
+(600-second watchdog plus 110-second grace, 820 < 840), 224 inside 235 (249
+inside 260 if a runtime-suite layer gains a fixture). The selector picks both the
 row and the cold-build ceilings from fixture discovery, never from a list of
 layer names. Reset
 bounds to at least 1.5× the first green per-layer, per-architecture measurements,

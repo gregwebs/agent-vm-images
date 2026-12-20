@@ -71,7 +71,7 @@ Three constraints shape the decision:
    with findings, so the layer's `rust-dev-helper kache-probe` decides the
    report: a non-optional failure, a failed probe or shims that are not active
    fails the build.
-   `layer-build.sh` also proves that a 404 or wrong bytes leaves nothing
+   `avm-ci layer-build`'s suite also proves that a 404 or wrong bytes leaves nothing
    installed.
 
 ## Consequences

@@ -125,6 +125,11 @@ fi
 (cd "$contract_module" && GOFLAGS=-mod=vendor GOTOOLCHAIN=auto go vet "${go_packages[@]}" "${harness_packages[@]}")
 (cd "$contract_module" && GOFLAGS=-mod=vendor GOTOOLCHAIN=auto go build "${go_packages[@]}" "${harness_packages[@]}")
 (cd "$contract_module" && golangci-lint run "${go_packages[@]}" "${harness_packages[@]}")
+# The example-layer runner's test-only timing seam is build-tagged, so the
+# default-tag gates above never compile it. Vet and lint the tagged fixture
+# build too, not only the suite's own compilation of it.
+(cd "$contract_module" && GOFLAGS=-mod=vendor GOTOOLCHAIN=auto go vet -tags layerbuild_fixture ./internal/layerbuild ./cmd/avm-ci)
+(cd "$contract_module" && golangci-lint run --build-tags layerbuild_fixture ./internal/layerbuild ./cmd/avm-ci)
 for helper_module in "${helper_modules[@]}"; do
     (cd "$helper_module" && GOFLAGS=-mod=vendor GOTOOLCHAIN=auto go vet ./...)
     (cd "$helper_module" && GOFLAGS=-mod=vendor GOTOOLCHAIN=auto go build ./...)
@@ -187,7 +192,10 @@ if [ "$guard_only" = false ]; then
     # AGENT_VM_DSHUPGRADE_ALLOW_PARTIAL_RUN, AGENT_VM_GOPLS_CLOSURE_ALLOW_PARTIAL_RUN,
     # AGENT_VM_GOPLS_STAGE_ALLOW_PARTIAL_RUN, AGENT_VM_GOPLS_PINS_ALLOW_PARTIAL_RUN,
     # AGENT_VM_GOPLS_MAINTENANCE_ALLOW_PARTIAL_RUN,
-    # AGENT_VM_GOPLS_WRITER_ALLOW_PARTIAL_RUN).
+    # AGENT_VM_GOPLS_WRITER_ALLOW_PARTIAL_RUN, AGENT_VM_LAYERBUILD_ALLOW_PARTIAL_RUN).
+    # The example-layer runner's suite is script/test/pinsuite/layerbuild; the
+    # runner's own bounds, evidence and JSON-parsing unit tests run in the fast
+    # ./internal/... aggregate above (internal/layerbuild).
     #
     # -timeout 30m: the dsh upgrade suite is serial (it must be: its signal rows are
     # timing-sensitive) and measures 252 s for one rotation and 509 s for -count=2 on
@@ -321,11 +329,6 @@ if [ "$guard_only" = false ]; then
     # interrupted run, inspected parent on every build, LSP client faults): no
     # daemon, so they belong here; its native phases are the evidence run's work.
     bash script/test/go-example.sh --self-test
-    # Example-layer CI (#33): the cold-build life cycle against a fake docker,
-    # including the three installers' URL diagnostics. The event/diff selector's
-    # cases are Go tests in internal/layerchanges, run above with the module. No
-    # daemon or network.
-    bash script/test/layer-build.sh --self-test
     # Updater transaction and signal table (#41): the host-only writer's statuses.
     python3 script/test/chrome-mcp-upgrade.py
     # Parent-pin resolver/publisher table (#95): authenticated resolution,

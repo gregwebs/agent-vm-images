@@ -48,7 +48,8 @@ filesystem, so a new `examples/layers/<name>` with a `Dockerfile` produces rows
 with no YAML edit, and a context that loses its recipe fails closed rather than
 disappearing from the matrix.
 
-**Every row builds cold.** `script/test/layer-build.sh` pulls the layer's
+**Every row builds cold.** `script/ci/layer-build.sh` (the `avm-ci layer-build`
+binary) pulls the layer's
 committed, digest-pinned released-standard parent on every invocation, asserts
 the daemon, host and inspected parent platform, then builds the exact context
 with `--no-cache --progress=plain` under an invocation-owned tag. The built image
@@ -99,8 +100,10 @@ by [ADR 0014](0014-image-network-requests.md).
 The runner's bounds are the same shape as the rest of this decision — provisional
 floors derived from the supervisor chain, not measurements. A layer with a
 fixture gets a 5700-second supervisor with a 290-second grace, a 105-minute
-cold-build step and a 155-minute row (230 if a runtime-suite layer gains a
+cold-build step and a 185-minute row (260 if a runtime-suite layer gains a
 fixture); every row without one keeps 4500 seconds with a 90-second grace, an
-80-minute step and 130/205-minute jobs. The choice is fixture discovery, not a
-list of layer names, and `layer-build.sh --self-test` asserts the relations
-between the nested bounds.
+80-minute step and 160/235-minute jobs. The native job also runs `setup-go`, the
+toolchain assertion and a `Build avm-ci` step before the cold build. The choice
+is fixture discovery, not a list of layer names, and the Go suite
+(`script/test/pinsuite/layerbuild` and `internal/layerbuild`) asserts the
+relations between the nested bounds.

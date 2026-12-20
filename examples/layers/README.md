@@ -73,7 +73,7 @@ workflow itself) selects all of them, and everything else selects none. A new
 directory here with a `Dockerfile` joins the matrix with no workflow edit, while a
 context that loses its recipe fails the selection instead of quietly disappearing.
 
-Every row is a cold build. `script/test/layer-build.sh` pulls the committed,
+Every row is a cold build. `script/ci/layer-build.sh` (`avm-ci layer-build`) pulls the committed,
 digest-pinned released-standard parent on every run, refuses a daemon, host or
 parent platform other than the requested native one, then builds with
 `--no-cache`. A pin that upstream withdrew therefore fails a real fetch here with
@@ -372,7 +372,7 @@ not hash to it, a published sidecar that differs from the committed one, a
 tarball whose detached OpenPGP signature does not verify against the committed
 key, an archive member outside `{kache, kache-engine, kache.asc,
 kache-engine.asc}`, and a binary that does not report `kache <KACHE_VERSION>`. A
-refused download installs nothing; `layer-build.sh` exercises that against a
+refused download installs nothing; `avm-ci layer-build` exercises that against a
 404 and against wrong bytes. The installer then creates the C/C++ shim farm from
 the bytes it just verified and refuses any shape but the marker and the six
 C/C++ links. The verifier re-checks both versions behind `RUSTC_WRAPPER`,
@@ -788,7 +788,7 @@ string is what the binary prints, not authentication.
 CI builds this layer cold on both native architectures ([CI builds](#ci-builds)).
 There is no native evidence suite and no egress smoke: the label is empty, so a
 smoke would have nothing to prove. The verifier's failure path needs neither:
-`script/test/layer-build.sh --self-test` runs it against a shimmed toolchain and
+`script/test/pinsuite/layerbuild` runs it against a shimmed toolchain and
 holds what it refuses — a run that found none of the module's expects, a
 truncated language-server reply, a different build, a wrong installed mode or
 owner — and the completion path a bare `exit 0` would fake.

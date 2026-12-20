@@ -60,8 +60,10 @@ var architectures = []Architecture{
 }
 
 const (
-	genericTimeoutMinutes      = 130
-	runtimeSuiteTimeoutMinutes = 205
+	// Job budgets include checkout, Go setup, toolchain assertion, avm-ci build,
+	// prerequisites, the cold build, summary and upload (ADR 0010, ADR 0017).
+	genericTimeoutMinutes      = 160
+	runtimeSuiteTimeoutMinutes = 235
 	// The cold-build step: the layer runner's own supervisor plus two TERM-grace
 	// windows (ADR 0010, and ADR 0014 for the egress phases). A layer with an
 	// egress fixture runs the smoke inside it and gets the larger pair.
@@ -257,7 +259,10 @@ type ChangeEvent struct {
 // change an example's frozen released parent.
 var sharedInputs = map[string]struct{}{
 	"script/ci/layer-changes.sh":            {},
-	"script/test/layer-build.sh":            {},
+	"script/ci/layer-build.sh":              {},
+	"script/ci/assert-go-toolchain.sh":      {},
+	"go.mod":                                {},
+	"go.sum":                                {},
 	"script/test/host-watchdog.py":          {},
 	"script/test/require-daemon-builder.sh": {},
 	"script/ci/apt-install.sh":              {},
@@ -276,9 +281,21 @@ var sharedInputs = map[string]struct{}{
 	"script/test/network_requests.py": {},
 }
 
+type prefixReason struct {
+	prefix string
+	reason string
+}
+
 var (
-	sharedPrefixes   = []string{"script/test/image-sources/"}
-	selectorPrefixes = []string{"cmd/avm-ci/", "internal/layerchanges/"}
+	sharedPrefixes = []prefixReason{
+		{"script/test/image-sources/", "shared parent inventory or source policy"},
+		{"cmd/avm-ci/", "shared CI binary source"},
+		{"internal/layerbuild/", "shared CI binary source"},
+		{"vendor/", "shared build input"},
+	}
+	selectorPrefixes = []prefixReason{
+		{"internal/layerchanges/", "shared selector source"},
+	}
 )
 
 var chromeInputs = map[string]struct{}{
@@ -531,11 +548,15 @@ func sharedReason(path string) (string, bool) {
 	if _, shared := sharedInputs[path]; shared {
 		return fmt.Sprintf("shared build input: %s", path), true
 	}
-	if hasPrefix(path, sharedPrefixes) {
-		return fmt.Sprintf("shared parent inventory or source policy: %s", path), true
+	for _, entry := range sharedPrefixes {
+		if strings.HasPrefix(path, entry.prefix) {
+			return fmt.Sprintf("%s: %s", entry.reason, path), true
+		}
 	}
-	if hasPrefix(path, selectorPrefixes) {
-		return fmt.Sprintf("shared selector source: %s", path), true
+	for _, entry := range selectorPrefixes {
+		if strings.HasPrefix(path, entry.prefix) {
+			return fmt.Sprintf("%s: %s", entry.reason, path), true
+		}
 	}
 	return "", false
 }

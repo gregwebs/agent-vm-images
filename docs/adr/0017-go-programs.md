@@ -666,8 +666,8 @@ is deleted, and its self-test cases are Go tests in `internal/layerchanges` over
 a scratch repository. The workflow's `changes` job installs the `go.mod`
 toolchain before running the wrapper, and its path envelope names the wrapper,
 `cmd/avm-ci/**` and `internal/layerchanges/**`; a change under either source
-prefix is a shared input that selects every layer. The remaining example-layer CI
-shell harness (`script/test/layer-build.sh`) is #384, blocked by #189.
+prefix is a shared input that selects every layer. The example-layer CI harness
+was ported in #384; see the entry below.
 
 **The tool-layer upgrades publish through `avm-pin publish` (#262).** The five
 upgrades — dsh, Pi, the bridge, the Antigravity provider and the OpenCode plugin —
@@ -858,3 +858,35 @@ rules rather than one shared sentence (#349). The go-example harness fixtures
   example builder stages keep an equivalent guard.
 - Python stays in the base image as a user feature. CI drops `python3` only
   after the harness port.
+
+**The example-layer CI harness is `avm-ci layer-build` (#384).**
+`cmd/avm-ci layer-build`, backed by `internal/layerbuild`, replaces the retired
+shell runner (#384); `script/ci/layer-build.sh` is the stable wrapper and
+`script/test/pinsuite/layerbuild` is the black-box suite over `pinsuite/harness`
+that imports nothing under `internal`. The runner keeps the retired runner's
+observable contract: phases, command argv, evidence file names and keys, exit
+statuses, signal and cleanup ordering, and watchdog bounds. Its children
+(`host-watchdog.py`, `network_requests.py`, `network-requests-egress.sh` and the
+layer installers) stay where they were. The harness's suite-only timing seams
+are compiled only into a `layerbuild_fixture` build:
+`--fixture-egress-bounds` and `--fixture-egress-watchdog`; the production binary
+keeps `DOCKER`, `LAYER_BUILD_EGRESS_RUNNER` and `LAYER_BUILD_SUPERVISED` and
+ignores the retired `LAYER_BUILD_SELF_TEST*` variables. Named extensions and
+divergences: `--flag=VALUE` is accepted; `--help`/`-h` exits 2; usage to stderr
+now prints one `layer-build: <error>` line and the `avm-ci layer-build` usage
+line, with no `--self-test` line; JSON inspect parsing in `docker.go`
+reproduces the jq rules for accepted and rejected shapes while rendering arrays
+and objects compactly and keeping exotic number lexemes, and multiple
+concatenated JSON documents are rejected as malformed where jq evaluates each
+document (top-level `null` is reproduced, not a divergence). Further named
+divergences: `command.*` evidence lines use Go's shell quoting rather than bash
+`printf %q`; `docker.go` is stricter about trailing-newline string values and
+non-standard number literals (`012`, `NaN`) that jq accepted or rendered
+differently, and it preserves number lexemes where jq normalizes them; the
+checkout root is resolved physically rather than bash's logical `pwd` path; a
+child's stdin is `/dev/null` rather than inherited; clearing `*.log` also
+removes dot-prefixed `*.log` files that bash's glob skipped. Inherited ignored
+SIGINT/SIGHUP dispositions stay ignored, matching bash, while a Go-built test
+fake does not inherit `SIG_IGN` for SIGTERM during cleanup the way bash
+children do; real `tee` keeps that behavior and no case depends on the
+difference.

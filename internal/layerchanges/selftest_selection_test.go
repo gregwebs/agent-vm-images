@@ -134,11 +134,11 @@ func TestSelfTestOwnPaths(t *testing.T) {
 		})
 		// Literals on purpose: the test checks the constants instead of restating
 		// them. The names are facts about this fixture tree.
-		rowTimeout := []int{130}
+		rowTimeout := []int{160}
 		if testCase.layer == "chrome-devtools" {
-			rowTimeout = []int{205}
+			rowTimeout = []int{235}
 		} else if contains(selfTestEgressLayers, testCase.layer) {
-			rowTimeout = []int{155}
+			rowTimeout = []int{185}
 		}
 		s.expect(testCase.label+": row timeout", rowTimeouts(rows), rowTimeout)
 		buildTimeout := []int{80}
@@ -168,24 +168,33 @@ func TestSelfTestOwnPaths(t *testing.T) {
 func TestSelfTestSharedInputs(t *testing.T) {
 	f := newFixture(t)
 	s := &selfTest{t: t, fixture: f}
-	for _, path := range []string{
-		"script/test/host-watchdog.py",
-		"script/test/contracts.sh",
-		"images/parent-pins.json",
-		"script/ci/layer-changes.sh",
-		"script/test/image-sources/tests/image_sources.rs",
-		"script/test/network_requests.py",
-		"script/test/reviewed-args.txt",
-		".github/workflows/chrome-example.yml",
-		"cmd/avm-ci/main.go",
-		"internal/layerchanges/model.go",
+	for _, entry := range []struct{ path, reason string }{
+		{"script/test/host-watchdog.py", "shared build input: script/test/host-watchdog.py"},
+		{"script/test/contracts.sh", "shared build input: script/test/contracts.sh"},
+		{"images/parent-pins.json", "shared build input: images/parent-pins.json"},
+		{"script/ci/layer-changes.sh", "shared build input: script/ci/layer-changes.sh"},
+		{"script/ci/layer-build.sh", "shared build input: script/ci/layer-build.sh"},
+		{"script/ci/assert-go-toolchain.sh", "shared build input: script/ci/assert-go-toolchain.sh"},
+		{"go.mod", "shared build input: go.mod"},
+		{"go.sum", "shared build input: go.sum"},
+		{"script/test/image-sources/tests/image_sources.rs", "shared parent inventory or source policy: script/test/image-sources/tests/image_sources.rs"},
+		{"script/test/network_requests.py", "shared build input: script/test/network_requests.py"},
+		{"script/test/reviewed-args.txt", "shared build input: script/test/reviewed-args.txt"},
+		{".github/workflows/chrome-example.yml", "shared build input: .github/workflows/chrome-example.yml"},
+		{"cmd/avm-ci/main.go", "shared CI binary source: cmd/avm-ci/main.go"},
+		{"internal/layerbuild/runner.go", "shared CI binary source: internal/layerbuild/runner.go"},
+		{"vendor/modules.txt", "shared build input: vendor/modules.txt"},
+		{"internal/layerchanges/model.go", "shared selector source: internal/layerchanges/model.go"},
 	} {
+		path := entry.path
 		head := f.branch("shared-"+strings.ReplaceAll(path, "/", "-"),
 			map[string]*string{path: put("changed\n")})
 		selection := s.selectPayload(pullRequestPayload(f.base, head), "pull_request")
 		s.expect("shared input "+path+" selects every layer", len(selection.Layers),
 			len(selfTestLayers))
 		s.expect("shared input "+path+" rows", len(selection.Jobs()), 2*len(selfTestLayers))
+		s.expect("shared input "+path+" reason",
+			contains(selection.Reasons, entry.reason), true)
 	}
 	head := f.branch("chrome-only", map[string]*string{
 		"script/test/chrome-example.sh": put("changed\n"),
@@ -238,7 +247,7 @@ func TestSelfTestEgress(t *testing.T) {
 			layersOf(selection), selfTestEgressLayers)
 		s.expect(entry.label+": rows", len(selection.Jobs()), 2*len(selfTestEgressLayers))
 		rows := rowsOf(selection)
-		s.expect(entry.label+": row timeout", rowTimeouts(rows), []int{155})
+		s.expect(entry.label+": row timeout", rowTimeouts(rows), []int{185})
 		s.expect(entry.label+": cold-build timeout", rowBuildTimeouts(rows), []int{105})
 	}
 
@@ -268,7 +277,7 @@ func TestSelfTestEgress(t *testing.T) {
 		"script/test/fixtures/network-requests/wirenboard-cpp/smoke.sh": put("x\n"),
 	})
 	s.expect("a new fixture selects its own layer", layersOf(selection), []string{"wirenboard-cpp"})
-	s.expect("a new fixture raises the row timeout", rowTimeouts(rowsOf(selection)), []int{155})
+	s.expect("a new fixture raises the row timeout", rowTimeouts(rowsOf(selection)), []int{185})
 	s.expect("a new fixture raises the cold-build timeout",
 		rowBuildTimeouts(rowsOf(selection)), []int{105})
 
@@ -276,7 +285,7 @@ func TestSelfTestEgress(t *testing.T) {
 		"script/test/fixtures/network-requests/chrome-devtools/smoke.sh": put("x\n"),
 	})
 	s.expect("a runtime-suite layer with a fixture keeps its larger row",
-		rowTimeouts(rowsOf(selection)), []int{230})
+		rowTimeouts(rowsOf(selection)), []int{260})
 	s.expect("a runtime-suite layer with a fixture gets the larger cold build",
 		rowBuildTimeouts(rowsOf(selection)), []int{105})
 
@@ -285,8 +294,8 @@ func TestSelfTestEgress(t *testing.T) {
 		layer  string
 		budget [2]int
 	}{
-		{"a layer without a fixture", "wirenboard-cpp", [2]int{130, 80}},
-		{"a runtime-suite layer without a fixture", "chrome-devtools", [2]int{205, 80}},
+		{"a layer without a fixture", "wirenboard-cpp", [2]int{160, 80}},
+		{"a runtime-suite layer without a fixture", "chrome-devtools", [2]int{235, 80}},
 	} {
 		selection = selectionOnBranch("egress-"+testCase.layer, map[string]*string{
 			"examples/layers/" + testCase.layer + "/Dockerfile": put("FROM scratch\n# changed\n"),
