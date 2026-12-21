@@ -798,8 +798,49 @@ interface for preflight and anonymous downloads because the release contract is
 the argv/environment isolation those commands carry (and the fixture suite
 observes `curl`), not a second Go HTTP client. A `release_fixture` build tag
 scales only the resource caps for tiny OCI interface fixtures; shipped builds
-carry the real caps and no fixture seam. The remaining Python release harness
-stays as the interface oracle and is tracked by [#386](https://github.com/gregwebs/agent-vm-images/issues/386), blocked by #190.
+carry the real caps and no fixture seam.
+
+**The release harness is Go (#386).** The release interface and preflight controls
+live in `script/test/pinsuite/release` over `pinsuite/harness`, importing nothing
+under `internal`. This package's cases run serially; the pinsuite aggregate runs
+packages concurrently, and this package is one of them. The package freezes a
+roster of nineteen top-level cases and thirty-two named subtests, rejects a
+filtered run unless `AGENT_VM_RELEASE_ALLOW_PARTIAL_RUN=1`, fails a run that grades
+nothing, grades every `-count` rotation independently, and arms a permanent
+`TestMain` tripwire whose `python`, `python3` and `python3.8` through `python3.20`
+shims log argv and exit 97 before any case runs. The multi-call fake external
+clients are one Go `faketools` binary installed through per-case shell launchers
+that pass an absolute config path, because production sanitizes child
+environments; no `syft` role is installed. The eleven Python harness, launcher and
+fake-CLI files are deleted, and `TestDeletedPythonHarnessAbsent` holds their
+absence on disk and in `git ls-files`. The fixture-repository census now covers
+Python, shell and Go suite sources with a pre-deletion differential against the
+Python oracle and reviewed exemptions, including the two forced #85 control calls
+in the new Go test file. The Go scanner checks compound statement headers and
+outer call arguments around function literals; its control snippets live in
+`script/test/pinsuite/release/fixture/testdata/*.txt` and are copied into temporary
+roots, so they are not sites in the scanned tree.
+
+The interface suite installs a fixture `python3` role that checks production's
+`render-released-agent-probe.py` invocation contract instead of running the copied
+renderer. That stops covering renderer source breakage, a missing copied renderer
+and a slow render in the interface suite; `render-released-agent-probe.py
+--self-test` remains the renderer gate, and production `verify --boot` still
+depends on Python. The fixture `msb exec` role validates the rendered probe and
+fixture boot probe strings it receives. The Go trace2 reader is a deliberate
+second implementation of the #88 `argv[1:2]` predicate and fails on a missing,
+empty or malformed trace file. Traceback-absence checks also assert no Go crash
+text. Per-call Python timeouts become the single accepted ten-minute
+`harness.Run` bound. `MakeLayout` takes the graph from the product `content
+inventory` command as the oracle did; the fixture package's independent digest
+and size computation is only a cross-check assertion. The fsmonitor skip semantics
+are preserved from the oracle: a missing builtin backend fails on CI and skips
+with a recorded reason on a non-CI host, while an `fsmonitor--daemon` status
+timeout skips on any host including CI. `contracts.sh` no longer invokes the
+deleted wrapper suites and names the new acknowledgement variable;
+`.github/workflows/release-transports.yml` invokes `avm-release.sh transports`.
+`script/test/trace2_children.py` remains for `ci-boot-bind.sh`, whose mutants
+still use it.
 
 **The remaining maintainer programs are Go (#191).** `base-inputs`, the parent-pin resolver and refresher, `agent-versions`, the Chrome MCP updater, the Rust toolchain writer and `adopt-pi-bridge-pnpm` are now subcommands of `avm-pin` over `internal/baseinputs`, `internal/parentpins`, `internal/agentversions`, `internal/chromemcp`, `internal/rustupgrade` and a thin dispatch in `cmd/avm-pin`. The stable `.sh` paths (`script/build/base-inputs.sh`, `script/dev/refresh-parent-pins.sh`, `script/dev/upgrade-chrome-devtools-mcp.sh`, `script/dev/upgrade-rust-toolchain.sh`, `script/build/agent-versions.sh` and `script/dev/adopt-pi-bridge-pnpm.sh`) stay as thin locators, and `script/dev/parent_pins.py` and `script/dev/adopt-pi-bridge-pnpm.py` are deleted.
 
