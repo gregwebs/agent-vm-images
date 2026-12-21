@@ -240,6 +240,9 @@ var HandRolledExempt = map[string]Exemption{
 	"script/test/parent-pins.py": {
 		3, "commits while the fixture is still in use; no commit sits next to its removal",
 	},
+	"script/test/pinsuite/parentpins/fixture.go": {
+		1, "per-case commit helper snapshots mutations after pinning maintenance.auto=false, gc.auto=0 and core.fsmonitor=false",
+	},
 	"script/test/recipe-contract-oracle.py": {
 		1, "init only: a repository with no commit starts no maintenance child",
 	},

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Signed synthetic Rust distribution for the hermetic suites.
 
+This Python fixture remains for the Python pins suite until it is ported; the Go
+maintenance fixture (`pinsuite/rustfixture`) writes the same `dist.json` shape.
+
 Upstream payloads are hundreds of megabytes and private to no one, so the tests
 build a tiny but *validly signed* two-architecture distribution: real xz
 archives with real rust-installer version-3 metadata, real detached OpenPGP

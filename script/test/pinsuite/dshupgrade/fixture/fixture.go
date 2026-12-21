@@ -249,22 +249,19 @@ func fixtureWriter(repository string) (string, error) {
 		}
 		return path, nil
 	}
-	command := exec.Command("bash", filepath.Join(repository, "script", "build", "avm-pin.sh"), "--fixture")
-	command.Dir = repository
-	output, err := command.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("cannot build the fixture avm-pin writer: %v\n%s", err, output)
-	}
-	lines := splitLines(string(output))
-	path := lines[len(lines)-1]
-	absolute, err := filepath.Abs(path)
-	if err != nil || !filepath.IsAbs(absolute) {
-		return "", fmt.Errorf("the writer build printed %q, which is not an absolute path", path)
-	}
-	if _, err := os.Lstat(absolute); err != nil {
-		return "", fmt.Errorf("the writer build wrote no binary: %v", err)
-	}
-	return absolute, nil
+	return harness.BuildLocked(repository, "dsh-upgrade-fixture-writer", func() (string, error) {
+		command := exec.Command("bash", filepath.Join(repository, "script", "build", "avm-pin.sh"), "--fixture")
+		command.Dir = repository
+		output, err := command.CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("cannot build the fixture avm-pin writer: %v\n%s", err, output)
+		}
+		lines := splitLines(string(output))
+		if len(lines) == 0 {
+			return "", fmt.Errorf("the writer build printed no binary path")
+		}
+		return lines[len(lines)-1], nil
+	})
 }
 
 // buildHelper is the composed helper every case executes, built once by the

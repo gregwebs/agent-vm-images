@@ -120,8 +120,11 @@ func Run(options Options) int {
 	guard := publication.StartGuard(publication.GuardOptions{
 		Prefix: "", Stderr: options.StderrFile, Scratch: work,
 	})
+	conclude := func(status int, report func()) int {
+		return guard.Conclude(status, nil, report)
+	}
 	refuseGuard := func(message string) int {
-		return guard.Conclude(1, nil, func() { refuse(options, message) })
+		return conclude(1, func() { refuse(options, message) })
 	}
 	if err := preflight(root, data, destinations, options.Trust); err != nil {
 		return refuseGuard(err.Error())
@@ -141,20 +144,23 @@ func Run(options Options) int {
 	rustupText := parsed.Rustup
 	if rustupText == "" {
 		if previous == nil {
-			_, _ = fmt.Fprintln(options.Stdout, StagePrefix+"first adoption needs --rustup VERSION")
-			return 1
+			return conclude(1, func() {
+				_, _ = fmt.Fprintln(options.Stdout, StagePrefix+"first adoption needs --rustup VERSION")
+			})
 		}
 		rustupText = string(previous.RustupVersion)
 	}
 	rustup, semverErr := toolchain.ParseSemver(rustupText, "--rustup")
 	if semverErr != nil {
-		_, _ = fmt.Fprintln(options.Stdout, StagePrefix+semverErr.Error())
-		return 2
+		return conclude(2, func() {
+			_, _ = fmt.Fprintln(options.Stdout, StagePrefix+semverErr.Error())
+		})
 	}
 	channel, parseChannelErr := toolchain.ParseChannel(parsed.Channel, "--channel")
 	if parseChannelErr != nil {
-		_, _ = fmt.Fprintln(options.Stdout, StagePrefix+parseChannelErr.Error())
-		return 2
+		return conclude(2, func() {
+			_, _ = fmt.Fprintln(options.Stdout, StagePrefix+parseChannelErr.Error())
+		})
 	}
 	request := toolchain.StageRequest{
 		Channel: channel, Rustup: rustup, KeyFile: parsed.Key, Current: data,
@@ -163,8 +169,9 @@ func Run(options Options) int {
 	if parsed.ReviewedOn != "" {
 		reviewedOn, dateErr := toolchain.ParseDate(parsed.ReviewedOn, "--verify-bootstrap-exception")
 		if dateErr != nil {
-			_, _ = fmt.Fprintln(options.Stdout, StagePrefix+dateErr.Error())
-			return 2
+			return conclude(2, func() {
+				_, _ = fmt.Fprintln(options.Stdout, StagePrefix+dateErr.Error())
+			})
 		}
 		request.ReviewedOn = &reviewedOn
 	}
@@ -173,8 +180,9 @@ func Run(options Options) int {
 		GitHubActions: os.Getenv("GITHUB_ACTIONS") == "true",
 	})
 	if stageErr != nil {
-		_, _ = fmt.Fprintln(options.Stdout, StagePrefix+strings.TrimSpace(stageErr.Error()))
-		return 1
+		return conclude(1, func() {
+			_, _ = fmt.Fprintln(options.Stdout, StagePrefix+strings.TrimSpace(stageErr.Error()))
+		})
 	}
 	proposalText := proposal.Describe(previous) + "\n"
 	_, _ = fmt.Fprint(options.Stdout, proposalText)
@@ -234,7 +242,7 @@ func Run(options Options) int {
 		"  bash script/build/example-helper.sh rust-dev --root . --os \"$(uname -s | tr A-Z a-z)\" check \\",
 		"    examples/layers/rust-dev/data/rust-toolchain --expect-channel CHANNEL",
 		"  python3 script/test/rust-toolchain-pins.py",
-		"  python3 script/test/rust-toolchain-maintenance.py",
+		"  go test ./script/test/pinsuite/rustmaintenance",
 		"  bash script/test/example-layers.sh --self-test",
 		"  bash script/test/contracts.sh")
 	publicationRequest := publication.Request{

@@ -140,7 +140,7 @@ Commit a reviewed finite closure and let rustup install only from it.
 
 Hermetic: `script/test/rust-toolchain-pins.py` (pin/install faults against a
 signed synthetic distribution, with the production HTTP client exercised through
-a harness-owned loopback listener) and `script/test/rust-toolchain-maintenance.py`
+a harness-owned loopback listener) and `go test ./script/test/pinsuite/rustmaintenance` (the pins suite remains Python)
 (staging, publication and signal faults of the real writer). Neither compares two
 implementations since #245 and neither runs inside an OS boundary any more: each
 suite's header states what it now claims. Static: `script/test/example-layers.sh`

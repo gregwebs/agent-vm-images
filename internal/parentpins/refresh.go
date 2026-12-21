@@ -231,7 +231,7 @@ func (s *refreshState) run() int {
 	}
 	report = append(report, "", "Review before committing:",
 		"  git diff -- images examples",
-		"  python3 script/test/parent-pins.py",
+		"  go test ./script/test/pinsuite/parentpins",
 		"  bash script/test/contracts.sh",
 		"  bash images/build.sh base",
 		"  bash images/build.sh standard")

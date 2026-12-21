@@ -1,7 +1,7 @@
 package toolchain
 
 // Unit tests for the staging side. The end-to-end table over the writer binary is
-// `script/test/rust-toolchain-maintenance.py`; these hold the pieces that can be
+// `go test ./script/test/pinsuite/rustmaintenance`; these hold the pieces that can be
 // checked without a distribution, and one that needs the committed pin: the
 // document the writer emits must be the committed bytes.
 

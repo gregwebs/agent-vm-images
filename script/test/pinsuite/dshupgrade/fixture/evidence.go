@@ -13,8 +13,8 @@ import (
 	"testing"
 
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/eventlog"
-	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/orderedjson"
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
+	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/orderedjson"
 )
 
 // The three lines an undecided or incomplete outcome prints, and the one a failed

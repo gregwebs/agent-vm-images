@@ -32,7 +32,7 @@ func refreshStageRun() func([]string, string, string, io.Writer, io.Writer) int 
 		}
 		argv := append([]string{script}, selection...)
 		argv = append(argv, "--root", root, "--out", out)
-		command := exec.Command("python3", argv...)
+		command := exec.Command(script, argv[1:]...)
 		command.Stdout = stdout
 		command.Stderr = stderr
 		if err := command.Run(); err != nil {
@@ -53,7 +53,7 @@ func refreshPlanRun() func([]string, string) ([]string, error) {
 		}
 		argv := append([]string{script}, selection...)
 		argv = append(argv, "--root", root)
-		command := exec.Command("python3", argv...)
+		command := exec.Command(script, argv[1:]...)
 		var stdout strings.Builder
 		command.Stdout = &stdout
 		command.Stderr = os.Stderr

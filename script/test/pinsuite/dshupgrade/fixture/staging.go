@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/fixturenames"
-	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/orderedjson"
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/harness"
+	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/orderedjson"
 )
 
 // inputs are the four files the publication rewrites, in the order the pins file

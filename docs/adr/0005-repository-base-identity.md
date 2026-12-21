@@ -96,7 +96,7 @@ tracked base files ─────host generator───────► images/
 
 ## Evidence
 
-- `script/test/base-inputs.py` (hermetic): golden manifest and default,
+- `go test ./script/test/pinsuite/baseinputs` (hermetic): golden manifest and default,
   byte/add/delete/rename drift and repair, mode flips and `core.fileMode=false`,
   symlink/gitlink/path refusals, untracked files excluded, manifest grammar
   refusals, stamp presence/format/mismatch, and the `--write` transaction
@@ -104,7 +104,7 @@ tracked base files ─────host generator───────► images/
 - `script/test/image-sources` (Rust): mount/root/position rules, `.dockerignore`
   that would hide a listed input, Dockerfile-specific ignore overrides, the
   extension's ARG/check shape and mutation controls.
-- `script/test/parent-pins.py`: a refresh co-publishes the manifest and the
+- `go test ./script/test/pinsuite/parentpins`: a refresh co-publishes the manifest and the
   default, refuses untracked collisions at either, and restores both after a
   failed or an interrupted publication.
 - `script/test/parent-identity.sh` (native, both architectures in CI): the base

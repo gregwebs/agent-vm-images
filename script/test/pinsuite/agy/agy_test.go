@@ -701,7 +701,7 @@ func TestAFailedFetchPublishesNothing(t *testing.T) {
 }
 
 // TestWriteFixturePublishesTheClosureTheBumperConsumes holds the fixture seam to its
-// contract, because `script/test/agent-versions.sh` reads what it wrote and that
+// contract, because `pinsuite/agentversions` reads what it wrote and that
 // script is not part of the gate.
 //
 // The layout is the contract: `source/images/tools/agy/` is a real publication (the

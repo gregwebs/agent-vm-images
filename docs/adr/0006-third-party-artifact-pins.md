@@ -196,5 +196,5 @@ script/dev/pin-artifact.sh        the only writer of a pin (maintenance host, on
   and authentication rules plus per-field mutations, the base recipe's installer
   mount and `$TARGETARCH` invocation, the version labels, the closed
   `apt_open_gaps`, and the re-spelling, piped-script and apt-package refusals.
-- `script/test/parent-pins.py`: a refresh keeps the closed gap record empty and
+- `go test ./script/test/pinsuite/parentpins`: a refresh keeps the closed gap record empty and
   refuses an inventory that records one.

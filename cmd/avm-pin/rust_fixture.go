@@ -14,9 +14,9 @@ package main
 //     one to carrying none of the seam names, and the fixture one to answering
 //     `--fixture-seams`.
 //
-// The store is the same `dist.json` the Python fixture writes
-// (`script/test/fixtures/rust-toolchain/fixture.py`), so the surviving Rust suites
-// drive this writer over the bytes their signed distribution describes.
+// The store is the same `dist.json` shape `pinsuite/rustfixture` writes for
+// `pinsuite/rustmaintenance`; the Python fixture (`script/test/fixtures/rust-toolchain/fixture.py`)
+// remains for `rust-toolchain-pins.py` until that suite is ported and writes the same shape.
 
 import (
 	"context"

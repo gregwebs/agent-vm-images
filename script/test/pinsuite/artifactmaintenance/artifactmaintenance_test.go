@@ -417,40 +417,67 @@ func TestPinTimeVerificationUsesItsOwnKeyring(t *testing.T) {
 // date. That is what makes the pair time-of-day independent instead of a coin flip.
 var clockZones = []string{"Pacific/Kiritimati", "Etc/GMT+12"}
 
+// utcToday is the UTC date, which is the only date the pin has.
+func utcToday() time.Time {
+	now := time.Now().UTC()
+	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+// atAStableUTCDate runs call unless the UTC date rolls over mid-case, then retries
+// once. A case that straddles UTC midnight would compare against a date the process
+// no longer agrees with; a genuine rollover is retried rather than reported, and
+// never excuses a mismatch on a stable date.
+func atAStableUTCDate(t *testing.T, what string, call func(t *testing.T, today time.Time) error) {
+	t.Helper()
+	for attempt := 0; attempt < 2; attempt++ {
+		today := utcToday()
+		err := call(t, today)
+		if utcToday().Equal(today) {
+			if err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+			return
+		}
+	}
+	t.Fatalf("%s: the UTC date rolled over twice while this case ran", what)
+}
+
 // TestVerifiedOnIsTheUTCDate is about the real process, not a date function: the
 // stamp is read back from a published pin in each zone.
 func TestVerifiedOnIsTheUTCDate(t *testing.T) {
 	label := "clock_writer_stamps_the_utc_date"
-	for attempt := 0; attempt < 2; attempt++ {
-		today := time.Now().UTC().Format("2006-01-02")
+	atAStableUTCDate(t, label, func(t *testing.T, today time.Time) error {
+		utc := today.Format("2006-01-02")
 		differing := false
 		for _, zone := range clockZones {
 			location, err := time.LoadLocation(zone)
 			if err != nil {
-				t.Fatalf("cannot load %s: %v", zone, err)
+				return fmt.Errorf("cannot load %s: %v", zone, err)
 			}
 			local := time.Now().In(location).Format("2006-01-02")
-			if local == today {
+			if local == utc {
 				continue
 			}
 			differing = true
 			f := newFixture(t, "clock-"+strings.ReplaceAll(zone, "/", "-"))
 			result := f.refresh(t, harness.Spec{Env: map[string]string{"TZ": zone}}, version)
-			result.RequireStatus(t, 0)
-			stamped := f.currentNodeJSON(t)["authentication"].(map[string]any)["verified_on"]
-			if stamped != today {
-				t.Fatalf("%s: under TZ=%s, where the local date is %s, the pin is stamped %v, not the UTC date %s",
-					label, zone, local, stamped, today)
+			if result.Status != 0 {
+				return fmt.Errorf("under TZ=%s the refresh exited %d: %s",
+					zone, result.Status, result.Report())
+			}
+			stamped, ok := f.currentNodeJSON(t)["authentication"].(map[string]any)["verified_on"].(string)
+			if !ok {
+				return fmt.Errorf("under TZ=%s the published pin carries no verified_on string", zone)
+			}
+			if stamped != utc {
+				return fmt.Errorf("under TZ=%s, where the local date is %s, the pin is stamped %s, not the UTC date %s",
+					zone, local, stamped, utc)
 			}
 			break
 		}
-		if time.Now().UTC().Format("2006-01-02") != today {
-			continue
-		}
 		if !differing {
-			t.Fatalf("%s: no candidate zone differs from the UTC date", label)
+			return fmt.Errorf("no candidate zone differs from the UTC date")
 		}
-		return
-	}
-	t.Fatalf("%s: the UTC date rolled over twice while this case ran", label)
+		return nil
+	})
 }

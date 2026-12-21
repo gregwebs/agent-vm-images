@@ -250,9 +250,9 @@ Other mapping decisions:
 | `images/min-agent-vm-version` | not migrated; obsolete launcher publication gate |
 | `script/build/sync-recipe-contracts.sh`, `script/test/sync-recipe-contracts.sh` | retired; no copies to sync |
 | `script/build/macos.sh` | excluded; launcher packaging |
-| `script/build/{agent-versions,avm-pin,dockerfile-label,npm-pin,publication-handover,transactional-publish}.sh` | same paths; `avm-pin.sh` is the one owner of the writer's build line and of the PATH rule for a tree without `cmd/avm-pin`, and `publication-handover.sh` is the marker/token proof that lets `avm-pin publish --owner` remove only the scratch an invocation created; the shell engine keeps five consumers (base inputs, parent-pin refresh, chrome-devtools-mcp, gopls, rust-toolchain) and its own inclusive rollback repair |
+| `script/build/{agent-versions,avm-pin,build-publication,dockerfile-label,npm-pin,publication-handover}.sh` | same paths; `avm-pin.sh` is the one owner of the writer's build line and of the PATH rule for a tree without `cmd/avm-pin`, `build-publication.sh` supplies the per-output lock and stage/rename publication used by the shared build wrappers, and `publication-handover.sh` is the marker/token proof that lets `avm-pin publish --owner` remove only the scratch an invocation created; the shell publication engine is deleted (#388); all pin writers publish through `internal/publication` |
 | `images/tools/{dsh,pi}/upgrade-*.sh`, `images/tools/pi/bridge/upgrade-bridge.sh`, `images/tools/opencode/plugins/upgrade-plugins.sh` | same paths; stage in shell, then `exec avm-pin publish` so the shared Go owner (#262) owns every publication window, its report and its statuses |
-| `script/test/{agent-versions,claude-installer,codex-installer,copilot-installer,copilot-verify,opencode-installer,pi-install,pi-prepare-lock,pi-verify,pi-wrapper,shipped-installer-contracts,tool-access,vendored-installers,upgrade-scripts,install-zellij}.sh` | same paths; canonical-helper and central-Dockerfile adaptations |
+| `script/test/{claude-installer,codex-installer,copilot-installer,copilot-verify,opencode-installer,pi-install,pi-prepare-lock,pi-verify,pi-wrapper,shipped-installer-contracts,tool-access,vendored-installers,install-zellij}.sh` | same paths; canonical-helper and central-Dockerfile adaptations |
 | `script/test/shipped-tool-recipes.sh` | `script/test/standard-image.sh`, finished-image numeric-UID/report oracle, not recipe builds |
 | `script/test/pi-layer-runtime.sh` | `script/test/pi-runtime.sh`, accepts BASE_IMAGE STANDARD_IMAGE |
 | `script/test/shipped-installer-network.sh` | same path; migrated/adapted strict restricted-egress audit with canonical mounts and standard defaults (interface and native gating evidence from #263) |
@@ -527,7 +527,7 @@ the kache evidence hashing to its ARGs, banned live-bootstrap or
 mutable-channel tokens, and the Verus smoke shape — by
 `script/test/example-layers.sh`. Hermetic behaviour:
 `python3 script/test/rust-toolchain-pins.py` and
-`python3 script/test/rust-toolchain-maintenance.py`. Native evidence:
+`go test ./script/test/pinsuite/rustmaintenance`. Native evidence:
 `bash script/test/rust-example.sh --platform linux/arm64|linux/amd64` on a
 native daemon. Equality with agent-vm's current selections is still not
 machine-checked (see below).
@@ -753,7 +753,7 @@ dsh is now an image-owned pnpm project. Its owning sources are:
 - Maintenance: `images/tools/dsh/upgrade-dsh.sh` (a locator; `avm-pin dsh-upgrade`
   stages, gates and publishes four inputs and the central Dockerfile in one in-process
   publication, with the Cordis proposal/approval route).
-- Tests: `script/test/{dsh-project.py,pnpm-project.py,upgrade-scripts.sh,standard-node-layout.py,standard-node-policy.sh,standard-node-policy.py,standard-node-policy-self-test.py,standard-node-consumers.sh,standard-node-consumers.py,standard-node-dsh.py}`,
+- Tests: `script/test/{dsh-project.py,pnpm-project.py,standard-node-layout.py,standard-node-policy.sh,standard-node-policy.py,standard-node-policy-self-test.py,standard-node-consumers.sh,standard-node-consumers.py,standard-node-dsh.py}`, `go test ./script/test/pinsuite/upgradescripts`,
   the preparation and owning-install suite as `go test ./script/test/pinsuite/dshpreparelock/...` (the rows and the fixture package the boundary control lives in, #284)
   (`script/test/dsh-prepare-lock.sh` is deleted, #266),
   the installed-payload gate as `go test ./script/test/pinsuite/dshverify`

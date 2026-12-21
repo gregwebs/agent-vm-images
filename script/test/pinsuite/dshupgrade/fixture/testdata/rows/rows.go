@@ -10,7 +10,7 @@ import (
 
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/eventlog"
 	fx "github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/fixture"
-	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/orderedjson"
+	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/orderedjson"
 )
 
 // pass is one correct row: stage a case, name its files and places, run the entry point

@@ -1563,7 +1563,7 @@ type Fixture struct {
 }
 
 // WriteFixture is `avm-test write-fixture --tool claude`: a committed-shape closure
-// plus the upstream tree `script/test/agent-versions.sh` serves.
+// plus the upstream tree `pinsuite/agentversions` serves.
 //
 // The pin is rendered with the writer's own reason text and today's UTC date, so a
 // writer run over this closure at the same version is byte-identical and prints

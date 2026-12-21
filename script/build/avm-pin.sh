@@ -11,7 +11,9 @@
 # --fixture builds the `example_fixture` variant to its own path. The two binaries are
 # never the same file: a suite that published through the shipped one would prove
 # nothing about the seams, and a maintainer run that quietly picked up the fixture
-# build would be running code no image ever gets.
+# build would be running code no image ever gets. The build is staged under a
+# per-output lock and published by rename, so direct callers and test harnesses
+# never read a partially written binary.
 use() { echo 'usage: avm-pin.sh [--fixture]' >&2; }
 
 fixture=false
@@ -50,17 +52,31 @@ if [ ! -d "$root/cmd/avm-pin" ]; then
 fi
 
 bin=$root/target/avm-pin-bin/avm-pin
-mkdir -p "$root/target/avm-pin-bin"
 if [ "$fixture" = true ]; then
     bin=$bin-fixture
-    GOFLAGS=-mod=vendor go -C "$root" build -tags example_fixture -o "$bin" ./cmd/avm-pin || {
+fi
+# shellcheck source=/dev/null
+. "$here/build-publication.sh"
+mkdir -p "$root/target/avm-pin-bin"
+AVM_BUILD_STAGE="$bin.stage.$$"
+trap avm_build_cleanup EXIT
+avm_build_lock_acquire "$bin.publish-lock" || {
+    echo 'avm-pin.sh: cannot lock the writer build' >&2
+    exit 1
+}
+rm -f "$AVM_BUILD_STAGE"
+if [ "$fixture" = true ]; then
+    GOFLAGS=-mod=vendor go -C "$root" build -tags example_fixture -o "$AVM_BUILD_STAGE" ./cmd/avm-pin || {
         echo 'avm-pin.sh: cannot build the fixture writer' >&2
         exit 1
     }
 else
-    GOFLAGS=-mod=vendor go -C "$root" build -o "$bin" ./cmd/avm-pin || {
+    GOFLAGS=-mod=vendor go -C "$root" build -o "$AVM_BUILD_STAGE" ./cmd/avm-pin || {
         echo 'avm-pin.sh: cannot build the writer' >&2
         exit 1
     }
 fi
+mv -f "$AVM_BUILD_STAGE" "$bin"
+AVM_BUILD_STAGE=''
+avm_build_lock_release
 printf '%s\n' "$bin"

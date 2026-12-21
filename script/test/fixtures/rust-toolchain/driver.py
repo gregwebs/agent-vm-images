@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Fixture harness for the hermetic Rust toolchain suites.
 
+Remains for `script/test/rust-toolchain-pins.py` until that suite is ported; the Go
+maintenance suite uses `pinsuite/rustfixture` and writes the same `dist.json`.
+
 The two suites are black-box since #245: they build the layer's helper and the
 `avm-pin` writer, drive them as child processes over a synthetic signed
 distribution, and assert on status, streams and the bytes left on disk. Nothing

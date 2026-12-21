@@ -2,79 +2,59 @@ package publication
 
 // #262 moved the five tool-layer upgrades — dsh, Pi, the bridge, the Antigravity
 // CLI and the OpenCode plugin — off `script/build/transactional-publish.sh` and
-// onto this package. The shell engine still has consumers, so it is not deleted; what
-// this test holds is that the set of them is exactly the reviewed one. A sixth upgrade
-// that quietly re-sourced the engine would be a consumer exempt from the contract this
-// owner implements, and a consumer that slipped back would be a second rollback
-// implementation in a script that has been reviewed for the first.
-//
-// The derivation is `git ls-files`, so only committed sources count: an untracked
-// scratch copy of the engine is not a consumer, and a file this test happened to find
-// by walking the filesystem could not be reviewed in a diff.
-//
-// Two exclusions, both stated here rather than discovered by a pattern:
-//   - the engine itself, which is where the function is defined;
-//   - `script/test/`, the engine's own harness and the suites that drive the upgrade
-//     scripts. `script/test/transactional-publish.sh` sources the engine because it is
-//     the engine's test, and it must not be mistaken for a consumer.
-//
-// The floor is the reviewed set: a derivation that finds nothing (a shallow clone
-// without the files, a `git` that answered nothing) is red by its own message, so a
-// broken derivation cannot pass as "no consumer changed".
+// onto this package. #388 deleted the shell engine and its harness after this
+// package owned every transaction rule; these tests hold the deletion in place and
+// keep the deleted harness names from returning as live commands.
 
 import (
 	"bytes"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"regexp"
 	"strings"
 	"testing"
 )
 
-// reviewedPublishEngineConsumers is the exact set. #191 emptied it: base-inputs,
-// refresh-parent-pins, the Chrome MCP updater and the Rust toolchain writer are now
-// Go programs over internal/publication, so no tracked file sources the shell engine
-// outside its own harness. A new source line here is red.
-var reviewedPublishEngineConsumers = []string{}
-
-// TestTheShellPublishEngineHasOnlyTheReviewedConsumers derives the set of tracked
-// files that source the shell engine and requires it to be exactly the reviewed one.
-func TestTheShellPublishEngineHasOnlyTheReviewedConsumers(t *testing.T) {
+func TestShellPublishEngineIsDeleted(t *testing.T) {
 	root := repositoryRoot(t)
-	derived := publishEngineConsumers(t, root)
-	if _, err := os.Stat(filepath.Join(root, "script", "build", "transactional-publish.sh")); err != nil {
-		t.Fatalf("the shell publish engine is missing: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(root, "script", "test", "transactional-publish.sh")); err != nil {
-		t.Fatalf("the shell engine's own harness is missing: %v", err)
-	}
-	reviewed := map[string]bool{}
-	for _, name := range reviewedPublishEngineConsumers {
-		reviewed[name] = true
-	}
-	sort.Strings(derived)
-	for _, name := range derived {
-		if !reviewed[name] {
-			t.Errorf("%s sources script/build/transactional-publish.sh but is not a reviewed "+
-				"consumer; the five upgrades publish through publication.Publish, so a "+
-				"source line here is a fifth upgrade back on the shell engine", name)
+	tracked := trackedFiles(t, root)
+	for _, name := range []string{
+		"script/build/transactional-publish.sh",
+		"script/test/transactional-publish.sh",
+		"script/test/transactional-publish-check-mode.py",
+	} {
+		if _, err := os.Lstat(filepath.Join(root, name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s still exists on disk: %v", name, err)
 		}
-	}
-	found := map[string]bool{}
-	for _, name := range derived {
-		found[name] = true
-	}
-	for _, name := range reviewedPublishEngineConsumers {
-		if !found[name] {
-			t.Errorf("the reviewed consumer %s no longer sources "+
-				"script/build/transactional-publish.sh; delete it from the reviewed set", name)
+		for _, listed := range tracked {
+			if listed == name {
+				t.Errorf("%s is still tracked by git", name)
+			}
 		}
 	}
 }
 
-// repositoryRoot is the checkout `git ls-files` must answer for. It is absolute, and
-// it survives a symlinked checkout because git reports the toplevel it uses.
+// TestTheShellPublishEngineHasNoConsumer derives the set of tracked files that
+// source the shell engine and requires it to be empty. The derivation is
+// `git ls-files`, so only committed sources count.
+func TestTheShellPublishEngineHasNoConsumer(t *testing.T) {
+	root := repositoryRoot(t)
+	tracked := trackedFiles(t, root)
+	if len(tracked) == 0 {
+		t.Fatal("git ls-files returned nothing: a broken derivation cannot pass as no consumer")
+	}
+	derived := publishEngineConsumers(t, root, tracked)
+	if examined := publishEngineExamined(root, tracked); examined == 0 {
+		t.Fatal("the consumer derivation examined no tracked source, so it is green over nothing")
+	}
+	for _, name := range derived {
+		t.Errorf("%s sources script/build/transactional-publish.sh; the shell engine is deleted and every writer publishes through publication.Publish", name)
+	}
+}
+
 func repositoryRoot(t *testing.T) string {
 	t.Helper()
 	output, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
@@ -84,19 +64,41 @@ func repositoryRoot(t *testing.T) string {
 	return strings.TrimSpace(string(output))
 }
 
-// publishEngineConsumers is every tracked file whose own shell source line names the
-// engine. The pattern is anchored at a line start and requires the `.`/`source` builtin,
-// so the suites and documents that merely mention the path are not counted.
-func publishEngineConsumers(t *testing.T, root string) []string {
+func trackedFiles(t *testing.T, root string) []string {
 	t.Helper()
 	listed, err := exec.Command("git", "-C", root, "ls-files", "-z").Output()
 	if err != nil {
 		t.Fatalf("git ls-files: %v", err)
 	}
-	consumers := []string{}
+	var names []string
 	for _, name := range strings.Split(string(listed), "\x00") {
-		if name == "" || strings.HasPrefix(name, "script/test/") ||
-			name == "script/build/transactional-publish.sh" {
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func publishEngineExamined(root string, tracked []string) int {
+	examined := 0
+	for _, name := range tracked {
+		if strings.HasPrefix(name, "script/test/") || name == "script/build/transactional-publish.sh" {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil || bytes.IndexByte(raw, 0) >= 0 {
+			continue
+		}
+		examined++
+	}
+	return examined
+}
+
+func publishEngineConsumers(t *testing.T, root string, tracked []string) []string {
+	t.Helper()
+	var consumers []string
+	for _, name := range tracked {
+		if strings.HasPrefix(name, "script/test/") || name == "script/build/transactional-publish.sh" {
 			continue
 		}
 		raw, err := os.ReadFile(filepath.Join(root, name))
@@ -122,4 +124,145 @@ func sourcesEngine(raw []byte) bool {
 		}
 	}
 	return false
+}
+
+var deletedHarnessPattern = regexp.MustCompile(`parent-pins\.py|base-inputs\.py|chrome-mcp-upgrade\.py|rust-toolchain-maintenance\.py|fixtures/parent-pins/tools\.py|fixtures/chrome-mcp-upgrade/tools\.py|script/test/(agent-versions|upgrade-scripts|transactional-publish)\.sh|transactional-publish\.sh`)
+
+// deletedReferenceAllowance is one exact historical line approved in the
+// deleted-reference guard. Matching only the path and the exact trimmed line
+// text keeps an issue number in a new live command from granting an exemption.
+type deletedReferenceAllowance struct {
+	Path string
+	Line string
+}
+
+var deletedReferenceAllowances = []deletedReferenceAllowance{
+	{
+		Path: "docs/adr/0017-go-programs.md",
+		Line: "was the five-file transaction in `script/build/transactional-publish.sh` (superseded by #388) and that it",
+	},
+	{
+		Path: "docs/adr/0017-go-programs.md",
+		Line: "**The remaining maintainer-program harnesses are Go (#388).** The six remaining harnesses are Go packages under `script/test/pinsuite/` over `pinsuite/harness`: `parentpins` (with a `tools/` fixture command), `baseinputs`, `chromemcp` (with `tools/`), `agentversions` (with `stubs/`), `upgradescripts` (with `npmstub/`) and `rustmaintenance` (with shared `pinsuite/rustfixture`), and the deleted Python/shell harnesses and fixture tools are `parent-pins.py`, `fixtures/parent-pins/tools.py`, `base-inputs.py`, `chrome-mcp-upgrade.py`, `fixtures/chrome-mcp-upgrade/tools.py`, `agent-versions.sh`, `upgrade-scripts.sh`, `rust-toolchain-maintenance.py` (#388).",
+	},
+	{
+		Path: "docs/adr/0017-go-programs.md",
+		Line: "- `script/build/transactional-publish.sh` and its harness are deleted; `internal/publication` owns the contract and `consumers_test.go` now proves the engine is absent and deleted harness names are unreferenced outside these historical lines (#388).",
+	},
+	{
+		Path: "script/test/pinsuite/release/fixture/repo.go",
+		Line: "\"script/test/base-inputs.py\": {",
+	},
+	{
+		Path: "script/test/pinsuite/release/fixture/repo.go",
+		Line: "\"script/test/parent-pins.py\": {",
+	},
+}
+
+type deletedReferenceFinding struct {
+	Path string
+	Line int
+	Text string
+}
+
+func approvedDeletedReference(path, line string) bool {
+	trimmed := strings.TrimSpace(line)
+	for _, allowance := range deletedReferenceAllowances {
+		if allowance.Path == path && allowance.Line == trimmed {
+			return true
+		}
+	}
+	return false
+}
+
+func deletedHarnessReferenceFindings(path string, raw []byte) []deletedReferenceFinding {
+	var findings []deletedReferenceFinding
+	for index, line := range strings.Split(string(raw), "\n") {
+		if !deletedHarnessPattern.MatchString(line) {
+			continue
+		}
+		if approvedDeletedReference(path, line) {
+			continue
+		}
+		findings = append(findings, deletedReferenceFinding{
+			Path: path,
+			Line: index + 1,
+			Text: strings.TrimSpace(line),
+		})
+	}
+	return findings
+}
+
+// TestDeletedHarnessesAreNotReferenced scans every tracked non-binary file for the
+// deleted harness, fixture-tool and engine names. Historical prose is allowed only
+// on an explicitly approved exact path and line; every other match is a finding.
+func TestDeletedHarnessesAreNotReferenced(t *testing.T) {
+	root := repositoryRoot(t)
+	tracked := trackedFiles(t, root)
+	if len(tracked) == 0 {
+		t.Fatal("git ls-files returned nothing: an empty scan cannot pass")
+	}
+	scanned := 0
+	for _, name := range tracked {
+		if name == "internal/publication/consumers_test.go" {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil || bytes.IndexByte(raw, 0) >= 0 {
+			continue
+		}
+		scanned++
+		for _, finding := range deletedHarnessReferenceFindings(name, raw) {
+			t.Errorf("%s:%d names a deleted harness, fixture tool or the deleted shell engine: %s", finding.Path, finding.Line, finding.Text)
+		}
+	}
+	if scanned == 0 {
+		t.Fatal("the reference scan read no tracked source, so it is green over nothing")
+	}
+}
+
+func TestDeletedHarnessReferenceGuardRejectsFixtureTools(t *testing.T) {
+	rows := []struct {
+		name string
+		path string
+		line string
+	}{
+		{"parent-pins tools", "docs/example.md", "python3 script/test/fixtures/parent-pins/tools.py"},
+		{"chrome-mcp tools", "script/test/example.sh", "bash script/test/fixtures/chrome-mcp-upgrade/tools.py"},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			findings := deletedHarnessReferenceFindings(row.path, []byte(row.line+"\n"))
+			if len(findings) != 1 {
+				t.Fatalf("findings %v for %q, want one", findings, row.line)
+			}
+			if findings[0].Text != row.line {
+				t.Fatalf("finding text %q, want %q", findings[0].Text, row.line)
+			}
+		})
+	}
+}
+
+func TestDeletedHarnessReferenceGuardRejectsLiveCommandOnIssueLine(t *testing.T) {
+	for _, marker := range []string{"#191", "#388"} {
+		line := "bash script/test/parent-pins.py # historical mention " + marker
+		for _, path := range []string{"docs/adr/0017-go-programs.md", "script/test/contracts.sh"} {
+			findings := deletedHarnessReferenceFindings(path, []byte(line+"\n"))
+			if len(findings) != 1 {
+				t.Fatalf("%s: findings %v for %q, want one", path, findings, line)
+			}
+		}
+	}
+}
+
+func TestDeletedHarnessReferenceGuardAllowsOnlyApprovedLines(t *testing.T) {
+	for _, allowance := range deletedReferenceAllowances {
+		findings := deletedHarnessReferenceFindings(allowance.Path, []byte(allowance.Line+"\n"))
+		if len(findings) != 0 {
+			t.Fatalf("%s: approved line reported %v", allowance.Path, findings)
+		}
+		if !deletedHarnessPattern.MatchString(allowance.Line) {
+			t.Fatalf("allowance for %s no longer names a deleted path: %s", allowance.Path, allowance.Line)
+		}
+	}
 }

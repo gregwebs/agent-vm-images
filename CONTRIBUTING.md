@@ -122,7 +122,7 @@ bash script/dev/upgrade-rust-toolchain.sh 1.98.1 --rustup 1.28.2 \
 bash script/dev/upgrade-rust-toolchain.sh 1.98.1    # expected: unchanged
 bash script/dev/upgrade-rust-toolchain.sh --check   # offline verification
 python3 script/test/rust-toolchain-pins.py
-python3 script/test/rust-toolchain-maintenance.py
+go test ./script/test/pinsuite/rustmaintenance
 bash script/test/example-layers.sh --self-test
 bash script/test/rust-example.sh --self-test          # harness controls, no daemon
 ```
@@ -237,6 +237,8 @@ Only `script/dev/refresh-parent-pins.sh` writes parent pins, on a maintainer hos
 ```bash
 bash script/dev/refresh-parent-pins.sh debian
 bash script/dev/refresh-parent-pins.sh standard-release X.Y.Z
+go test ./script/test/pinsuite/parentpins
+go test ./script/test/pinsuite/baseinputs
 ```
 
 A parent-layer fix — including a `ca-certificates` revision or a withdrawn CA
@@ -446,7 +448,7 @@ bash script/build/agent-versions.sh --write --cosign /abs/cosign
   drives those windows is an unexported function field on the transaction: it is
   compiled into every build, and `go tool objdump` on a built `avm-pin` shows its nil
   guard — it ships and cannot be reached, rather than not shipping at all.
-  `script/test/agent-versions.sh` keeps the bumper's side of it — a refused run leaves
+  `go test ./script/test/pinsuite/agentversions` keeps the bumper's side of it — a refused run leaves
   the closure byte- and mode-identical, and the bumper keeps its own scratch at every
   one of the four places the publisher can retain it (agy, claude, the Codex staging
   step and the Codex publication, each with its own case) and deletes it for a decided
@@ -517,14 +519,14 @@ bash script/build/agent-versions.sh --write --cosign /abs/cosign
   command, `bash script/dev/avm-test.sh write-fixture --tool agy --dir /abs/DIR
   [--version 1.4.11]`, which publishes one release through the real writer and
   copies the closure out. `--dir` must be absolute: the wrapper runs from the
-  checkout. `script/test/agent-versions.sh` feeds the bumper from
+  checkout. `go test ./script/test/pinsuite/agentversions` feeds the bumper from
   it, so the bytes that suite is driven with are the bytes the agy suite checks.
 - Write mode is one transaction through the shared publisher with the same
   statuses: `0` published or unchanged, `1` restored failure, `2` usage, `3`
   incomplete rollback (both directories printed absolutely — stop and recover),
   `128+N` after a signal whose rollback restored the sources (the six
   signal windows and what each retains: the `internal/publication` package
-  header). `script/test/agent-versions.sh`
+  header). `go test ./script/test/pinsuite/agentversions`
   opens both printed directories and checks all five proposed files, every
   numbered backup's bytes and mode, and the `.complete` marker.
 - The bumper publishes agy **before** the Codex transaction, because the manifest
@@ -590,7 +592,7 @@ bash script/test/shipped-installer-network.sh agent-vm-base:local --platform lin
 - The suite is `go test ./script/test/pinsuite/claude`. Its fixture builder is also a
   command, `bash script/dev/avm-test.sh write-fixture --tool claude --dir /abs/DIR
   [--version X.Y.Z] [--signer /abs/DIR]`: a committed-shape closure signed by a
-  throwaway key, plus the upstream tree `script/test/agent-versions.sh` serves. The
+  throwaway key, plus the upstream tree `go test ./script/test/pinsuite/agentversions` serves. The
   same command's `keygen`, `elf` and `closure` verbs build the per-case fixtures the
   hook and vendored-installer suites check. Every path it is given must be absolute:
   the wrapper runs from the checkout, so a relative path would name a different tree
@@ -780,7 +782,7 @@ go test ./script/test/pinsuite/dshpreparelock/...  # preparation and owning inst
 go test ./script/test/pinsuite/dshverify          # the installed-payload gate
 go test ./script/test/pinsuite/dshupgrade/...      # the dsh upgrade workflow, rows + fixture
 python3 script/test/dsh-project.py
-/bin/bash script/test/upgrade-scripts.sh
+go test ./script/test/pinsuite/upgradescripts
 python3 script/test/standard-node-layout.py --self-test
 bash script/test/standard-node-policy.sh --self-test
 bash script/test/standard-node-consumers.sh --self-test
@@ -825,8 +827,9 @@ tests). Its baseline prerequisites are `bash`, `python3`, `git`, `go` and `tee`;
 GNU `sha256sum`, GNU `stat -c` and GNU `timeout` are checked only by the
 installer and Roc tests that need them, so a host without GNU coreutils still
 runs the runner lifecycle cases and fails only those tests.
-The Rust fixture suites (`rust-toolchain-pins.py`, `rust-toolchain-maintenance.py`)
-need a real `gpg` and `go`: both drive the layer's helper and the `avm-pin` writer
+The Rust fixture suites (`script/test/rust-toolchain-pins.py`, still Python, and
+`go test ./script/test/pinsuite/rustmaintenance`) need a real `gpg` and `go`: both
+drive the layer's helper and the `avm-pin` writer
 as child processes over a signed synthetic distribution, and the maintenance suite
 builds the writer itself with `-tags example_fixture` -- the only way the fixture
 byte store reaches it, and not something a maintainer run or an image build can
@@ -885,8 +888,8 @@ go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
 export PATH="$HOME/go/bin:$PATH"
 rustup toolchain install 1.98.1 --component rustfmt --component clippy
 bash script/test/contracts.sh
-/bin/bash script/test/agent-versions.sh
-/bin/bash script/test/upgrade-scripts.sh
+go test ./script/test/pinsuite/agentversions
+go test ./script/test/pinsuite/upgradescripts
 ```
 
 `contracts.sh [--guard-only]` works from any cwd; both modes first run
@@ -912,7 +915,7 @@ SC2016; warning-level lint does not rewrite reviewed runtime bytes to silence it
 (cd script/test/image-sources && cargo clippy --locked --all-targets -- -D warnings)
 actionlint .github/workflows/*.yml
 bash script/test/standard-image.sh --self-test
-python3 script/test/base-inputs.py
+go test ./script/test/pinsuite/baseinputs
 bash script/build/base-inputs.sh --check
 ```
 

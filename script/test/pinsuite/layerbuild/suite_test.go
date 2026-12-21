@@ -145,11 +145,17 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	suite.rustDevLabels = sourceLabelsFor("rust-dev")
-	fixtureBinary := filepath.Join(suite.repoRoot, "target", "pin-suite", "layerbuild-fixture", "avm-ci")
-	if err := os.MkdirAll(filepath.Dir(fixtureBinary), 0o755); err != nil {
+	fixtureParent := filepath.Join(suite.repoRoot, "target", "pin-suite")
+	if err := os.MkdirAll(fixtureParent, 0o755); err != nil {
 		fmt.Fprintf(os.Stderr, "layerbuild: cannot create the fixture build directory: %v\n", err)
 		os.Exit(1)
 	}
+	fixtureDir, err := os.MkdirTemp(fixtureParent, "layerbuild-fixture-")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "layerbuild: cannot create a private fixture build directory: %v\n", err)
+		os.Exit(1)
+	}
+	fixtureBinary := filepath.Join(fixtureDir, "avm-ci")
 	if err := harness.Command(func(r harness.Reporter) {
 		suite.avmCI = harness.Compile(r, "layerbuild-avm-ci", "./cmd/avm-ci")
 		suite.testtools = harness.Compile(r, "layerbuild-testtools", "./script/test/pinsuite/layerbuild/testtools")

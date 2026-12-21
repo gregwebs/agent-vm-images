@@ -301,7 +301,7 @@ above it through `avm-test`, which the shell suites reach at
 `script/dev/avm-test.sh`. `write-fixture --tool agy` writes one staged release through the
 real writer and copies the closure out; `write-fixture --tool claude` synthesizes a
 committed-shape closure instead, because a fixture closure is signed by a throwaway
-key the review has never seen. `script/test/agent-versions.sh` feeds its bumper
+key the review has never seen. `script/test/pinsuite/agentversions` feeds its bumper
 from both, so the bytes the bumper is driven with are the ones the suite holds a
 writer to — not a hand-written lookalike. The Claude suite's `keygen`, `elf`,
 `closure` and `two-primaries` verbs are the same builder its cases call, so
@@ -309,7 +309,7 @@ writer to — not a hand-written lookalike. The Claude suite's `keygen`, `elf`,
 Python fixture either. The Codex suite adds `write-fixture --tool codex` (a
 synthetic closure, because a fixture's evidence cannot come from a real cosign
 run) and `write-installer-fixture --tool codex`, which its hook and
-vendored-installer suites mount and `script/test/agent-versions.sh` serves from.
+vendored-installer suites mount and `script/test/pinsuite/agentversions` serves from.
 
 **The pnpm bootstrap is Go.** `recipe-contract pnpm-bootstrap|pnpm-verify|
 pnpm-extract|pnpm-pin-version` replace
@@ -673,7 +673,7 @@ was ported in #384; see the entry below.
 upgrades — dsh, Pi, the bridge, the Antigravity provider and the OpenCode plugin —
 stage in shell as before and end in `exec "$AVM_PIN" publish …`, an argv adapter over
 `internal/publication`. The earlier decision here was that dsh's load-bearing surface
-was the five-file transaction in `script/build/transactional-publish.sh` and that it
+was the five-file transaction in `script/build/transactional-publish.sh` (superseded by #388) and that it
 moved once, when every consumer did; #262 is that move.
 
 `exec`, not a child call, is the rule and not a preference: with the shell replaced, no
@@ -705,10 +705,11 @@ path, and PATH's `avm-pin` for a tree without `cmd/avm-pin` — the rule
 `script/dev/upgrade-rust-toolchain.sh` applied inline, now shared by it, the four
 `pin-*.sh` wrappers and the five upgrades.
 
-The shell engine still has five consumers, and `internal/publication`'s
-`consumers_test.go` derives that set from `git ls-files` and requires it exactly, with
-an empty derivation red and `script/test/` (the engine's own harness) excluded by name.
-A sixth upgrade back on the engine is red.
+At #262 the shell engine still had five consumers, and `internal/publication`'s
+`consumers_test.go` then derived that set from `git ls-files` and required it exactly,
+with an empty derivation red and `script/test/` (the engine's own harness) excluded by
+name. That is historical behavior: #388 deleted the shell engine and its harness, and
+`consumers_test.go` now requires an empty consumer set.
 
 **dsh's upgrade policy is `avm-pin dsh-upgrade` (#263).** `images/tools/dsh/upgrade-dsh.sh`
 keeps its path, its documented usage and its name, and becomes a locator: it resolves the
@@ -844,7 +845,20 @@ still use it.
 
 **The remaining maintainer programs are Go (#191).** `base-inputs`, the parent-pin resolver and refresher, `agent-versions`, the Chrome MCP updater, the Rust toolchain writer and `adopt-pi-bridge-pnpm` are now subcommands of `avm-pin` over `internal/baseinputs`, `internal/parentpins`, `internal/agentversions`, `internal/chromemcp`, `internal/rustupgrade` and a thin dispatch in `cmd/avm-pin`. The stable `.sh` paths (`script/build/base-inputs.sh`, `script/dev/refresh-parent-pins.sh`, `script/dev/upgrade-chrome-devtools-mcp.sh`, `script/dev/upgrade-rust-toolchain.sh`, `script/build/agent-versions.sh` and `script/dev/adopt-pi-bridge-pnpm.sh`) stay as thin locators, and `script/dev/parent_pins.py` and `script/dev/adopt-pi-bridge-pnpm.py` are deleted.
 
-The four remaining shell-engine consumers moved to `internal/publication`: `internal/publication/consumers_test.go` now holds an empty reviewed consumer set, and the shell engine remains only for its own harness. The two staging writers keep their suite-only publication faults in the `example_fixture` build, and the parent-pin fixture retains a fixture-only stager command so the defensive output validation rows still drive a hostile stager. The in-process Python parser/policy tables were removed with the Python module and replaced by Go tests in `internal/parentpins/model_test.go`; the remaining external harnesses stay as the interface oracle and are tracked by the harness follow-up [#388](https://github.com/gregwebs/agent-vm-images/issues/388), blocked by #191.
+The four remaining shell-engine consumers moved to `internal/publication`: `internal/publication/consumers_test.go` now holds an empty reviewed consumer set, and the shell engine remained only for its own harness at the time of #191 (superseded by #388 below). The two staging writers keep their suite-only publication faults in the `example_fixture` build, and the parent-pin fixture's fixture-only stager command initially invoked Python scripts; #388 changes that seam to direct exec over committed POSIX shell stagers. The in-process Python parser/policy tables were removed with the Python module and replaced by Go tests in `internal/parentpins/model_test.go`; the remaining external harnesses stayed as the interface oracle and were tracked by the harness follow-up [#388](https://github.com/gregwebs/agent-vm-images/issues/388), blocked by #191.
+
+**The remaining maintainer-program harnesses are Go (#388).** The six remaining harnesses are Go packages under `script/test/pinsuite/` over `pinsuite/harness`: `parentpins` (with a `tools/` fixture command), `baseinputs`, `chromemcp` (with `tools/`), `agentversions` (with `stubs/`), `upgradescripts` (with `npmstub/`) and `rustmaintenance` (with shared `pinsuite/rustfixture`), and the deleted Python/shell harnesses and fixture tools are `parent-pins.py`, `fixtures/parent-pins/tools.py`, `base-inputs.py`, `chrome-mcp-upgrade.py`, `fixtures/chrome-mcp-upgrade/tools.py`, `agent-versions.sh`, `upgrade-scripts.sh`, `rust-toolchain-maintenance.py` (#388).
+- `T1`–`T5` parser/policy tables moved into `internal/parentpins/model_test.go`; exact oracle counts are preserved: `parentpins` 19 rows/19 refusals/83 unchanged, `baseinputs` 8 rows/18 refusals/42 runs, `upgradescripts` 13 publication rows, `rustmaintenance` 88 checks frozen `2026-11-25` (#388).
+- Shared `pinsuite/census` grades each rotation's exact roster and counter map; `pinsuite/orderedjson` was promoted from dshupgrade; `pinsuite/rustfixture` builds the signed distribution with `harness.Signer`, `TarXZ` and `CopyTree` (#388).
+- The Rust maintenance fixture gets a per-case `TMPDIR`, making the seven scratch checks real; the four vacuous Python `__pycache__` checks are replaced by one real full-snapshot assertion (91 to 88 checks) (#388).
+- Each Go fixture command dispatches by basename, records every answered call and records a violation event on an unexpected invocation; each suite's run funnel fails on any violation regardless of product status (#388).
+- Fixture commands build through `harness.BuildAVMPinFixture`, which returns immutable per-process copies; the shared build wrappers (`avm-pin.sh`, `avm-release.sh`, `example-helper.sh`, `avm-test.sh`) take a per-output directory lock and publish by atomic rename from a private stage (`script/build/build-publication.sh`), so direct wrapper callers cannot expose a torn binary (#388). Rust maintenance keeps its own `-trimpath -buildvcs=false -tags example_fixture` build after the import-boundary precheck (#388).
+- Authorized production parity changes: `internal/parentpins/model.go` propagates the symlink/non-regular refusal for both `/etc/apt/trusted.gpg` and `/etc/apt/trusted.gpg.d`, and `internal/rustupgrade/rustupgrade.go` concludes the publication guard on every post-`StartGuard` return so invocation scratch is removed while status and diagnostics are preserved (#388).
+- The parent-pin stager seam executes the script directly without a Python dependency; the six hostile stagers are committed POSIX shell files under `script/test/fixtures/parent-pins/stagers/` and copied per case to untracked `script/dev/parent_pins.py` (#388).
+- `fixtures/rust-toolchain` is split: shared Python fixture files remain for the Python pins suite, while the Go maintenance fixture writes the same `dist.json` shape; `sandbox.py` is deliberately kept because it is out of scope and still referenced (#388).
+- `script/build/transactional-publish.sh` and its harness are deleted; `internal/publication` owns the contract and `consumers_test.go` now proves the engine is absent and deleted harness names are unreferenced outside these historical lines (#388).
+- `script/test/contracts.sh` covers the new packages through `harness_packages`; no workflow changes were needed (#388).
+- The remaining `script/test/rust-toolchain-pins.py` Python suite and its fixtures are follow-up outside #388 (#388).
 
 **The gopls closure harness is Go (#349).** The five Python suites that drove the
 go-dev layer's reader, installer, stager and writer are now Go packages under

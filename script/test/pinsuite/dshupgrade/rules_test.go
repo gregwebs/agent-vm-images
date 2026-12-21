@@ -6,7 +6,7 @@ import (
 
 	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/eventlog"
 	fx "github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/fixture"
-	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/dshupgrade/orderedjson"
+	"github.com/gregwebs/agent-vm-images/script/test/pinsuite/orderedjson"
 )
 
 // TestRules is the nine rules that had no row before #263, each with its mutation

@@ -27,7 +27,7 @@ func TestMain(m *testing.M) {
 }
 
 // TestWriteFixtureWritesTheLayoutTheBumperConsumes holds the fixture seam to its
-// contract, because `script/test/agent-versions.sh` reads what it wrote and that script
+// contract, because `pinsuite/agentversions` reads what it wrote and that script
 // is not this package's gate.
 //
 // The layout and the returned release are the contract: `closure/` is a
