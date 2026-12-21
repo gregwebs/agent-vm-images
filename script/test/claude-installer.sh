@@ -306,10 +306,12 @@ unset FAKE_EXIT FAKE_RECEIPT SOFT NO_RECEIPT
 new_gate_case() {
     CASE="$TEST_ROOT/gate-$1"
     mkdir -p "$CASE/prefix/.local/bin" "$CASE/prefix/.local/share/claude/versions" \
-        "$CASE/status"
+        "$CASE/wrapper" "$CASE/status"
+    cp "$REPO_ROOT/images/tools/claude/claude.sh" "$CASE/wrapper/claude"
     chmod 0755 "$CASE" "$CASE/prefix" "$CASE/prefix/.local/bin" \
         "$CASE/prefix/.local/share" "$CASE/prefix/.local/share/claude" \
-        "$CASE/prefix/.local/share/claude/versions" "$CASE/status"
+        "$CASE/prefix/.local/share/claude/versions" "$CASE/wrapper" "$CASE/status"
+    chmod 0755 "$CASE/wrapper/claude"
     own_case
     GATE_BIN="$CASE/prefix/.local/share/claude/versions/${WANT-}"
     GATE_LAUNCHER="$CASE/prefix/.local/bin/claude"
@@ -354,9 +356,13 @@ run_gate() {
     set +e
     RUN_OUTPUT="$(
         env -i \
-            "PATH=$GPGBIN:$CASE/prefix/.local/bin:$TIMEOUT_DIR:/usr/bin:/bin" \
+            "PATH=$GPGBIN:$CASE/wrapper:$CASE/prefix/.local/bin:$TIMEOUT_DIR:/usr/bin:/bin" \
             "AGENT_VM_CONTRACT_DIR=$CONTRACT" \
             "AGENT_VM_CLAUDE_PREFIX=$CASE/prefix" \
+            "AGENT_VM_CLAUDE_WRAPPER=$CASE/wrapper/claude" \
+            "AGENT_VM_CLAUDE_BIN=$GATE_LAUNCHER" \
+            "AGENT_VM_CLAUDE_SEED_DIR=$CASE/no-seed" \
+            "AGENT_VM_CLAUDE_STATE_DIR=$CASE/no-state/claude" \
             "AGENT_VM_CLAUDE_SOURCE_DIR=$CASE/source" \
             "AGENT_VM_CLAUDE_EXPECTED_OWNER=$(id -u):$(id -g)" \
             "AGENT_VM_INSTALL_STATUS_DIR=$CASE/status" \
@@ -613,5 +619,74 @@ SH
 chmod 0111 "$GATE_BIN"
 run_gate
 [[ $RUN_STATUS -ne 0 ]] || fail "an unreadable script target must fail T5"
+
+WANT=2.1.286
+new_gate_case wrapper-wrong-version
+make_claude <<'SH'
+#!/bin/sh
+printf '2.1.286 (Claude Code)\n'
+SH
+cat >"$CASE/wrapper/claude" <<'SH'
+#!/bin/sh
+printf '2.1.285 (Claude Code)\n'
+SH
+chmod 0755 "$CASE/wrapper/claude"
+run_gate
+[[ $RUN_STATUS -ne 0 ]] || fail "a wrong wrapper version must fail"
+assert_contains "$RUN_OUTPUT" "claude wrapper: installed 2.1.285"
+[[ ! -e "$CASE/status/claude" ]] || fail "a wrong wrapper must not record installed"
+
+WANT=2.1.286
+new_gate_case wrapper-stderr-banner
+make_claude <<'SH'
+#!/bin/sh
+printf '2.1.286 (Claude Code)\n'
+SH
+cat >"$CASE/wrapper/claude" <<'SH'
+#!/bin/sh
+printf '2.1.286 (Claude Code)\n'
+printf '2.1.286 (Claude Code)\n' >&2
+SH
+chmod 0755 "$CASE/wrapper/claude"
+run_gate
+[[ $RUN_STATUS -ne 0 ]] || fail "a wrapper stderr banner must fail"
+[[ ! -e "$CASE/status/claude" ]] || fail "a wrapper stderr banner must not record installed"
+
+WANT=2.1.286
+new_gate_case wrapper-not-executable
+make_claude <<'SH'
+#!/bin/sh
+printf '2.1.286 (Claude Code)\n'
+SH
+chmod 0644 "$CASE/wrapper/claude"
+run_gate
+[[ $RUN_STATUS -ne 0 ]] || fail "a non-executable wrapper must fail"
+[[ ! -e "$CASE/status/claude" ]] || fail "a non-executable wrapper must not record installed"
+
+WANT=2.1.286
+new_gate_case wrapper-missing
+make_claude <<'SH'
+#!/bin/sh
+printf '2.1.286 (Claude Code)\n'
+SH
+rm "$CASE/wrapper/claude"
+run_gate
+[[ $RUN_STATUS -ne 0 ]] || fail "a missing wrapper must fail"
+[[ ! -e "$CASE/status/claude" ]] || fail "a missing wrapper must not record installed"
+
+WANT=2.1.286
+new_gate_case absent-with-wrapper
+printf 'absent-transport 6\n' >"$CASE/status/claude"
+cp "$CASE/status/claude" "$CASE/original-record"
+cat >"$CASE/wrapper/claude" <<SH
+#!/bin/sh
+printf 'ran\n' >"$CASE/wrapper-executed"
+exit 1
+SH
+chmod 0755 "$CASE/wrapper/claude"
+run_gate
+[[ $RUN_STATUS -eq 0 ]] || fail "recorded absence with wrapper present must pass: $RUN_OUTPUT"
+cmp -s "$CASE/original-record" "$CASE/status/claude" || fail "absence record was changed"
+[[ ! -e "$CASE/wrapper-executed" ]] || fail "wrapper ran despite the absence record"
 
 echo "claude-installer black-box tests passed"

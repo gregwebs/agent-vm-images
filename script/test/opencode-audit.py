@@ -40,7 +40,7 @@ def audit(evidence, runtime, version, status, directory, entry):
     assert type(runtime["initialization_models"]) is int and runtime["initialization_models"] >= 0
     assert runtime["sdk_entry"].startswith("/opt/agent-vm/opencode-plugins/node_modules/.pnpm/")
     assert runtime["sdk_directory"].startswith("/opt/agent-vm/opencode-plugins/node_modules/.pnpm/")
-    assert runtime["claude_path"].startswith("/opt/agent/"), "Claude path"
+    assert runtime["claude_path"] == "/opt/agent-vm/bin/claude", "Claude path"
     records = {}
     for kind in ("model", "provider", "plugin", "health"):
         raw = base64.b64decode(evidence[kind + "_b64"], validate=True)

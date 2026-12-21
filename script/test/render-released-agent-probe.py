@@ -136,6 +136,9 @@ def self_test():
     layout = (ROOT / SOURCES["released-agent-dsh-layout.py"]).read_text()
     assert 'test ! -e /opt/agent-vm/dsh/package-lock.json' in probe
     assert 'test ! -L /opt/agent-vm/dsh/package-lock.json' in probe
+    assert 'test ! -e /opt/agent-vm/seed.d' in probe
+    assert 'test -x /opt/agent-vm/bin/claude' in probe
+    assert 'test "$(command -v claude)" = /opt/agent-vm/bin/claude' in probe
     # Pi and the bridge must be asserted as migrated projects, not as the retired
     # npm pair: four inputs each, and no npm lock even as a dangling link.
     assert 'for project in pi pi-packages' in probe

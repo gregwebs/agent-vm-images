@@ -15,15 +15,16 @@
 # absence record, and then the ordinary four-input/runtime gates decide.
 #
 # In the absent case the same invocation retires exactly the finite inventory the
-# absence authority names (warning wrapper, seed hook, extensions and bridge
-# roots) and publishes the derivative `absent-pi` bridge record; it preserves the
-# Pi curl record, because that record is the evidence. It starts no Node process
-# and no manager.
+# absence authority names (warning wrapper, extensions and bridge roots) and
+# publishes the derivative `absent-pi` bridge record; it preserves the Pi curl
+# record, because that record is the evidence. It starts no Node process and no
+# manager.
 #
 # In the present case every Pi invocation is bounded and its status is checked
-# BEFORE its output is parsed. Results AGGREGATE per tool: a failed command, RPC
-# registration or seed audit is not erased by a later passing content/tree walk,
-# and each slot's `installed` record is written only by its own successful gate.
+# BEFORE its output is parsed. Results AGGREGATE per tool: a failed command,
+# RPC registration or wrapper-content audit is not erased by a later passing
+# content/tree walk, and each slot's `installed` record is written only by its
+# own successful gate.
 set -eu
 
 fail() {
@@ -39,7 +40,6 @@ EXTENSION_DIR="${AGENT_VM_PI_EXTENSION_DIR:-/opt/agent-vm/pi-extensions}"
 CODEX_STATE_DIR="${AGENT_VM_PI_CODEX_STATE_DIR:-/agent-vm-state/codex}"
 GATE_WORK_DIR="${AGENT_VM_PI_GATE_WORK_DIR:-/tmp/pi-gate}"
 TARGET_PLATFORM="${AGENT_VM_PI_TARGET_PLATFORM:-}"
-SEED_HOOK="${AGENT_VM_PI_SEED_HOOK:-/opt/agent-vm/seed.d/20-pi-claude-bridge}"
 STATUS_DIR="${AGENT_VM_INSTALL_STATUS_DIR:-/opt/agent-vm/install-status}"
 PI_VERSION="${AGENT_VM_VERSION_PI:-}"
 BRIDGE_VERSION="${AGENT_VM_VERSION_PI_CLAUDE_BRIDGE:-}"
@@ -86,7 +86,7 @@ command -v python3 >/dev/null 2>&1 || fail 'python3 is required'
 [ -f "$RUNTIME_CHECK" ] || fail "the runtime checker is missing at $RUNTIME_CHECK"
 gate=$(python3 "$PROJECT" --consumer pi pi-gate-entry \
     --pi-prefix "$PI_PREFIX" --bridge-prefix "$PACKAGES_PREFIX" \
-    --extension-root "$EXTENSION_DIR" --wrapper "$WRAPPER" --seed "$SEED_HOOK" \
+    --extension-root "$EXTENSION_DIR" --wrapper "$WRAPPER" \
     --status-dir "$STATUS_DIR" --contract-dir "$CONTRACT" --retire) ||
     fail 'the Pi gate entry rejected this image (see the diagnostic above)'
 case "$gate" in
@@ -499,22 +499,12 @@ done
 "$CONTRACT/recipe-contract" tool-access --quiet --content \
     "$EXTENSION_DIR/guest-credential-warning.js" "$EXTENSION_DIR/agent-vm-codex.js" ||
     pi_fail 'a mandatory or image-owned extension is not readable by any uid'
-# The seed hook is executed by the guest's boot sequence: it needs a command bit,
-# readable content, and reachable ancestry. It seeds the *bridge* configuration, so
-# its failures are bridge failures: a Pi that installed and verified correctly is
-# still a healthy Pi, and only the bridge record can be withheld for this.
-if [ ! -x "$SEED_HOOK" ]; then
-    bridge_fail "the bridge seed hook is missing or not executable at $SEED_HOOK"
-else
-    "$CONTRACT/recipe-contract" tool-access --quiet "$SEED_HOOK" ||
-        bridge_fail 'the bridge seed hook is not executable by any uid'
-    "$CONTRACT/recipe-contract" tool-access --quiet --content "$SEED_HOOK" ||
-        bridge_fail 'the bridge seed hook content is not readable by any uid'
-    grep -qF 'pathToClaudeCodeExecutable' "$SEED_HOOK" ||
-        bridge_fail 'the bridge seed hook no longer seeds the SDK executable path'
-    grep -qF '/opt/agent/.local/bin/claude' "$SEED_HOOK" ||
-        bridge_fail 'the bridge seed hook no longer names the image-owned Claude binary'
-fi
+# The wrapper seeds the bridge config itself; its content is a bridge contract,
+# so drift withholds only the bridge record, preserving a healthy Pi record.
+grep -qF 'pathToClaudeCodeExecutable' "$WRAPPER" ||
+    bridge_fail 'the wrapper no longer seeds the SDK executable path'
+grep -qF '/opt/agent/.local/bin/claude' "$WRAPPER" ||
+    bridge_fail 'the wrapper no longer names the image-owned Claude binary'
 
 if [ "$bridge_shipped" -eq 1 ]; then
     "$CONTRACT/recipe-contract" tool-access --quiet --tree "$PACKAGES_PREFIX" ||

@@ -2361,6 +2361,56 @@ fn no_shipped_recipe_resolves_upstream_latest() {
     );
 }
 
+fn check_agent_wrapper_payloads(base: &str, standard: &str) -> Result<(), String> {
+    for relative in ["images/tools/claude/claude.sh", "images/tools/pi/pi.sh"] {
+        let path = repo_path(relative);
+        if !path.is_file() {
+            return Err(format!("{relative} must exist as a regular file"));
+        }
+        if path
+            .symlink_metadata()
+            .map_err(|e| e.to_string())?
+            .file_type()
+            .is_symlink()
+        {
+            return Err(format!("{relative} must not be a symlink"));
+        }
+    }
+    for relative in [
+        "images/tools/claude/seed-claude-plugins.sh",
+        "images/tools/pi/seed-claude-bridge-config.sh",
+    ] {
+        if repo_path(relative).exists() {
+            return Err(format!("{relative} must be deleted"));
+        }
+    }
+    for (label, recipe) in [("base", base), ("standard", standard)] {
+        let active: String = recipe
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for forbidden in ["/opt/agent-vm/seed.d", "seed-claude"] {
+            if active.contains(forbidden) {
+                return Err(format!("{label} recipe must not contain `{forbidden}`"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn agent_wrappers_are_runtime_payloads() {
+    let base = read_text("images/Dockerfile");
+    let standard = standard_dockerfile();
+    check_agent_wrapper_payloads(&base, &standard).unwrap();
+    let mutated = format!("{base}\nRUN mkdir -p /opt/agent-vm/seed.d\n");
+    assert!(
+        check_agent_wrapper_payloads(&mutated, &standard).is_err(),
+        "reintroducing /opt/agent-vm/seed.d must be refused"
+    );
+}
+
 /// The exact-install hooks and vendored runnable installers are shipped.
 #[test]
 fn exact_image_install_hooks_exist() {
@@ -9967,8 +10017,26 @@ fn check_pi_source_block(active: &str) -> Result<(), String> {
             return Err(format!("pi install RUN misses {token}"));
         }
     }
-    // The mounted typescript source is build-only, so the runtime keeps the
-    // wrapper and the seed as the only executable Pi artefacts.
+    // The mounted typescript source is build-only; the wrapper is the only
+    // executable Pi artefact.
+    if active
+        .matches("COPY --chmod=0755 tools/pi/pi.sh /usr/local/bin/pi")
+        .count()
+        != 1
+    {
+        return Err("the Pi wrapper must be COPYed to /usr/local/bin/pi exactly once".into());
+    }
+    for forbidden in ["seed-claude-bridge-config.sh", "seed.d"] {
+        if active.contains(forbidden) {
+            return Err(format!("the Pi block must not reference `{forbidden}`"));
+        }
+    }
+    if active
+        .lines()
+        .any(|line| line.trim_start().starts_with("COPY") && line.contains("seed"))
+    {
+        return Err("a Pi seed file must not be COPYed into the layer".into());
+    }
     if active.contains("COPY tools/pi/prepare-project.py")
         || active.contains("COPY tools/pi/check-installed-bytes.mjs")
     {
@@ -10046,6 +10114,22 @@ fn check_standard_blocks(text: &str) -> Result<(), String> {
     }
     check_dsh_source_block(&active)?;
     check_pi_source_block(&active)?;
+    let plugin_run = active
+        .lines()
+        .find(|line| line.contains("sh /tmp/opencode-source/verify-opencode-plugins.sh"))
+        .ok_or("missing verify-opencode-plugins invocation")?;
+    if !plugin_run.contains(CLAUDE_UNSET) {
+        return Err("the verify-opencode-plugins RUN must unset AGENT_VM_CLAUDE_* family".into());
+    }
+    let final_run = active
+        .lines()
+        .find(|line| line.contains("sh /tmp/verify-standard.sh"))
+        .ok_or("missing final gate")?;
+    if !final_run.contains(CLAUDE_UNSET) || !final_run.contains(PI_UNSET) {
+        return Err(
+            "the final gate RUN must unset AGENT_VM_CLAUDE_* and AGENT_VM_PI_* families".into(),
+        );
+    }
     check_shell_defaults(&active)?;
     if !active.contains("sh /tmp/verify-standard.sh") {
         return Err("missing final gate".into());
@@ -10150,6 +10234,35 @@ fn standard_blocks_and_mutations() {
         let mutated = text.replace(mount, "--mount=type=bind,source=missing,ro");
         assert_ne!(mutated, text, "the mutation must change the mount");
         assert!(check_standard_blocks(&mutated).is_err(), "missing {mount}");
+    }
+    let active_text = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("\\\n", " ");
+    for (script, unset) in [
+        (
+            "sh /tmp/opencode-source/verify-opencode-plugins.sh",
+            CLAUDE_UNSET,
+        ),
+        ("sh /tmp/verify-standard.sh", CLAUDE_UNSET),
+        ("sh /tmp/verify-standard.sh", PI_UNSET),
+    ] {
+        let line = active_text
+            .lines()
+            .find(|line| line.contains(script))
+            .unwrap_or_else(|| panic!("missing {script}"));
+        assert!(line.contains(unset), "{script} must contain {unset}");
+        let mutated = active_text.replacen(line, &line.replacen(unset, "", 1), 1);
+        assert_ne!(
+            mutated, active_text,
+            "the unset mutation must change the recipe"
+        );
+        assert!(
+            check_standard_blocks(&mutated).is_err(),
+            "{script} accepted a dropped unset {unset}"
+        );
     }
     let without_soft_unset = text.replacen(
         "AGENT_INSTALL_SOFT_FAIL= \\\n",
@@ -12056,6 +12169,12 @@ const CLAUDE_VERIFY_MOUNT: &str =
 const CLAUDE_INSTALL_COMMAND: &str = "sh /tmp/recipe-contract/run-install.sh claude /opt/agent-vm/install-status/claude sh /tmp/install-claude.sh";
 const CLAUDE_SETUP_COMMAND: &str = "sh /tmp/claude-source/setup-claude.sh";
 const CLAUDE_VERIFY_COMMAND: &str = "sh /tmp/verify-claude.sh";
+const CLAUDE_WRAPPER_COPY: &str =
+    "COPY --chmod=0755 tools/claude/claude.sh /opt/agent-vm/bin/claude";
+const CLAUDE_WRAPPER_ENV: &str = "ENV PATH=/opt/agent-vm/bin:${PATH}";
+const CLAUDE_UNSET: &str =
+    "unset $(env | sed -n 's/^\\(AGENT_VM_CLAUDE_[0-9A-Za-z_]*\\)=.*/\\1/p') &&";
+const PI_UNSET: &str = "unset $(env | sed -n 's/^\\(AGENT_VM_PI_[0-9A-Za-z_]*\\)=.*/\\1/p') &&";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ClaudeEvidence {
@@ -12397,6 +12516,42 @@ fn check_claude_recipe(recipe: &str, pin: &ClaudePin) -> Result<(), String> {
             return Err(format!("the claude verify RUN must contain `{required}`"));
         }
     }
+    if !verify.contains(CLAUDE_UNSET) {
+        return Err("the claude verify RUN must unset AGENT_VM_CLAUDE_* family".into());
+    }
+    if recipe.matches(CLAUDE_WRAPPER_COPY).count() != 1 {
+        return Err("the recipe must COPY the Claude agent wrapper exactly once".into());
+    }
+    if recipe.matches(CLAUDE_WRAPPER_ENV).count() != 1 {
+        return Err("the recipe must set ENV PATH=/opt/agent-vm/bin:${PATH} exactly once".into());
+    }
+    let wrapper_copy_at = recipe
+        .find(CLAUDE_WRAPPER_COPY)
+        .ok_or("wrapper COPY missing")?;
+    let wrapper_env_at = recipe
+        .find(CLAUDE_WRAPPER_ENV)
+        .ok_or("wrapper PATH ENV missing")?;
+    let verify_at = recipe.find(&verify).ok_or("claude verify RUN missing")?;
+    if !(wrapper_copy_at < wrapper_env_at && wrapper_env_at < verify_at) {
+        return Err(
+            "the Claude wrapper COPY, then PATH ENV, must precede the claude verify RUN".into(),
+        );
+    }
+    if recipe.contains("claude plugin marketplace add") {
+        let plugins =
+            instruction_block(recipe, "claude plugin marketplace add", "claude plugin RUN")?;
+        let after_path = plugins.replace("/opt/agent/.local/bin/claude plugin", "");
+        if after_path.contains("claude plugin") {
+            return Err("optional Claude plugin RUN must use the native binary path".into());
+        }
+        for required in ["claude plugin install", "claude plugin list"] {
+            if !plugins.contains(&format!("/opt/agent/.local/bin/{required}")) {
+                return Err(format!(
+                    "optional plugin RUN must invoke native `{required}`"
+                ));
+            }
+        }
+    }
     // Nothing may reach a live manifest, the compressed secondary asset or the
     // RSA record the pin deliberately does not use.
     for forbidden in [
@@ -12606,6 +12761,39 @@ fn claude_recipe_mutations_are_refused() {
         (
             "a live manifest request reintroduced",
             format!("{recipe}\nRUN curl -fsSL {}/manifest.json\n", CLAUDE_BASE),
+        ),
+        (
+            "wrapper COPY dropped",
+            recipe.replacen(CLAUDE_WRAPPER_COPY, "# wrapper COPY dropped", 1),
+        ),
+        (
+            "wrapper COPY mode changed",
+            recipe.replacen(
+                "COPY --chmod=0755 tools/claude/claude.sh /opt/agent-vm/bin/claude",
+                "COPY --chmod=0644 tools/claude/claude.sh /opt/agent-vm/bin/claude",
+                1,
+            ),
+        ),
+        (
+            "wrapper PATH ENV dropped",
+            recipe.replacen(CLAUDE_WRAPPER_ENV, "# wrapper PATH ENV dropped", 1),
+        ),
+        ("wrapper PATH ENV moved after verify", {
+            let (_, _, verify) = claude_runs(&recipe).unwrap();
+            let moved = recipe.replacen(&format!("{CLAUDE_WRAPPER_ENV}\n"), "", 1);
+            moved.replacen(&verify, &format!("{verify}\n{CLAUDE_WRAPPER_ENV}"), 1)
+        }),
+        (
+            "verify RUN family unset dropped",
+            mutate_claude_run(&recipe, CLAUDE_VERIFY_COMMAND, CLAUDE_UNSET, ""),
+        ),
+        (
+            "optional plugin retargeted to bare claude",
+            recipe.replacen(
+                "/opt/agent/.local/bin/claude plugin marketplace add",
+                "claude plugin marketplace add",
+                1,
+            ),
         ),
     ];
     mutations.retain(|(label, mutated)| {

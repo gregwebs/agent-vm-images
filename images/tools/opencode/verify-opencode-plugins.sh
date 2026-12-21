@@ -12,7 +12,7 @@ set -eu
 CONTRACT="${AGENT_VM_CONTRACT_DIR:-/tmp/recipe-contract}"
 SOURCE="${AGENT_VM_OPENCODE_SOURCE_DIR:-/tmp/opencode-source}"
 PREFIX="${AGENT_VM_OPENCODE_PLUGINS_PREFIX:-/opt/agent-vm/opencode-plugins}"
-CLAUDE="${AGENT_VM_CLAUDE_PREFIX:-/opt/agent}/.local/bin/claude"
+CLAUDE="${AGENT_VM_CLAUDE_WRAPPER:-/opt/agent-vm/bin/claude}"
 OPENCODE="${AGENT_VM_OPENCODE_PREFIX:-/opt/agent}/.opencode/bin/opencode"
 CONFIG="${AGENT_VM_OPENCODE_CONFIG_PATH:-/opt/agent-vm/opencode/opencode.json}"
 status_dir="${AGENT_VM_INSTALL_STATUS_DIR:-/opt/agent-vm/install-status}"

@@ -10,7 +10,7 @@ import tempfile
 
 SOURCE = Path('/opencode-source')
 INSTALLED = Path('/opt/agent-vm/opencode-plugins')
-CLAUDE = '/opt/agent/.local/bin/claude'
+CLAUDE = '/opt/agent-vm/bin/claude'
 
 with tempfile.TemporaryDirectory(prefix='opencode-runtime-') as private:
     work = Path(private)

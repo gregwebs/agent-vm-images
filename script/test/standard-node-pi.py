@@ -5,7 +5,7 @@
 image-owned install of both projects cold, then proves the things that a lock
 conversion cannot: the authenticated sibling byte proof, the derived generated
 bin inventory, the runtime probes, the warning wrapper, the one canonical
-bridge registration, the seed hook, the two independent health records, the
+bridge registration, the wrapper seeding cases, the two independent health records, the
 offline numeric-identity runtime and a set of real-layout mutants. It shares the
 primitive accounting contract (`standard-node-consumers.py`) with the dsh and
 primitives harnesses instead of re-inventing bounded commands.
@@ -129,7 +129,7 @@ SHRINKWRAP_NORMALISATIONS = {
     'peerDeclarations': {('debug@4.4.3', 'supports-color')},
 }
 SEED_CASES = ('absent-binary', 'fresh', 'idempotent', 'preserved', 'invalid-json', 'scalar',
-              'array', 'provider-shape', 'mode', 'absent-state')
+              'array', 'provider-shape', 'mode', 'bridge-opt-out', 'subcommand', 'absent-state')
 
 
 def arguments(args):
@@ -744,7 +744,8 @@ class Invocation(base.Invocation):
             'idempotent': {'identical': True}, 'preserved': {'identical': True},
             'invalid-json': {'identical': True}, 'scalar': {'identical': True},
             'array': {'identical': True}, 'provider-shape': {'identical': True},
-            'mode': {'mode': '0o640'}, 'absent-state': {'wrote': False}}
+            'mode': {'mode': '0o640'}, 'bridge-opt-out': {'wrote': False},
+            'subcommand': {'wrote': False}, 'absent-state': {'wrote': False}}
         if [record['case'] for record in seeds] != list(SEED_CASES):
             raise base.Failure('the seed cases are not the reviewed set: '
                                + json.dumps([record['case'] for record in seeds]))

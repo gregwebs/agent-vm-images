@@ -28,7 +28,7 @@ wire = {'schema': 1,
 report = {'schema': 1, 'plugin_version': '1.4.1', 'sdk_version': '0.3.281', 'sdk_instances': 1,
           'handoff': True, 'sdk_available': True, 'adapter': True, 'omitted_peers': True, 'optional_platforms': False,
           'initialization_models': 1, 'sdk_entry': '/opt/agent-vm/opencode-plugins/node_modules/.pnpm/sdk/sdk.mjs',
-          'sdk_directory': '/opt/agent-vm/opencode-plugins/node_modules/.pnpm/sdk', 'claude_path': '/opt/agent/claude'}
+          'sdk_directory': '/opt/agent-vm/opencode-plugins/node_modules/.pnpm/sdk', 'claude_path': '/opt/agent-vm/bin/claude'}
 
 def check(w=wire, r=report, status=b'installed\n'):
     oracle.audit(w, r, '1.4.1', status, directory, entry)
@@ -59,7 +59,7 @@ for key, mutate in [
     else:
         raise AssertionError(f'oracle accepted mutation: {key}')
 for key, value in [('plugin_version', '1.4.2'), ('sdk_instances', 2), ('handoff', False), ('adapter', False),
-                   ('sdk_available', False), ('initialization_models', -1), ('omitted_peers', False), ('optional_platforms', True)]:
+                   ('sdk_available', False), ('initialization_models', -1), ('omitted_peers', False), ('optional_platforms', True), ('claude_path', '/opt/agent/.local/bin/claude')]:
     bad = copy.deepcopy(report)
     bad[key] = value
     try:

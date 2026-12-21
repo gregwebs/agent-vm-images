@@ -108,6 +108,13 @@ version="$(run "$standard" pi --version)"
 as_guest="$(docker run --rm --user 1000:1000 -e HOME=/tmp "$standard" pi --version)"
 [[ "$as_guest" = "$PINNED" ]] || fail "non-root pi --version reported '$as_guest'"
 
+# Wrapper contract on PATH: no seed.d, executable Claude wrapper, PATH identity.
+docker run --rm "$standard" sh -ec '
+    test ! -e /opt/agent-vm/seed.d
+    test -x /opt/agent-vm/bin/claude
+    test "$(command -v claude)" = /opt/agent-vm/bin/claude
+'
+
 # --- the warning rides hasUI: present in tui/rpc, absent in print/json -------
 
 capture "$standard" pi --mode rpc --no-session --no-approve
@@ -300,7 +307,7 @@ capture "$standard" pi -e /opt/agent-vm/pi-extensions/definitely-absent.js --mod
 [[ $CAP_STATUS -ne 0 ]] || fail "a missing user -e path must be fatal"
 [[ "$CAP_ERR" == *definitely-absent.js* ]] || fail "the error must name the missing path"
 
-# --- the image-owned bridge: registration, degradation, and its seed hook -----
+# --- the image-owned bridge: registration, degradation, and wrapper seeding ----
 #
 # The build gate (verify-pi.sh) proves the bridge registers as root. This is the
 # case that actually exercises the interesting half of loading it: a NON-root uid
@@ -350,44 +357,44 @@ seed_case() {
 
 # Fresh state: exactly one key, and a trailing newline.
 out=$(seed_case '
-    /opt/agent-vm/seed.d/20-pi-claude-bridge
+    AGENT_VM_PI_ENTRY=/bin/true /usr/local/bin/pi
     echo > /tmp/nl
     tail -c 1 /agent-vm-state/pi/agent/claude-bridge.json | cmp -s - /tmp/nl
     cat /agent-vm-state/pi/agent/claude-bridge.json
 ')
 jq -e '.provider.pathToClaudeCodeExecutable == "/opt/agent/.local/bin/claude"' <<<"$out" >/dev/null \
-    || fail "the seed hook did not point the bridge at the image claude: $out"
+    || fail "wrapper seeding did not point the bridge at the image claude: $out"
 jq -e 'keys == ["provider"] and (.provider | keys) == ["pathToClaudeCodeExecutable"]' <<<"$out" >/dev/null \
-    || fail "the seed hook must merge exactly one key: $out"
+    || fail "wrapper seeding must merge exactly one key: $out"
 
 # An existing path is honoured, and an unrelated user key survives.
 out=$(seed_case '
     mkdir -p /agent-vm-state/pi/agent
     printf "%s" "{\"provider\":{\"pathToClaudeCodeExecutable\":\"/usr/bin/custom-claude\"},\"startupNoticeShown\":true}" \
         > /agent-vm-state/pi/agent/claude-bridge.json
-    /opt/agent-vm/seed.d/20-pi-claude-bridge
+    AGENT_VM_PI_ENTRY=/bin/true /usr/local/bin/pi
     cat /agent-vm-state/pi/agent/claude-bridge.json
 ')
 jq -e '.provider.pathToClaudeCodeExecutable == "/usr/bin/custom-claude" and .startupNoticeShown == true' \
     <<<"$out" >/dev/null \
-    || fail "the seed hook must not clobber a user's bridge settings: $out"
+    || fail "wrapper seeding must not clobber a user's bridge settings: $out"
 
 out=$(seed_case '
     mkdir -p /agent-vm-state/pi/agent
     printf "%s" "{\"startupNoticeShown\":true}" > /agent-vm-state/pi/agent/claude-bridge.json
-    /opt/agent-vm/seed.d/20-pi-claude-bridge
+    AGENT_VM_PI_ENTRY=/bin/true /usr/local/bin/pi
     cat /agent-vm-state/pi/agent/claude-bridge.json
 ')
 jq -e '.startupNoticeShown == true and .provider.pathToClaudeCodeExecutable == "/opt/agent/.local/bin/claude"' \
     <<<"$out" >/dev/null \
-    || fail "the seed hook must merge into, not replace, an existing file: $out"
+    || fail "wrapper seeding must merge into, not replace, an existing file: $out"
 
 # An unparseable file is left byte-identical (never clobbered).
 out=$(seed_case '
     mkdir -p /agent-vm-state/pi/agent
     printf "%s" "{\"provider\": {" > /agent-vm-state/pi/agent/claude-bridge.json
     cp /agent-vm-state/pi/agent/claude-bridge.json /tmp/before
-    /opt/agent-vm/seed.d/20-pi-claude-bridge
+    AGENT_VM_PI_ENTRY=/bin/true /usr/local/bin/pi
     cmp -s /tmp/before /agent-vm-state/pi/agent/claude-bridge.json && printf "UNCHANGED\n"
 ')
 [[ "$out" == "UNCHANGED" ]] \
@@ -404,11 +411,11 @@ out=$(seed_case '
       head -c 10000 /dev/zero | tr "\0" x;
       printf "\"}"; } > /agent-vm-state/pi/agent/claude-bridge.json
     cp /agent-vm-state/pi/agent/claude-bridge.json /tmp/before
-    ( ulimit -f 1; /opt/agent-vm/seed.d/20-pi-claude-bridge )
+    ( ulimit -f 1; AGENT_VM_PI_ENTRY=/bin/true /usr/local/bin/pi )
     cmp -s /tmp/before /agent-vm-state/pi/agent/claude-bridge.json && printf "INTACT\n"
 ')
 [[ "$out" == "INTACT" ]] \
-    || fail "a failed seed-hook write must leave the config byte-identical: $out"
+    || fail "a failed wrapper seeding write must leave the config byte-identical: $out"
 
 # The atomic write swaps the inode (sibling temp file + rename), so the hook has
 # to carry the original file's mode across or a chmod'd config silently widens.
@@ -419,11 +426,11 @@ out=$(seed_case '
     mkdir -p /agent-vm-state/pi/agent
     printf "%s" "{\"startupNoticeShown\":true}" > /agent-vm-state/pi/agent/claude-bridge.json
     chmod 0600 /agent-vm-state/pi/agent/claude-bridge.json
-    /opt/agent-vm/seed.d/20-pi-claude-bridge
+    AGENT_VM_PI_ENTRY=/bin/true /usr/local/bin/pi
     stat -c %a /agent-vm-state/pi/agent/claude-bridge.json
 ')
 [[ "$out" == "600" ]] \
-    || fail "the seed hook's atomic write must preserve the config's mode (got '$out')"
+    || fail "wrapper seeding's atomic write must preserve the config's mode (got '$out')"
 
 # The merge is per-key, not per-object: a sibling the user set inside `provider`
 # (the bridge's own `plan`) survives, and the seeded key is added. USAGE.md
@@ -433,31 +440,47 @@ out=$(seed_case '
     mkdir -p /agent-vm-state/pi/agent
     printf "%s" "{\"provider\":{\"plan\":\"max\"},\"startupNoticeShown\":true}" \
         > /agent-vm-state/pi/agent/claude-bridge.json
-    /opt/agent-vm/seed.d/20-pi-claude-bridge
+    AGENT_VM_PI_ENTRY=/bin/true /usr/local/bin/pi
     cat /agent-vm-state/pi/agent/claude-bridge.json
 ')
 jq -e '.provider.plan == "max"
        and .provider.pathToClaudeCodeExecutable == "/opt/agent/.local/bin/claude"
        and .startupNoticeShown == true' <<<"$out" >/dev/null \
-    || fail "the seed hook must merge one provider key, preserving its siblings: $out"
+    || fail "wrapper seeding must merge one provider key, preserving its siblings: $out"
 
-# Without the Claude executable the hook is a silent no-op (the custom-image case).
+# Opting out of the bridge skips seeding entirely.
 out=$(seed_case '
-    rm -f /opt/agent/.local/bin/claude
-    /opt/agent-vm/seed.d/20-pi-claude-bridge
+    AGENT_VM_PI_NO_BRIDGE=1 AGENT_VM_PI_ENTRY=/bin/true /usr/local/bin/pi
     test ! -e /agent-vm-state/pi/agent/claude-bridge.json && printf "ABSENT\n"
 ')
 [[ "$out" == "ABSENT" ]] \
-    || fail "with no Claude executable the seed hook must write nothing at all: $out"
+    || fail "AGENT_VM_PI_NO_BRIDGE must skip wrapper seeding: $out"
+
+# A positional subcommand exits before the active bridge branch.
+out=$(seed_case '
+    AGENT_VM_PI_ENTRY=/bin/true /usr/local/bin/pi list
+    test ! -e /agent-vm-state/pi/agent/claude-bridge.json && printf "ABSENT\n"
+')
+[[ "$out" == "ABSENT" ]] \
+    || fail "a pi subcommand must skip wrapper seeding: $out"
+
+# Without the Claude executable the wrapper is a silent no-op (the custom-image case).
+out=$(seed_case '
+    rm -f /opt/agent/.local/bin/claude
+    AGENT_VM_PI_ENTRY=/bin/true /usr/local/bin/pi
+    test ! -e /agent-vm-state/pi/agent/claude-bridge.json && printf "ABSENT\n"
+')
+[[ "$out" == "ABSENT" ]] \
+    || fail "with no Claude executable wrapper seeding must write nothing at all: $out"
 
 # Running it twice is a no-op (it is a first-boot hook that may run every boot).
 out=$(seed_case '
-    /opt/agent-vm/seed.d/20-pi-claude-bridge
+    AGENT_VM_PI_ENTRY=/bin/true /usr/local/bin/pi
     cp /agent-vm-state/pi/agent/claude-bridge.json /tmp/before
-    /opt/agent-vm/seed.d/20-pi-claude-bridge
+    AGENT_VM_PI_ENTRY=/bin/true /usr/local/bin/pi
     cmp -s /tmp/before /agent-vm-state/pi/agent/claude-bridge.json && printf "IDEMPOTENT\n"
 ')
-[[ "$out" == "IDEMPOTENT" ]] || fail "the seed hook must be idempotent: $out"
+[[ "$out" == "IDEMPOTENT" ]] || fail "wrapper seeding must be idempotent: $out"
 
 # --- subcommand dispatch is positional: forwarded, never turned into a prompt -
 

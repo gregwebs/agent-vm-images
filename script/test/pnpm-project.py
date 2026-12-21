@@ -10,6 +10,7 @@ transaction's absent-destination and mode behaviour.
 Syscall faults are injected through the module's own seams; there is no
 environment variable that grants authority.
 """
+import dataclasses
 import importlib.util
 import json
 import os
@@ -462,6 +463,65 @@ class CapabilityTests(unittest.TestCase):
                                  str(fresh)], capture_output=True)
         self.assertEqual(legacy.returncode, 0, legacy.stderr)
         self.assertEqual(self.image(fresh), self.image(self.prefix))
+
+
+class PiGateTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix='pi-gate-test-')).resolve()
+        self.root.chmod(0o755)
+        self.contract = self.root / 'recipe-contract'
+        self.contract.mkdir()
+        shutil.copyfile(recipe_contract_helper(), self.contract / 'recipe-contract')
+        (self.contract / 'recipe-contract').chmod(0o755)
+        self.env = patch.dict(os.environ, {'AGENT_VM_FIXTURE_ROOT': str(self.root),
+                                           'AGENT_VM_CONTRACT_DIR': str(self.contract)})
+        self.env.start()
+        self.status = self.root / 'status'
+        self.status.mkdir()
+        self.pi = self.root / 'pi'
+        (self.pi / 'node_modules/.bin').mkdir(parents=True)
+        command = self.pi / 'node_modules/.bin/pi'
+        command.write_text('#!/bin/sh\nexit 0\n')
+        command.chmod(0o755)
+        self.bridge = self.root / 'bridge'
+        self.bridge.mkdir()
+        self.extensions = self.root / 'extensions'
+        self.extensions.mkdir()
+        self.wrapper = self.root / 'wrapper'
+        self.wrapper.write_text('#!/bin/sh\nexit 0\n')
+        self.wrapper.chmod(0o755)
+
+    def tearDown(self):
+        self.env.stop()
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def gate_args(self):
+        return [sys.executable, str(SOURCE), '--consumer', 'pi', 'pi-gate-entry',
+                '--pi-prefix', str(self.pi), '--bridge-prefix', str(self.bridge),
+                '--extension-root', str(self.extensions), '--wrapper', str(self.wrapper),
+                '--status-dir', str(self.status), '--contract-dir', str(self.contract)]
+
+    def test_seed_slot_is_absent_from_the_gate_tuple(self):
+        self.assertNotIn('seed', project.PI_GATE_DEFAULTS)
+        fields = {item.name for item in dataclasses.fields(project.PiGateLayout)}
+        self.assertNotIn('seed', fields)
+        self.assertEqual(fields, {'pi', 'bridge', 'extensions', 'wrapper',
+                                  'status_dir', 'contract', 'root', 'production'})
+        layout = project.authorize_pi_gate_layout(
+            pi=self.pi, bridge=self.bridge, extensions=self.extensions,
+            wrapper=self.wrapper, status_dir=self.status, contract=self.contract)
+        self.assertNotIn('seed', layout.json())
+
+    def test_gate_cli_accepts_layout_without_seed_and_rejects_seed(self):
+        result = subprocess.run(self.gate_args(), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), 'present')
+        rejected = subprocess.run(self.gate_args() + ['--seed', str(self.root / 'seed.d')],
+                                  capture_output=True, text=True)
+        self.assertEqual(rejected.returncode, 2)
+        missing = subprocess.run([sys.executable, str(SOURCE), 'pi-gate-entry', '--help'],
+                                 capture_output=True, text=True)
+        self.assertNotIn('--seed', missing.stdout)
 
 
 if __name__ == '__main__':

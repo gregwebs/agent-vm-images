@@ -8,7 +8,7 @@ mkdir -p "$work/home" "$work/project/nested"
 export HOME="$work/home" XDG_CONFIG_HOME="$work/home/config" XDG_CACHE_HOME="$work/home/cache"
 export XDG_DATA_HOME="$work/home/data" XDG_STATE_HOME="$work/home/state"
 cd "$work/project/nested"
-timeout --kill-after=5 25 node "$source_dir/check-claude-runtime.mjs" /opt/agent-vm/opencode-plugins /opt/agent/.local/bin/claude >"$work/runtime"
+timeout --kill-after=5 25 node "$source_dir/check-claude-runtime.mjs" /opt/agent-vm/opencode-plugins /opt/agent-vm/bin/claude >"$work/runtime"
 timeout --kill-after=5 80 python3 "$source_dir/probe-opencode.py" capture --binary /opt/agent/.opencode/bin/opencode --state-root "$work" --directory "$PWD" --timeout 60 >"$work/evidence"
 python3 "$audit" --evidence "$work/evidence" --runtime "$work/runtime" --status /opt/agent-vm/install-status/opencode-claude --version "$version" --directory "$PWD"
 # Audit both lexical package links and physical virtual-store contents.

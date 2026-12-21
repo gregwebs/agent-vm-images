@@ -118,7 +118,8 @@ Claude turn. The gate performs no authenticated turn.
 ```text
 /opt/agent-vm/opencode/opencode.json (OPENCODE_CONFIG)
   → /opt/agent-vm/opencode-plugins/index.js
-  → locked plugin → Agent SDK → PATH's /opt/agent/.local/bin/claude
+  → locked plugin → Agent SDK → PATH's /opt/agent-vm/bin/claude
+    (Claude agent wrapper, execs /opt/agent/.local/bin/claude)
 ```
 
 The adapter re-exports the installed plugin. v2 loads local **directories** via
@@ -134,8 +135,9 @@ with `{"plugins":["-openchamber.claude-code"]}`. Replacing or emptying
 `OPENCODE_CONFIG` is a caller opt-out; there is no wrapper enforcing it. Do not
 set `OPENCODE_CONFIG_DIR` merely to load this plugin.
 
-No seed hook or new `/agent-vm-state` mapping is installed. Runtime owns writable
-HOME/XDG and Claude login provisioning. OpenCode keeps global configuration under
+OpenCode installs no seed hook. The Claude agent wrapper owns
+`/agent-vm-state/claude` seeding; OpenCode does not map or write it. Runtime owns
+writable HOME/XDG and Claude login provisioning. OpenCode keeps global configuration under
 `~/.config/opencode`, cache under `~/.cache/opencode`, data/database under
 `~/.local/share/opencode`, and service registration under `~/.local/state/opencode`.
 The plugin uses `~/.local/share/opencode-claude` for models.json, sessions.json,
@@ -149,8 +151,9 @@ The private project has exactly two direct dependencies: plugin 1.4.1 and
 The v9 pnpm lock contains eleven package and eleven snapshot records, including
 eight optional SDK platform packages; only three package instances are installed.
 `--no-optional` avoids a duplicate Claude executable. The plugin resolves Claude
-on PATH and hands the SDK an explicit `pathToClaudeCodeExecutable`; there is no
-supported `CLAUDE_CODE_EXECUTABLE` override or seed repair requirement here.
+on PATH's Claude agent wrapper and hands the SDK an explicit
+`pathToClaudeCodeExecutable`; there is no supported `CLAUDE_CODE_EXECUTABLE`
+override or seed repair requirement here.
 
 Peer auto-installation and strict missing-peer failure are disabled deliberately.
 The omitted `@anthropic-ai/sdk` and `@modelcontextprotocol/sdk` peers are not runtime

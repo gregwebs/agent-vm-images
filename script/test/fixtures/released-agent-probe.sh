@@ -41,7 +41,9 @@ test -x /usr/local/bin/pi
 test -r /opt/agent-vm/pi-extensions/guest-credential-warning.js
 test -r /opt/agent-vm/pi-packages/node_modules/pi-claude-bridge/src/index.ts
 [ "$(jq -r .version /opt/agent-vm/pi-packages/node_modules/pi-claude-bridge/package.json)" = "$bridge" ]
-for seed in /opt/agent-vm/seed.d/*; do test -r "$seed"; test -x "$seed"; "$seed"; done
+test ! -e /opt/agent-vm/seed.d
+test -x /opt/agent-vm/bin/claude
+test "$(command -v claude)" = /opt/agent-vm/bin/claude
 # Registration is exercised without a provider turn or credentials.
 cat > "$tmp/bridge.js" <<'JS'
 export default function (pi) {
@@ -56,7 +58,7 @@ JS
 timeout --kill-after=5s 120 pi -e "$tmp/bridge.js" --mode rpc --no-session --no-approve < /dev/null > "$tmp/bridge.out" 2> "$tmp/bridge.err"
 python3 "$tmp/released-agent-bridge-report.py" "$tmp/bridge.out"
 mkdir -p "$tmp/location/nested"
-timeout --kill-after=5 25 node "$tmp/check-claude-runtime.mjs" /opt/agent-vm/opencode-plugins /opt/agent/.local/bin/claude >"$tmp/runtime.json"
+timeout --kill-after=5 25 node "$tmp/check-claude-runtime.mjs" /opt/agent-vm/opencode-plugins /opt/agent-vm/bin/claude >"$tmp/runtime.json"
 timeout --kill-after=5 80 python3 "$tmp/probe-opencode.py" capture --binary /opt/agent/.opencode/bin/opencode --state-root "$tmp" --directory "$tmp/location/nested" --timeout 60 >"$tmp/evidence.json"
 python3 "$tmp/opencode-audit.py" --evidence "$tmp/evidence.json" --runtime "$tmp/runtime.json" --version "$opencode_claude" --status /opt/agent-vm/install-status/opencode-claude --directory "$tmp/location/nested"
 printf 'released standard probe passed uid=%s gid=%s\n' "$uid" "$gid"

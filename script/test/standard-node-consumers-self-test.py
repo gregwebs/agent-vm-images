@@ -79,6 +79,7 @@ PI_SEED = [
     {'case': 'array', 'identical': True}, {'case': 'provider-shape', 'identical': True},
     {'case': 'mode', 'mode': '0o640',
      'pathToClaudeCodeExecutable': '/opt/agent/.local/bin/claude'},
+    {'case': 'bridge-opt-out', 'wrote': False}, {'case': 'subcommand', 'wrote': False},
     {'case': 'absent-state', 'wrote': False}]
 PI_MUTANTS = ['installed-byte-edit', 'installed-missing-file', 'installed-extra-file',
               'installed-shadow-node-modules', 'extraction-byte-edit',
@@ -1014,7 +1015,7 @@ def pi_tests(work, environment):
         ('ambiguous-registration', [], 'ambiguous-registration'),
         # The mutant table must report its own diagnostic, not merely a status.
         ('wrong-mutant', [], 'wrong-mutant'),
-        # The seed hook is idempotent only for the reviewed content.
+        # Wrapper seeding is idempotent only for the reviewed content.
         ('wrong-seed', [], 'wrong-seed'),
         # The published subcommand list is the reviewed one for the selection.
         ('wrong-dispatch', ['--version', '0.87.0'], 'wrong-dispatch'),

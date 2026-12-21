@@ -36,7 +36,7 @@ check_path_identity() {
         "${AGENT_VM_DSH_PREFIX:-/opt/agent-vm/dsh}/node_modules/@deepseek-ai/dsh/lib/bin.js" \
         "${AGENT_VM_CODEX_PREFIX:-/opt/agent}/.local/bin/codex" \
         "${AGENT_VM_OPENCODE_PREFIX:-/opt/agent}/.opencode/bin/opencode" \
-        "${AGENT_VM_CLAUDE_PREFIX:-/opt/agent}/.local/bin/claude" \
+        "${AGENT_VM_CLAUDE_WRAPPER:-/opt/agent-vm/bin/claude}" \
         "${AGENT_VM_PI_WRAPPER:-/usr/local/bin/pi}" \
         "${AGENT_VM_AGY_BIN:-/usr/local/bin/agy}"
 }

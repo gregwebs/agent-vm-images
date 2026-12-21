@@ -168,8 +168,6 @@ RUN --mount=from=recipe-contract-bin,source=/out,target=/tmp/recipe-contract,ro 
     PNPM_SOURCE_DIR=/tmp/pnpm-source \
     sh /tmp/recipe-contract/run-install.sh pi-claude-bridge /opt/agent-vm/install-status/pi-claude-bridge sh /tmp/standard-tools/pi/install-pi-packages.sh
 
-COPY --chmod=0755 tools/pi/seed-claude-bridge-config.sh /opt/agent-vm/seed.d/20-pi-claude-bridge
-
 COPY tools/pi/extensions/guest-credential-warning.js tools/pi/extensions/agent-vm-codex.js /opt/agent-vm/pi-extensions/
 RUN chmod -R a+rX /opt/agent-vm/pi-extensions
 
@@ -284,9 +282,13 @@ RUN --network=none \
     AGENT_VM_INSTALL_STATUS_DIR=/opt/agent-vm/install-status \
     sh /tmp/claude-source/setup-claude.sh
 
+COPY --chmod=0755 tools/claude/claude.sh /opt/agent-vm/bin/claude
+ENV PATH=/opt/agent-vm/bin:${PATH}
+
 RUN --mount=from=recipe-contract-bin,source=/out,target=/tmp/recipe-contract,ro \
     --mount=type=bind,source=tools/claude,target=/tmp/claude-source,ro \
     --mount=type=bind,source=tools/claude/verify-claude.sh,target=/tmp/verify-claude.sh,ro \
+    unset $(env | sed -n 's/^\(AGENT_VM_CLAUDE_[0-9A-Za-z_]*\)=.*/\1/p') && \
     AGENT_INSTALL_SOFT_FAIL= \
     AGENT_VM_CONTRACT_DIR=/tmp/recipe-contract \
     AGENT_VM_CLAUDE_SOURCE_DIR=/tmp/claude-source \
@@ -312,13 +314,11 @@ RUN mkdir -p /opt/agent-vm/claude-seed \
         cp -a /opt/agent/.claude/plugins /opt/agent-vm/claude-seed/plugins; \
         [ -f /opt/agent/.claude/settings.json ] \
             && cp -a /opt/agent/.claude/settings.json /opt/agent-vm/claude-seed/settings.json; \
-        echo "==> stashed claude LSP plugins for first-boot seeding"; \
+        echo "==> stashed claude LSP plugins for Claude agent wrapper seeding"; \
     else \
-        echo "==> no /opt/agent/.claude/plugins to stash (LSP install skipped); seed is a no-op"; \
+        echo "==> no /opt/agent/.claude/plugins to stash (LSP install skipped); wrapper seed is a no-op"; \
     fi \
  && chmod -R a+rX /opt/agent-vm/claude-seed
-
-COPY --chmod=0755 tools/claude/seed-claude-plugins.sh /opt/agent-vm/seed.d/10-claude-plugins
 
 # copilot
 ARG AGENT_VERSION_COPILOT=1.0.117
@@ -364,6 +364,7 @@ RUN --mount=from=recipe-contract-bin,source=/out,target=/tmp/recipe-contract,ro 
 
 RUN --mount=from=recipe-contract-bin,source=/out,target=/tmp/recipe-contract,ro \
     --mount=type=bind,source=tools/opencode,target=/tmp/opencode-source,ro \
+    unset $(env | sed -n 's/^\(AGENT_VM_CLAUDE_[0-9A-Za-z_]*\)=.*/\1/p') && \
     AGENT_INSTALL_SOFT_FAIL= \
     AGENT_VM_CONTRACT_DIR=/tmp/recipe-contract \
     AGENT_VM_OPENCODE_SOURCE_DIR=/tmp/opencode-source \
@@ -416,6 +417,8 @@ RUN --mount=type=bind,source=standard/verify-standard.sh,target=/tmp/verify-stan
     --mount=type=bind,source=tools,target=/tmp/standard-tools,ro \
     --mount=type=bind,source=pnpm,target=/tmp/pnpm-source,ro \
     --mount=from=recipe-contract-bin,source=/out,target=/tmp/recipe-contract,ro \
+    unset $(env | sed -n 's/^\(AGENT_VM_CLAUDE_[0-9A-Za-z_]*\)=.*/\1/p') && \
+    unset $(env | sed -n 's/^\(AGENT_VM_PI_[0-9A-Za-z_]*\)=.*/\1/p') && \
     AGENT_INSTALL_SOFT_FAIL= \
     AGENT_VM_CONTRACT_DIR=/tmp/recipe-contract \
     AGENT_VM_TOOL_SOURCE_DIR=/tmp/standard-tools \

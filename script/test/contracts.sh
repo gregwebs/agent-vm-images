@@ -258,7 +258,7 @@ if [ "$guard_only" = false ]; then
     # already runs under, so nothing downloads a compiler. The shared fixture
     # machinery and the feasibility probe are script/test/pinsuite/goplsfixture, also
     # run by that aggregate.
-    for suite in apt-sources agy-installer claude-installer codex-installer copilot-installer copilot-verify \
+    for suite in apt-sources agy-installer claude-installer claude-wrapper codex-installer copilot-installer copilot-verify \
         opencode-installer opencode-pnpm-prepare-lock opencode-pnpm-install opencode-pnpm-upgrade \
         opencode-plugins-verify run-pnpm pi-install pi-bridge-install \
         pi-prepare-lock pi-verify pi-wrapper shipped-installer-contracts tool-access \
@@ -434,8 +434,8 @@ while IFS= read -r -d '' script; do
         *bash*) bash -n "$script" ;;
         *) "$posix_sh" -n "$script" ;;
     esac
-    # SC2016 in the byte-preserved Claude seed JS is inherited informational
-    # literal interpolation, not a warning; don't rewrite reviewed payloads.
+    # Inline Node programs in the agent wrappers carry their own SC2016
+    # directives; warning-level lint does not rewrite reviewed runtime bytes.
     shellcheck --severity=warning "$script"
 done < <(find images script examples -type f \( -name '*.sh' -o -name hello-image \) ! -name '*.upstream.sh' ! -path '*/target/*' ! -path '*/helper/vendor/*' -print0)
 # --- self-location -----------------------------------------------------------
