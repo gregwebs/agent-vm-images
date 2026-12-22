@@ -6,8 +6,8 @@
 # wrapper's decisions -- the PI_SKIP_VERSION_CHECK enforcement, subcommand
 # dispatch, "inject the mandatory --extension on the non-subcommand path", and
 # "inject the image-owned bridge --extension only when it exists and is not
-# opted out", and existence-checked Codex activation -- are pinned without a
-# 150 MiB install or a microVM.
+# opted out", bridge config seeding, and existence-checked Codex activation --
+# are pinned without a 150 MiB install or a microVM.
 #
 # agent-vm only intervenes where agent-vm introduced the condition, so the
 # wrapper injects NO --approve default and NO PI_TELEMETRY default: those, and
@@ -18,6 +18,8 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WRAPPER="$REPO_ROOT/images/tools/pi/pi.sh"
+# shellcheck source=script/test/file-mode.sh disable=SC1091
+source "$REPO_ROOT/script/test/file-mode.sh"
 MANDATORY_EXTENSION=/opt/agent-vm/pi-extensions/guest-credential-warning.js
 TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/pi-wrapper-test.XXXXXX")"
 trap 'rm -rf "$TEST_ROOT"' EXIT
@@ -30,12 +32,22 @@ fail() {
 CASE=""
 CASE_EXTRA_ENV=""
 CASE_BRIDGE_EXTENSION=""
+CASE_CLAUDE_BIN=""
+CASE_STATE_DIR=""
+CASE_RUN_PATH=""
 
 new_case() {
     CASE="$TEST_ROOT/$1"
     CASE_EXTRA_ENV=""
     CASE_SUBCOMMANDS="$CASE/no-such-subcommands"
     CASE_CODEX_EXTENSION="$CASE/no-such-codex.js"
+    # Always keep the wrapper away from real guest state unless a seed case
+    # explicitly opts into case-local paths.
+    CASE_CLAUDE_BIN="$CASE/no-such-claude"
+    CASE_STATE_DIR="$CASE/no-such-state"
+    mkdir -p "$CASE/node-bin"
+    ln -s "$(command -v node)" "$CASE/node-bin/node"
+    CASE_RUN_PATH="$CASE/node-bin:/usr/bin:/bin"
     # Default fixture: the bridge extension does not exist, so the wrapper must
     # skip it. The bridge cases below plant a readable file via
     # CASE_BRIDGE_EXTENSION and repoint this.
@@ -67,11 +79,13 @@ SH
 # reproduce), with a clean environment, and capture its status.
 run_wrapper() {
     local -a env_args=(
-        "PATH=/usr/bin:/bin"
+        "PATH=$CASE_RUN_PATH"
         "AGENT_VM_PI_ENTRY=$CASE/fake-pi"
         "AGENT_VM_PI_BRIDGE_EXTENSION=$CASE_BRIDGE_EXTENSION"
         "AGENT_VM_PI_CODEX_EXTENSION=$CASE_CODEX_EXTENSION"
         "AGENT_VM_PI_SUBCOMMANDS=$CASE_SUBCOMMANDS"
+        "AGENT_VM_PI_CLAUDE_BIN=$CASE_CLAUDE_BIN"
+        "AGENT_VM_PI_STATE_DIR=$CASE_STATE_DIR"
         "FAKE_LOG=$CASE/log"
         "CASE_STDIN=$CASE/stdin"
         "CASE_ENV=$CASE/env"
@@ -304,10 +318,12 @@ run_wrapper --version
 
 new_case stdin-passthrough
 printf 'hello from stdin\n' | env -i \
-    "PATH=/usr/bin:/bin" \
+    "PATH=$CASE_RUN_PATH" \
     "AGENT_VM_PI_ENTRY=$CASE/fake-pi" \
     "AGENT_VM_PI_BRIDGE_EXTENSION=$CASE_BRIDGE_EXTENSION" \
     "AGENT_VM_PI_CODEX_EXTENSION=$CASE_CODEX_EXTENSION" \
+    "AGENT_VM_PI_CLAUDE_BIN=$CASE_CLAUDE_BIN" \
+    "AGENT_VM_PI_STATE_DIR=$CASE_STATE_DIR" \
     "FAKE_LOG=$CASE/log" \
     "CASE_STDIN=$CASE/stdin" \
     "CASE_ENV=$CASE/env" \
@@ -458,5 +474,292 @@ for variant in prompt subcommand argv-fidelity unreadable; do
     esac
 done
 grep -Fq 'AGENT_VM_PI_CODEX_EXTENSION:-/opt/agent-vm/pi-extensions/agent-vm-codex.js}"' "$WRAPPER" || fail 'codex default missing'
+grep -Fq 'AGENT_VM_PI_CLAUDE_BIN:-/opt/agent/.local/bin/claude}"' "$WRAPPER" ||
+    fail 'production Claude-bin default is missing'
+grep -Fq 'AGENT_VM_PI_STATE_DIR:-/agent-vm-state/pi}"' "$WRAPPER" ||
+    fail 'production Pi-state default is missing'
+grep -Fq 'pathToClaudeCodeExecutable' "$WRAPPER" ||
+    fail 'the wrapper no longer seeds the SDK executable path'
+grep -Fq '/opt/agent/.local/bin/claude' "$WRAPPER" ||
+    fail 'the wrapper no longer names the image-owned Claude binary'
+# Per-process temp uniqueness: a constant sibling name races concurrent seeding.
+tmp_assignment="$(grep -E '^const tmp = ' "$WRAPPER" || true)"
+[[ "$tmp_assignment" == *process.pid* ]] ||
+    fail 'the Pi wrapper temp path is not per-process (missing process.pid)'
+
+# --- bridge config seeding ---------------------------------------------------
+# Seeding runs only on the active bridge path, preserves user edits, and never
+# changes the argv the entry point receives.
+
+setup_seed() {
+    printf '#!/bin/sh\nexit 0\n' >"$CASE/fake-claude"
+    chmod 0755 "$CASE/fake-claude"
+    CASE_CLAUDE_BIN="$CASE/fake-claude"
+    CASE_STATE_DIR="$CASE/state"
+    mkdir -p "$CASE/state"
+}
+
+bridge_present() {
+    CASE_BRIDGE_EXTENSION="$CASE/fake-bridge.ts"
+    : >"$CASE_BRIDGE_EXTENSION"
+}
+
+config_path() { printf '%s\n' "$CASE_STATE_DIR/agent/claude-bridge.json"; }
+
+assert_no_config() {
+    [[ ! -e "$(config_path)" ]] || fail "config should not exist: $(config_path)"
+}
+
+new_case seed-active-bridge
+setup_seed
+bridge_present
+run_wrapper
+[[ $RUN_STATUS -eq 0 ]] || fail "seed-active-bridge failed: $RUN_STATUS"
+assert_argv_is --extension "$MANDATORY_EXTENSION" --extension "$CASE_BRIDGE_EXTENSION"
+[[ -f "$(config_path)" ]] || fail 'bridge config was not seeded'
+node -e '
+const fs = require("fs");
+const data = fs.readFileSync(process.argv[1], "utf8");
+if (!data.endsWith("\n")) process.exit(1);
+const cfg = JSON.parse(data);
+if (JSON.stringify(Object.keys(cfg)) !== JSON.stringify(["provider"])) process.exit(1);
+if (JSON.stringify(Object.keys(cfg.provider)) !== JSON.stringify(["pathToClaudeCodeExecutable"])) process.exit(1);
+if (cfg.provider.pathToClaudeCodeExecutable !== process.argv[2]) process.exit(1);
+' "$(config_path)" "$CASE/fake-claude" || fail 'seed-active-bridge config shape/value mismatch'
+
+new_case seed-preserves-user-path
+setup_seed
+bridge_present
+mkdir -p "$CASE/state/agent"
+printf '{"provider":{"pathToClaudeCodeExecutable":"/usr/bin/custom","plan":"max"},"startupNoticeShown":true}\n' >"$(config_path)"
+cp "$(config_path)" "$CASE/original.json"
+run_wrapper
+cmp -s "$CASE/original.json" "$(config_path)" || fail 'existing user path was modified'
+assert_argv_is --extension "$MANDATORY_EXTENSION" --extension "$CASE_BRIDGE_EXTENSION"
+
+new_case seed-merges-sibling
+setup_seed
+bridge_present
+mkdir -p "$CASE/state/agent"
+printf '{"provider":{"plan":"max"},"startupNoticeShown":true}\n' >"$(config_path)"
+run_wrapper
+node -e '
+const fs = require("fs");
+const data = fs.readFileSync(process.argv[1], "utf8");
+if (!data.endsWith("\n")) process.exit(1);
+const cfg = JSON.parse(data);
+if (cfg.provider.plan !== "max" || cfg.startupNoticeShown !== true) process.exit(1);
+if (cfg.provider.pathToClaudeCodeExecutable !== process.argv[2]) process.exit(1);
+' "$(config_path)" "$CASE/fake-claude" || fail 'seed-merges-sibling lost sibling keys'
+assert_argv_is --extension "$MANDATORY_EXTENSION" --extension "$CASE_BRIDGE_EXTENSION"
+
+new_case seed-idempotent
+setup_seed
+bridge_present
+run_wrapper
+cp "$(config_path)" "$CASE/first.json"
+: >"$CASE/log"
+run_wrapper
+cmp -s "$CASE/first.json" "$(config_path)" || fail 'second invocation changed the config'
+assert_argv_is --extension "$MANDATORY_EXTENSION" --extension "$CASE_BRIDGE_EXTENSION"
+
+new_case seed-unique-temp
+setup_seed
+bridge_present
+mkdir -p "$CASE/state/agent"
+# A stale/concurrent fixed sibling must not collide with the unique temp path.
+fixed_tmp="$(config_path).agent-vm.tmp"
+mkdir "$fixed_tmp"
+printf 'sentinel\n' >"$fixed_tmp/sentinel"
+run_wrapper
+[[ $RUN_STATUS -eq 0 ]] || fail "seed-unique-temp failed: $RUN_STATUS"
+[[ -f "$(config_path)" ]] || fail 'unique temp seeding did not write the config'
+[[ "$(cat "$fixed_tmp/sentinel")" == sentinel ]] || fail 'seeding touched the fixed temp path'
+node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if(c.provider.pathToClaudeCodeExecutable!==process.argv[2]) process.exit(1)' "$(config_path)" "$CASE/fake-claude" ||
+    fail 'seed-unique-temp config shape mismatch'
+assert_argv_is --extension "$MANDATORY_EXTENSION" --extension "$CASE_BRIDGE_EXTENSION"
+
+new_case seed-unique-temp-per-process
+setup_seed
+bridge_present
+mkdir -p "$CASE/state/agent"
+# Observe the actual sibling path each wrapper process writes and prove two
+# separate processes choose distinct per-PID names.
+hook="$CASE/node-hook.js"
+temp_log="$CASE/temp-log"
+cat >"$hook" <<'JS'
+const fs = require("fs");
+const original = fs.writeFileSync;
+fs.writeFileSync = function (p, ...rest) {
+  if (typeof p === "string" && p.includes(".agent-vm.")) {
+    fs.appendFileSync(process.env.CASE_TEMP_LOG, p + "\n");
+  }
+  return original.call(this, p, ...rest);
+};
+JS
+mkdir -p "$CASE/observed-node-bin"
+real_node="$(command -v node)"
+cat >"$CASE/observed-node-bin/node" <<SH
+#!/bin/sh
+exec "$real_node" --require "$hook" "\$@"
+SH
+chmod +x "$CASE/observed-node-bin/node"
+CASE_RUN_PATH="$CASE/observed-node-bin:/usr/bin:/bin"
+CASE_EXTRA_ENV="CASE_TEMP_LOG=$temp_log"
+run_wrapper
+[[ $RUN_STATUS -eq 0 ]] || fail "seed-unique-temp-per-process first run failed: $RUN_STATUS"
+[[ -f "$(config_path)" ]] || fail 'first per-process temp run did not write the config'
+rm -f "$(config_path)"
+: >"$CASE/log"
+run_wrapper
+[[ $RUN_STATUS -eq 0 ]] || fail "seed-unique-temp-per-process second run failed: $RUN_STATUS"
+[[ -f "$(config_path)" ]] || fail 'second per-process temp run did not write the config'
+[[ "$(wc -l <"$temp_log" | tr -d ' ')" -eq 2 ]] || fail 'expected two observed temp writes'
+first_tmp="$(sed -n '1p' "$temp_log")"
+second_tmp="$(sed -n '2p' "$temp_log")"
+expected_prefix="$(config_path).agent-vm."
+[[ "$first_tmp" != "$second_tmp" ]] || fail "two processes reused the same temp path: $first_tmp"
+for observed in "$first_tmp" "$second_tmp"; do
+    suffix="${observed#"$expected_prefix"}"
+    [[ "$suffix" =~ ^[0-9]+\.tmp$ ]] ||
+        fail "temp path is not <config>.agent-vm.<pid>.tmp: $observed"
+done
+assert_argv_is --extension "$MANDATORY_EXTENSION" --extension "$CASE_BRIDGE_EXTENSION"
+
+new_case seed-invalid-json
+setup_seed
+bridge_present
+mkdir -p "$CASE/state/agent"
+printf '{not json\n' >"$(config_path)"
+cp "$(config_path)" "$CASE/original.json"
+run_wrapper
+cmp -s "$CASE/original.json" "$(config_path)" || fail 'invalid JSON config was clobbered'
+assert_argv_is --extension "$MANDATORY_EXTENSION" --extension "$CASE_BRIDGE_EXTENSION"
+
+new_case seed-scalar
+setup_seed
+bridge_present
+mkdir -p "$CASE/state/agent"
+printf '42\n' >"$(config_path)"
+cp "$(config_path)" "$CASE/original.json"
+run_wrapper
+cmp -s "$CASE/original.json" "$(config_path)" || fail 'scalar config was clobbered'
+assert_argv_is --extension "$MANDATORY_EXTENSION" --extension "$CASE_BRIDGE_EXTENSION"
+
+new_case seed-array
+setup_seed
+bridge_present
+mkdir -p "$CASE/state/agent"
+printf '[]\n' >"$(config_path)"
+cp "$(config_path)" "$CASE/original.json"
+run_wrapper
+cmp -s "$CASE/original.json" "$(config_path)" || fail 'array config was clobbered'
+assert_argv_is --extension "$MANDATORY_EXTENSION" --extension "$CASE_BRIDGE_EXTENSION"
+
+new_case seed-provider-shape
+setup_seed
+bridge_present
+mkdir -p "$CASE/state/agent"
+printf '{"provider":"scalar","startupNoticeShown":true}\n' >"$(config_path)"
+cp "$(config_path)" "$CASE/original.json"
+run_wrapper
+cmp -s "$CASE/original.json" "$(config_path)" || fail 'provider-shape config was clobbered'
+assert_argv_is --extension "$MANDATORY_EXTENSION" --extension "$CASE_BRIDGE_EXTENSION"
+
+new_case seed-mode
+setup_seed
+bridge_present
+mkdir -p "$CASE/state/agent"
+printf '{}\n' >"$(config_path)"
+chmod 0600 "$(config_path)"
+run_wrapper
+mode="$(file_mode "$(config_path)")" || fail 'cannot read bridge config mode'
+[[ "$mode" == 600 ]] || fail 'seed-mode did not preserve 0600 mode'
+node -e 'const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if(c.provider.pathToClaudeCodeExecutable!==process.argv[2]) process.exit(1)' "$(config_path)" "$CASE/fake-claude" ||
+    fail 'seed-mode did not seed the path'
+assert_argv_is --extension "$MANDATORY_EXTENSION" --extension "$CASE_BRIDGE_EXTENSION"
+
+new_case seed-write-failure
+setup_seed
+bridge_present
+mkdir -p "$CASE/state/agent"
+{
+    printf '{"startupNoticeShown":true,"padding":"'
+    head -c 4096 /dev/zero | tr '\0' 'x'
+    printf '"}\n'
+} >"$(config_path)"
+cp "$(config_path)" "$CASE/original.json"
+( ulimit -f 1; run_wrapper; printf '%s' "$RUN_STATUS" >"$CASE/status" ) || true
+[[ "$(cat "$CASE/status" 2>/dev/null)" == 0 ]] || fail "seed-write-failure wrapper exited $(cat "$CASE/status" 2>/dev/null)"
+cmp -s "$CASE/original.json" "$(config_path)" || fail 'failed write changed the original config'
+leftovers="$(find "$CASE_STATE_DIR" -name '*.agent-vm.*.tmp' -print)"
+[[ -z "$leftovers" ]] || fail "failed write left temp files: $leftovers"
+assert_argv_is --extension "$MANDATORY_EXTENSION" --extension "$CASE_BRIDGE_EXTENSION"
+
+new_case seed-skipped-bridge-absent
+setup_seed
+run_wrapper
+assert_no_config
+assert_argv_is --extension "$MANDATORY_EXTENSION"
+
+new_case seed-skipped-bridge-unreadable
+setup_seed
+bridge_present
+if [[ $(id -u) -ne 0 ]]; then
+    chmod 0000 "$CASE_BRIDGE_EXTENSION"
+    run_wrapper
+    assert_no_config
+    assert_argv_is --extension "$MANDATORY_EXTENSION"
+else
+    echo 'skip: seed-skipped-bridge-unreadable (root can read mode 0000 files)' >&2
+fi
+
+new_case seed-skipped-no-bridge
+setup_seed
+bridge_present
+CASE_EXTRA_ENV="AGENT_VM_PI_NO_BRIDGE=1"
+run_wrapper
+assert_no_config
+assert_argv_is --extension "$MANDATORY_EXTENSION"
+
+new_case seed-skipped-subcommand
+setup_seed
+bridge_present
+run_wrapper list
+assert_no_config
+assert_argv_is list
+
+new_case seed-skipped-no-claude
+bridge_present
+CASE_STATE_DIR="$CASE/state"
+mkdir -p "$CASE/state"
+CASE_CLAUDE_BIN="$CASE/missing"
+run_wrapper
+assert_no_config
+assert_argv_is --extension "$MANDATORY_EXTENSION" --extension "$CASE_BRIDGE_EXTENSION"
+
+new_case seed-skipped-no-state
+printf '#!/bin/sh\nexit 0\n' >"$CASE/fake-claude"
+chmod 0755 "$CASE/fake-claude"
+CASE_CLAUDE_BIN="$CASE/fake-claude"
+CASE_STATE_DIR="$CASE/state-absent"
+bridge_present
+run_wrapper
+assert_no_config
+[[ ! -e "$CASE_STATE_DIR" ]] || fail 'state directory was created when it did not exist'
+assert_argv_is --extension "$MANDATORY_EXTENSION" --extension "$CASE_BRIDGE_EXTENSION"
+
+new_case seed-node-missing
+setup_seed
+bridge_present
+mkdir -p "$CASE/no-node-bin"
+for tool in sh env bash mkdir; do
+    tool_path="$(command -v "$tool")"
+    ln -s "$tool_path" "$CASE/no-node-bin/$tool"
+done
+CASE_RUN_PATH="$CASE/no-node-bin"
+run_wrapper
+assert_no_config
+assert_argv_is --extension "$MANDATORY_EXTENSION" --extension "$CASE_BRIDGE_EXTENSION"
 
 echo 'pi-wrapper black-box tests passed'

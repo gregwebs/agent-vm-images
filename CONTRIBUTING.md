@@ -906,8 +906,10 @@ test/fmt/clippy and pinned workflow lint, plus the example-image contract
 shapes and checksum tokens, default-severity shellcheck of the listed example scripts).
 Do not discover and execute every `.sh`: installers are not host test entrypoints.
 Contributor tooling lives in `script/dev/` and is never a suite.
-The preserved Claude seed's literal JavaScript interpolation yields informational
-SC2016; warning-level lint does not rewrite reviewed runtime bytes to silence it.
+Inline Node programs in the agent wrappers carry their own
+`# shellcheck disable=SC2016` directives; warning-level lint does not rewrite
+reviewed runtime bytes to silence them. `script/test/claude-wrapper.sh` covers
+the Claude wrapper contract alongside `pi-wrapper.sh`.
 
 ```bash
 (cd script/test/image-sources && cargo test --locked)
@@ -949,17 +951,21 @@ checkout itself is under a path the daemon cannot see.
 audits finished images, not builds. Expectations derive from committed sources,
 not labels. Exact overrides require independent `--expect`; labels and reports
 must agree. It checks nine records, exact wire reports, four numeric UID/GID
-pairs, Pi warning/provider registration, committed unchanged locks, synthetic
-Claude/Pi seeds and disposable T5 negatives. Docker CMD does not run seeds
-implicitly. `pi-runtime.sh BASE STANDARD` retains deeper credential-free runtime
-behavior, replacement, warning, bridge and seed cases. Container checks do not
+pairs, Pi warning/provider registration, committed unchanged locks, agent
+wrapper seeding (synthetic plugin and bridge fixtures via `wrapper-seeding.sh`)
+and disposable T5 negatives. Seeding lives in the `pi` and `claude` agent
+wrappers, so it runs when an agent runs, never from Docker CMD.
+`pi-runtime.sh BASE STANDARD` retains deeper credential-free runtime behavior,
+replacement, warning, bridge and wrapper seeding cases. Container checks do not
 prove VM provisioning, authenticated sessions or actual LSP execution.
 
 `standard-image.sh --pi-audit-status BASE_IMAGE [--platform linux/ARCH]` runs the
 real generated Pi access audit against a controlled fixture (no full standard).
-It requires a nonzero verdict when the Pi command or seed-hook check fails, even
-when the later extension-content check passes, and a nonzero verdict when the
-content check fails independently; CI runs it in the native audit phase.
+It requires a nonzero verdict when the Pi command (PATH wrapper) fails even if
+the later extension-content check passes, and when the content check fails
+independently. When both fail, both reasons are reported: a later passing
+check must not overwrite an earlier failure. CI runs it in the native audit
+phase.
 
 ```bash
 bash script/test/shipped-installer-network.sh agent-vm-base:local --platform linux/arm64

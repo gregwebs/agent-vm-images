@@ -375,7 +375,7 @@ printf 'rc0=%s\n' "$?"
 printf 'report_b64=%s\n' "$(b64file /tmp/o)"
 printf 'stderr_b64=%s\n' "$(b64file /tmp/e)"
 printf '=== T5 ===\n'
-/contract/recipe-contract tool-access claude
+/contract/recipe-contract tool-access claude /opt/agent/.local/bin/claude
 printf 't5rc=%s\n' "$?"
 printf '=== SHAPE ===\n'
 launcher=$(readlink /opt/agent/.local/bin/claude)
@@ -492,17 +492,17 @@ printf 'probe=%s\n' "$(head -n 1 /tmp/p.marks)"
 printf 'probes=%s\n' "$(wc -l </tmp/p.marks | tr -d ' ')"
 printf '=== T5 ===\n'
 # The audit shell runs without `set -e`. Capture BOTH access checks separately
-# and combine them: the content check must not overwrite a failed Pi/seed-hook
+# and combine them: the content check must not overwrite a failed Pi command
 # access check (review MAJOR: a failed all-uid access audit reported t5rc=0).
-t5_pi_seed=0
-/contract/recipe-contract tool-access pi /opt/agent-vm/seed.d/20-pi-claude-bridge || t5_pi_seed=$?
+t5_pi_command=0
+/contract/recipe-contract tool-access pi || t5_pi_command=$?
 t5_pi_content=0
 # The published subcommand list is read (not executed) by the warning wrapper for
 # an arbitrary runtime UID, so it is a controlled *content* audit member: a
 # 0644 root-owned data file is the reviewed shape.
 /contract/recipe-contract tool-access --content /opt/agent-vm/pi-extensions/guest-credential-warning.js /opt/agent-vm/pi-extensions/agent-vm-codex.js /opt/agent-vm/pi/agent-vm-subcommands /opt/agent-vm/pi-packages/node_modules/pi-claude-bridge/src/index.ts || t5_pi_content=$?
 t5rc=0
-[ "$t5_pi_seed" -eq 0 ] || t5rc=1
+[ "$t5_pi_command" -eq 0 ] || t5rc=1
 [ "$t5_pi_content" -eq 0 ] || t5rc=1
 printf 't5rc=%s\n' "$t5rc"
 printf '=== STATUS ===\n'
@@ -515,27 +515,25 @@ EOS
 }
 
 # Regression for the generated Pi audit's status propagation (review MAJOR).
-# The audit shell runs WITHOUT `set -e`, so the first two access checks (the Pi
-# command and the seed hook) and the extension content check must each make the
-# emitted t5rc nonzero: the content check must never overwrite a failed first
-# check. This executes the REAL generated script (container_script pi) against a
-# controlled fixture mounted over /opt/agent-vm, not a seeded t5rc literal.
+# The audit shell runs WITHOUT `set -e`, so the first access check (the Pi
+# command) and the extension content check must each make the emitted t5rc
+# nonzero: the content check must never overwrite a failed first check. This
+# executes the REAL generated script (container_script pi) against a controlled
+# fixture mounted over /opt/agent-vm, not a seeded t5rc literal.
 pi_audit_status_regression() {
     local fixture="$TMP/pi-audit-fixture" generated
-    mkdir -p "$fixture/opt/agent-vm/seed.d" \
-        "$fixture/opt/agent-vm/pi" \
+    mkdir -p "$fixture/opt/agent-vm/pi" \
         "$fixture/opt/agent-vm/pi-extensions" \
         "$fixture/opt/agent-vm/pi-packages/node_modules/pi-claude-bridge/src" \
         "$fixture/opt/agent-vm/install-status" "$fixture/bin"
     printf '#!/bin/sh\necho pi\n' >"$fixture/bin/pi"
-    printf '#!/bin/sh\necho seed\n' >"$fixture/opt/agent-vm/seed.d/20-pi-claude-bridge"
     printf 'compact\nsession\n' >"$fixture/opt/agent-vm/pi/agent-vm-subcommands"
     printf 'export default function () {}\n' >"$fixture/opt/agent-vm/pi-extensions/guest-credential-warning.js"
     printf 'export default function () {}\n' >"$fixture/opt/agent-vm/pi-extensions/agent-vm-codex.js"
     printf 'export const bridge = true\n' >"$fixture/opt/agent-vm/pi-packages/node_modules/pi-claude-bridge/src/index.ts"
     printf 'installed\n' >"$fixture/opt/agent-vm/install-status/pi"
     printf 'installed\n' >"$fixture/opt/agent-vm/install-status/pi-claude-bridge"
-    chmod 0755 "$fixture/bin/pi" "$fixture/opt/agent-vm/seed.d/20-pi-claude-bridge"
+    chmod 0755 "$fixture/bin/pi"
     chmod 0644 "$fixture/opt/agent-vm/pi/agent-vm-subcommands"
     chmod 0644 "$fixture/opt/agent-vm/pi-extensions/agent-vm-codex.js" \
         "$fixture/opt/agent-vm/pi-extensions/guest-credential-warning.js" \
@@ -543,6 +541,10 @@ pi_audit_status_regression() {
     generated="$(container_script pi)"
     expect_t5rc() { # $1 label, $2 expected t5rc
         local label="$1" want="$2" rc=0 out got
+        # Docker Desktop's macOS bind-mount attribute cache can lag host chmod
+        # changes on an already-mounted fixture directory; let it settle so the
+        # generated audit sees this case's mode.
+        sleep 2
         out="$(run_with_watchdog "$RUNTIME_WATCHDOG_SECONDS" \
             docker_run --rm --platform "$platform" --user 12345:23456 \
             --cap-drop ALL --network none --tmpfs /tmp:rw,exec -e HOME=/tmp \
@@ -563,15 +565,12 @@ pi_audit_status_regression() {
 
     # Positive control: a healthy fixture passes BOTH access checks.
     expect_t5rc healthy 0
-    # First check (Pi command + seed hook) fails, the content check still passes.
+    # First check (Pi command) fails, the content check still passes.
     chmod 0700 "$fixture/bin/pi"
     expect_t5rc pi-command-denied 1
     chmod 0755 "$fixture/bin/pi"
-    chmod 0700 "$fixture/opt/agent-vm/seed.d/20-pi-claude-bridge"
-    expect_t5rc seed-hook-denied 1
-    chmod 0755 "$fixture/opt/agent-vm/seed.d/20-pi-claude-bridge"
-    # The published dispatch data is a first-check member too: it is read by the
-    # wrapper for arbitrary UIDs, so denying it must fail the audit.
+    # The published dispatch data is a content-check member too: it is read by
+    # the wrapper for arbitrary UIDs, so denying it must fail the audit.
     chmod 0600 "$fixture/opt/agent-vm/pi/agent-vm-subcommands"
     expect_t5rc subcommands-denied 1
     chmod 0644 "$fixture/opt/agent-vm/pi/agent-vm-subcommands"
@@ -2312,13 +2311,13 @@ test -f /usr/local/bin/pnpm; test ! -L /usr/local/bin/pnpm
 test "$(readlink /usr/local/bin/pnx)" = pnpm; test "$(readlink /usr/local/bin/pnpx)" = pnpm
 test "$(pnpm --version)" = 11.11.0
 for tool in dsh pi codex opencode claude copilot agy; do if command -v "$tool"; then exit 1; fi; done
-test ! -e /usr/local/bin/pi; test ! -e /opt/agent-vm/pi; test ! -e /opt/agent-vm/pi-extensions' || fail 'base coding-agent absence/pnpm checks failed'
+test ! -e /usr/local/bin/pi; test ! -e /opt/agent-vm/pi; test ! -e /opt/agent-vm/pi-extensions; test ! -e /opt/agent-vm/seed.d; test ! -e /opt/agent-vm/bin/claude' || fail 'base coding-agent absence/pnpm checks failed'
 fi
 run_with_watchdog 180 docker_run --rm --platform "$platform" --network none "$STANDARD_IMAGE" bash -c 'set -euo pipefail; bash --version >/dev/null; zsh --version >/dev/null; grep -q "agent-vm interactive defaults" /etc/bash.bashrc; grep -q "agent-vm interactive defaults" /etc/zsh/zshrc; node --version; python3 --version; zellij --version' || fail 'base facilities lost'
 for tool in codex opencode claude copilot agy dsh pi; do audit_image "$STANDARD_IMAGE" "$tool" 0; done
 check_locks "$STANDARD_IMAGE"
 audit_opencode_plugins "$STANDARD_IMAGE"
-bash "$REPO_ROOT/script/test/seed-hooks.sh" "$STANDARD_IMAGE"
+bash "$REPO_ROOT/script/test/wrapper-seeding.sh" "$STANDARD_IMAGE"
 if [ "$artifact" = false ]; then
     t5_negatives
 else

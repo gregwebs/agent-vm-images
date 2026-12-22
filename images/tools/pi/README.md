@@ -51,9 +51,18 @@ help output), and keeps the bridge and Codex extensions as a second and third
 explicit `--extension`. Removing or breaking any of them fails closed, and the
 `AGENT_VM_PI_NO_BRIDGE` opt-out remains the only supported replacement seam.
 
-The seed hook merges the image Claude executable path into project-owned Pi state
-without clobbering user configuration; it is invoked by the caller, never by
-Docker CMD. Registration probes are not authenticated session evidence.
+In the active bridge path, the wrapper seeds `claude-bridge.json` with the image
+Claude executable path into project-owned Pi state without clobbering user
+configuration. Seeding runs on every active `pi` invocation when
+`/agent-vm-state/pi` exists, the Claude binary is executable, and `node` is on
+PATH, and the config is absent or is a JSON object without
+`provider.pathToClaudeCodeExecutable`; unparseable, non-object, or
+non-object-`provider` configs are left byte-identical. The test seams are
+`AGENT_VM_PI_CLAUDE_BIN`, `AGENT_VM_PI_STATE_DIR`, and
+`AGENT_VM_PI_BRIDGE_EXTENSION`; `node` is a PATH lookup. Seeding is skipped for
+subcommands, `AGENT_VM_PI_NO_BRIDGE`, and an absent or unreadable bridge. No
+`seed.d` hook is installed. Registration probes are not authenticated session
+evidence.
 
 ## Preparation of the extension projects
 
@@ -165,7 +174,7 @@ and the per-version dispatch list. See
 [CONTRIBUTING](../../../CONTRIBUTING.md#selection-ownership-and-maintenance).
 
 Suites: `bash script/test/pi-prepare-lock.sh`, `pi-install.sh`, `pi-verify.sh`,
-`pi-wrapper.sh`, `pi-bridge-install.sh`,
+`pi-wrapper.sh` (including wrapper seeding cases), `pi-bridge-install.sh`,
 `node script/test/pi-shrinkwrap.mjs`,
 `node script/test/pi-installed-bytes.mjs`,
 `python3 script/test/standard-node-layout.py --self-test`, and the focused

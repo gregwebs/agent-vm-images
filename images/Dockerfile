@@ -137,7 +137,7 @@ RUN --mount=type=bind,source=install-zellij.sh,target=/tmp/install-zellij.sh,ro 
 # Shared installation prefix outside HOME, traversable by arbitrary numeric UIDs.
 RUN mkdir -p /opt/agent && chmod 755 /opt/agent
 
-RUN mkdir -p /opt/agent-vm/seed.d && chmod -R a+rX /opt/agent-vm
+RUN mkdir -p /opt/agent-vm && chmod -R a+rX /opt/agent-vm
 
 RUN set -e \
  && echo "== HARD requirements ==" \

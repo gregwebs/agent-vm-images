@@ -4,8 +4,7 @@
 The Dockerfile installs Pi and its extension package into the *fixed*
 production paths, so the only honest focused proof is the same shape: this
 fixture creates `/opt/agent-vm/pi`, `/opt/agent-vm/pi-packages`,
-`/opt/agent-vm/pi-extensions`,
-`/usr/local/bin/pi`, `/opt/agent-vm/seed.d/...` and `/opt/agent-vm/install-status`
+`/opt/agent-vm/pi-extensions`, `/usr/local/bin/pi`, and `/opt/agent-vm/install-status`
 inside a disposable container and runs the image's own installer, verifier and
 build-only helpers there. Nothing is published anywhere, and the host driver
 records that this is a diagnostic container on a locally-built base, never the
@@ -43,7 +42,6 @@ PI = Path('/opt/agent-vm/pi')
 BRIDGE = Path('/opt/agent-vm/pi-packages')
 EXTENSIONS = Path('/opt/agent-vm/pi-extensions')
 WRAPPER = Path('/usr/local/bin/pi')
-SEED = Path('/opt/agent-vm/seed.d/20-pi-claude-bridge')
 STATUS = Path('/opt/agent-vm/install-status')
 WORK = Path('/tmp/pi-verify')
 GATE = Path('/tmp/pi-gate')
@@ -109,12 +107,13 @@ def environment():
                AGENT_VM_PI_TARGET_PLATFORM=env['AGENT_VM_HARNESS_PLATFORM'],
                AGENT_VM_PI_WORK_DIR=str(WORK), AGENT_VM_PI_PREFIX=str(PI),
                AGENT_VM_PI_WRAPPER=str(WRAPPER), AGENT_VM_PI_PACKAGES_PREFIX=str(BRIDGE),
-               AGENT_VM_PI_EXTENSION_DIR=str(EXTENSIONS), AGENT_VM_PI_SEED_HOOK=str(SEED),
+               AGENT_VM_PI_EXTENSION_DIR=str(EXTENSIONS),
                AGENT_VM_PI_GATE_WORK_DIR=str(GATE), AGENT_VM_PI_CODEX_STATE_DIR=str(CODEX),
                AGENT_VM_PI_ENTRY=str(PI / 'node_modules/.bin/pi'),
                AGENT_VM_INSTALL_STATUS_DIR=str(STATUS), PNPM_SOURCE_DIR='/source/images/pnpm',
                PYTHONDONTWRITEBYTECODE='1')
     env.pop('AGENT_INSTALL_SOFT_FAIL', None)
+    env.pop('AGENT_VM_PI_NO_BRIDGE', None)
     return env
 
 
@@ -176,18 +175,28 @@ def initialize(token, source, pi_version, bridge_version):
     HARNESS.mkdir(parents=True, mode=0o700)
     for directory in (STATUS, PI, BRIDGE, EXTENSIONS):
         directory.mkdir(parents=True, exist_ok=True)
-    SEED.parent.mkdir(parents=True, exist_ok=True)
     WRAPPER.parent.mkdir(parents=True, exist_ok=True)
     # The Dockerfile's explicit runtime COPYs: the warning wrapper is a regular
-    # file (never a link), the extensions and the seed hook are image-owned and
-    # executable. No byte is edited here.
+    # file (never a link), and the extensions are image-owned. No byte is edited
+    # here.
     shutil.copyfile(SOURCE_DIR / 'images/tools/pi/pi.sh', WRAPPER)
     WRAPPER.chmod(0o755)
+    claude_bin = Path('/opt/agent-vm/bin/claude')
+    claude_bin.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(SOURCE_DIR / 'images/tools/claude/claude.sh', claude_bin)
+    claude_bin.chmod(0o755)
+    if Path('/opt/agent-vm/seed.d').exists():
+        raise RuntimeError('the fixture image must not install /opt/agent-vm/seed.d')
+    # R9 wrapper assertions. The executable-bit and PATH-identity checks below
+    # are self-satisfied because this fixture just installed that copy; only the
+    # seed.d absence check above tests image state.
+    if not os.access(claude_bin, os.X_OK):
+        raise RuntimeError(f'{claude_bin} is not executable')
+    if shutil.which('claude', path='/opt/agent-vm/bin:' + os.environ.get('PATH', '')) != str(claude_bin):
+        raise RuntimeError('claude PATH identity does not resolve to ' + str(claude_bin))
     for name in ('guest-credential-warning.js', 'agent-vm-codex.js'):
         shutil.copyfile(SOURCE_DIR / 'images/tools/pi/extensions' / name, EXTENSIONS / name)
         (EXTENSIONS / name).chmod(0o644)
-    shutil.copyfile(SOURCE / 'seed-claude-bridge-config.sh', SEED)
-    SEED.chmod(0o755)
     for uid, gid in PAIRS:
         destination = home(uid, gid)
         if uid:
@@ -616,13 +625,31 @@ def registration(kind='bridge'):
 
 
 def seed():
-    """Explicit seed-hook invocation; the hook is never a Docker CMD here."""
+    """Explicit wrapper-seeding invocation; seeding is never a Docker CMD here."""
+    # R9 runtime contract assertions: no seed.d, executable wrapper, PATH
+    # identity. The executable/PATH checks are tautological for this fixture
+    # (initialize installed the wrapper copy); seed.d absence is the meaningful
+    # image-state assertion.
+    if Path('/opt/agent-vm/seed.d').exists():
+        raise RuntimeError('/opt/agent-vm/seed.d must not exist')
+    if not os.access('/opt/agent-vm/bin/claude', os.X_OK):
+        raise RuntimeError('/opt/agent-vm/bin/claude must be executable')
+    if shutil.which('claude', path='/opt/agent-vm/bin:' + os.environ.get('PATH', '')) != '/opt/agent-vm/bin/claude':
+        raise RuntimeError('command -v claude must resolve to /opt/agent-vm/bin/claude')
     records = []
 
-    def call():
-        status, _, stderr = run_status(['sh', str(SEED)], seconds=60)
+    def call(args=(), **overrides):
+        env = environment()
+        env.update(AGENT_VM_PI_ENTRY='/bin/true',
+                   AGENT_VM_PI_CLAUDE_BIN=str(CLAUDE),
+                   AGENT_VM_PI_STATE_DIR=str(PI_STATE),
+                   AGENT_VM_PI_BRIDGE_EXTENSION=str(
+                       BRIDGE / 'node_modules/pi-claude-bridge' / BRIDGE_ENTRY))
+        env.pop('AGENT_VM_PI_NO_BRIDGE', None)
+        env.update(overrides)
+        status, _, stderr = run_status(['sh', str(WRAPPER), *args], seconds=60, env=env)
         if status:
-            raise RuntimeError(f'the seed hook exited {status}: {stderr.strip()}')
+            raise RuntimeError(f'the Pi wrapper exited {status}: {stderr.strip()}')
 
     def snapshot():
         return CONFIG.read_bytes() if CONFIG.is_file() else None
@@ -677,7 +704,21 @@ def seed():
            pathToClaudeCodeExecutable=((json.loads(snapshot()).get('provider') or {})
                                        .get('pathToClaudeCodeExecutable')))
 
-    # 7. No provisioned Pi state: the hook is a no-op that still exits 0.
+    # 7. Opting out of the bridge skips seeding even with provisioned state.
+    if CONFIG.exists():
+        CONFIG.unlink()
+    PI_STATE.mkdir(parents=True, exist_ok=True)
+    call(AGENT_VM_PI_NO_BRIDGE='1')
+    record('bridge-opt-out', wrote=CONFIG.exists())
+
+    # 8. A Pi subcommand is forwarded verbatim without seeding.
+    if CONFIG.exists():
+        CONFIG.unlink()
+    PI_STATE.mkdir(parents=True, exist_ok=True)
+    call(('list',))
+    record('subcommand', wrote=CONFIG.exists())
+
+    # 9. No provisioned Pi state: the wrapper skips seeding and still exits 0.
     shutil.rmtree(PI_STATE, ignore_errors=True)
     call()
     record('absent-state', wrote=PI_STATE.exists())

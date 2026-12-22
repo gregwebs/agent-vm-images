@@ -45,9 +45,10 @@ with tempfile.TemporaryDirectory(prefix='opencode-verifier-', dir='/tmp') as pri
     native = work / 'native'
     (native / '.local/bin').mkdir(parents=True)
     (native / '.opencode/bin').mkdir(parents=True)
-    claude = native / '.local/bin/claude'
-    claude.write_text('#!/bin/sh\nprintf "fixture\\n"\n')
-    claude.chmod(0o755)
+    wrapper = work / 'wrapper/bin/claude'
+    wrapper.parent.mkdir(parents=True)
+    wrapper.write_text('#!/bin/sh\nprintf "fixture\\n"\n')
+    wrapper.chmod(0o755)
     shutil.copyfile(ROOT / 'script/test/fixtures/opencode-server.py', native / '.opencode/bin/opencode')
     (native / '.opencode/bin/opencode').chmod(0o755)
     config = work / 'opencode.json'
@@ -57,8 +58,8 @@ with tempfile.TemporaryDirectory(prefix='opencode-verifier-', dir='/tmp') as pri
     env = dict(os.environ, AGENT_VM_CONTRACT_DIR=str(CONTRACT),
                AGENT_VM_OPENCODE_SOURCE_DIR=str(SOURCE), AGENT_VM_OPENCODE_PLUGINS_PREFIX=str(prefix),
                AGENT_VM_OPENCODE_CONFIG_PATH=str(config), OPENCODE_CONFIG=str(config),
-               AGENT_VM_CLAUDE_PREFIX=str(native), AGENT_VM_OPENCODE_PREFIX=str(native),
-               AGENT_VM_INSTALL_STATUS_DIR=str(status), TEST_PLUGIN_ENTRY=str(prefix / 'index.js'), TEST_CLAUDE_PATH=str(claude))
+               AGENT_VM_CLAUDE_WRAPPER=str(wrapper), AGENT_VM_OPENCODE_PREFIX=str(native),
+               AGENT_VM_INSTALL_STATUS_DIR=str(status), TEST_PLUGIN_ENTRY=str(prefix / 'index.js'), TEST_CLAUDE_PATH=str(wrapper))
     def run(ok, label, extra=None):
         (status / 'opencode-claude').write_text('installed\n')
         result = subprocess.run(['sh', str(SOURCE / 'verify-opencode-plugins.sh')], env=env | (extra or {}), capture_output=True, timeout=120)

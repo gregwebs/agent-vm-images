@@ -78,7 +78,7 @@ Builder/registry TLS, image RUN-layer trust, and language/runtime TLS stores are
 independent; adding a CA to one does not fix all others. See the base's explicit
 [trust option](../../README.md#optional-build-trust).
 
-The base has an empty seed-hook directory. Standard's hooks are optional shipped
-integrations for user-state merging and the Pi bridge; Docker CMD does not run
-them automatically. Unrelated custom images need not implement any seed hook,
-agent membership, marker or universal boot contract.
+The base ships no seed-hook directory. Standard's seeding lives in its `pi` and
+`claude` agent wrappers; Docker CMD does not run it automatically. Unrelated
+custom images need not implement any seeding, agent membership, marker or
+universal boot contract.

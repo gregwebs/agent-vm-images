@@ -95,8 +95,11 @@ Three agent selections are content pins rather than version ARGs alone.
   [ADR 0009](adr/0009-codex-payload-pins.md).
 - **Claude** (`images/tools/claude/`): the pin, its two evidence files (the signed
   manifest and its detached signature), the **hand-committed** release key,
-  the three hooks (`install-claude.sh`, `setup-claude.sh`, `verify-claude.sh`) and
-  the vendored installer. The reader is the image's own `recipe-contract
+  the three hooks (`install-claude.sh`, `setup-claude.sh`, `verify-claude.sh`),
+  the shipped runtime agent wrapper `images/tools/claude/claude.sh` (installed at
+  `/opt/agent-vm/bin/claude`; a runtime payload, not a pin writer or hook) and
+  the vendored installer. The native symlink `/opt/agent/.local/bin/claude`
+  remains the pinned executable. The reader is the image's own `recipe-contract
   claude-pin` (ADR 0017), so the pin directory carries reviewed bytes only.
   `script/dev/pin-claude.sh` is the only writer of the generated files — the pin,
   both evidence files and the Dockerfile ARG. Nothing writes the key, the hooks or
@@ -121,6 +124,12 @@ bumper's error output says which closures landed. Claude runs before Codex becau
 Codex stages from the Dockerfile Claude has already published, and the Codex
 publication refuses a staged Claude ARG difference: Claude has its own owner
 transaction, so no Codex proposal may carry a Claude edit.
+
+The Pi and Claude agent wrappers seed their own optional state: the Pi wrapper
+writes its Claude bridge configuration when `/agent-vm-state/pi` exists, and
+the Claude wrapper copies stashed plugins and merges settings when
+`/agent-vm-state` exists (creating `/agent-vm-state/claude`). Base and standard ship no
+`/opt/agent-vm/seed.d`; the base still owns `/opt/agent-vm` permissions.
 
 ## Current pnpm ownership
 
@@ -185,7 +194,8 @@ READMEs may be adapted to their new owner):
   #52, build-only
 - `script/dev/adopt-pi-bridge-pnpm.sh` — added in #52, maintainer-only initial
   adoption from the fixed reviewed baseline; never a runtime or build caller
-- `images/tools/pi/seed-claude-bridge-config.sh`
+- `images/tools/pi/seed-claude-bridge-config.sh` — historical: deleted in #398;
+  Pi wrapper seeding now lives in `images/tools/pi/pi.sh`
 - `images/tools/pi/README.md`
 - `images/tools/pi/package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`,
   `pnpm-inputs.sha256` — the reviewed four pnpm inputs
@@ -213,7 +223,10 @@ READMEs may be adapted to their new owner):
 - `images/tools/claude/install-claude.sh`
 - `images/tools/claude/setup-claude.sh`
 - `images/tools/claude/verify-claude.sh`
-- `images/tools/claude/seed-claude-plugins.sh`
+- `images/tools/claude/claude.sh` — added in #398, the Claude agent wrapper
+  COPYed to `/opt/agent-vm/bin/claude`
+- `images/tools/claude/seed-claude-plugins.sh` — historical: deleted in #398;
+  Claude wrapper seeding now lives in `images/tools/claude/claude.sh`
 - `images/tools/claude/pin.json`
 - `images/tools/claude/claude-code-release-key.asc`
 - `images/tools/claude/evidence/manifest.json`
@@ -252,7 +265,7 @@ Other mapping decisions:
 | `script/build/macos.sh` | excluded; launcher packaging |
 | `script/build/{agent-versions,avm-pin,build-publication,dockerfile-label,npm-pin,publication-handover}.sh` | same paths; `avm-pin.sh` is the one owner of the writer's build line and of the PATH rule for a tree without `cmd/avm-pin`, `build-publication.sh` supplies the per-output lock and stage/rename publication used by the shared build wrappers, and `publication-handover.sh` is the marker/token proof that lets `avm-pin publish --owner` remove only the scratch an invocation created; the shell publication engine is deleted (#388); all pin writers publish through `internal/publication` |
 | `images/tools/{dsh,pi}/upgrade-*.sh`, `images/tools/pi/bridge/upgrade-bridge.sh`, `images/tools/opencode/plugins/upgrade-plugins.sh` | same paths; stage in shell, then `exec avm-pin publish` so the shared Go owner (#262) owns every publication window, its report and its statuses |
-| `script/test/{claude-installer,codex-installer,copilot-installer,copilot-verify,opencode-installer,pi-install,pi-prepare-lock,pi-verify,pi-wrapper,shipped-installer-contracts,tool-access,vendored-installers,install-zellij}.sh` | same paths; canonical-helper and central-Dockerfile adaptations |
+| `script/test/{claude-installer,claude-wrapper,codex-installer,copilot-installer,copilot-verify,opencode-installer,pi-install,pi-prepare-lock,pi-verify,pi-wrapper,shipped-installer-contracts,tool-access,vendored-installers,install-zellij}.sh` | same paths; canonical-helper and central-Dockerfile adaptations |
 | `script/test/shipped-tool-recipes.sh` | `script/test/standard-image.sh`, finished-image numeric-UID/report oracle, not recipe builds |
 | `script/test/pi-layer-runtime.sh` | `script/test/pi-runtime.sh`, accepts BASE_IMAGE STANDARD_IMAGE |
 | `script/test/shipped-installer-network.sh` | same path; migrated/adapted strict restricted-egress audit with canonical mounts and standard defaults (interface and native gating evidence from #263) |
@@ -260,6 +273,7 @@ Other mapping decisions:
 | `script/test/fixtures/t5-negative/Dockerfile` | same path; migrated/adapted disposable numeric-owner/group denial fixture for the finished-image audit (interface and native gating evidence from #263) |
 | `script/test/fixtures/installer-egress/{addon.py,selections.tsv}` | same paths, exact-selection restricted-egress audit |
 | `script/test/ci-contracts.sh` | image-only `script/test/contracts.sh` aggregate |
+| `script/test/wrapper-seeding.sh` | added in #398; finished-image agent-wrapper seeding suite replacing `seed-hooks.sh` |
 | `crates/agent-vm/tests/image_sources.rs` | independent test-only package, not a launcher workspace copy |
 | `.github/workflows/{build-image,shipped-tool-recipes,pi-layer}.yml` | historical references only; replacement contracts/build-local/installer-network CI |
 | all other launcher source/docs/workflows | excluded |

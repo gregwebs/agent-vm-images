@@ -12,10 +12,12 @@ launcher catalog inputs.
 Canonical build/install audit helpers live in `images/recipe-contract/`.
 Installers, verifiers and helpers are read-only bind mounts, not COPYed executable
 interfaces. No copies or sync script are needed. Only explicit runtime COPYs
-persist: locks/manifests, Pi wrapper/extensions, seed hooks, and the OpenCode adapter/configuration/pnpm inputs. All PATH changes
+persist: locks/manifests, the Pi and Claude agent wrappers/extensions, and the
+OpenCode adapter/configuration/pnpm inputs. All PATH changes
 are additive (`ENV PATH=<new>:${PATH}`). The base provides `/opt/agent` mode 0755,
-Node 22, base-owned pnpm, fetch/diagnostic facilities, explicit optional trust and an empty
-`/opt/agent-vm/seed.d`; it ships no legacy `agent-vm-install` helper.
+Node 22, base-owned pnpm, fetch/diagnostic facilities, explicit optional trust and
+`/opt/agent-vm` permissions (no `/opt/agent-vm/seed.d`); it ships no legacy
+`agent-vm-install` helper.
 
 ## Exact selections
 
@@ -105,8 +107,20 @@ plugin work. Marketplace add is bounded to 180s, each of four LSP installs
 to 120s, list to 60s, each with 10s kill escalation; optional command budget is
 at most 13 minutes. Every nonzero logs operation/status explicitly. The stash
 under `/opt/agent-vm/claude-seed` remains readable outside HOME; optional download
-failure can leave no stash and the seed hook safely no-ops. Required final
-certification remains hard regardless of optional plugin availability.
+failure can leave no stash and the Claude agent wrapper's seed safely no-ops.
+Required final certification remains hard regardless of optional plugin
+availability.
+
+The shipped Claude agent wrapper is `/opt/agent-vm/bin/claude`, placed on PATH
+ahead of the native symlink. On invocation it copies stashed LSP plugins from
+`/opt/agent-vm/claude-seed` into `/agent-vm-state/claude` when
+`/agent-vm-state` exists and `/agent-vm-state/claude/plugins` is absent, and merges
+the stashed settings with hardened JSON checks and a trailing newline. The
+build-time verify is a no-op; the native pinned symlink
+`/opt/agent/.local/bin/claude` remains the executable that optional plugin RUNs
+invoke directly. Because seeding runs on the first `claude` process (direct or
+via OpenCode), plugins are no longer seeded at boot, and a Pi-only session does
+not seed Claude plugins because the bridge keeps the native executable path.
 
 ## Trust limits and reviewed locks
 
@@ -268,9 +282,15 @@ verify RUNs (never COPYed into runtime) and remain reviewable separately:
 
 The wrapper at `/usr/local/bin/pi` enforces `PI_SKIP_VERSION_CHECK`, passes
 positional subcommands through, always loads the guest credential warning and
-loads the pinned bridge unless explicitly opted out. It injects no default
-trust or telemetry policy. Image-owned extensions remain outside HOME, where
-runtime state mounts cannot hide them. See [Pi notes](pi/README.md).
+loads the pinned bridge unless explicitly opted out. In the active bridge path
+it seeds `/agent-vm-state/pi/agent/claude-bridge.json` when `/agent-vm-state/pi`
+exists, the Claude binary is executable, `node` is on PATH, and the config is
+absent or a JSON object without `provider.pathToClaudeCodeExecutable`, using
+guarded merged writes; unparseable, non-object, or non-object-`provider` configs
+are left byte-identical. It does not seed on subcommands, opt-out, or an
+absent/unreadable bridge. It injects no default trust or telemetry policy.
+Image-owned extensions remain outside HOME, where runtime state mounts cannot
+hide them. See [Pi notes](pi/README.md).
 
 The separate `/opt/agent-vm/pi-packages` project is a hoisted pnpm install with
 `autoInstallPeers: false`. Its peer declarations on the Pi family and `typebox`
@@ -279,11 +299,11 @@ declaration text is data, not a violation. `ignoredOptionalDependencies:
 ['@anthropic-ai/claude-agent-sdk-*']` omits only the SDK platform packages, each
 carrying a second native Claude CLI; standard already installs Claude at
 `/opt/agent/.local/bin/claude`, and Pi's jiti supplies the SDK JavaScript. The
-bridge has no shrinkwrap hash exceptions: every entry has integrity. Its
-seed hook points the provider to the image's Claude. The wrapper loads it with
-an explicit extension, not `pi install` or HOME auto-discovery. Registration
-checks require actual positive provider/model counts; metadata existence alone
-is not a working bridge or evidence of an authenticated turn.
+bridge has no shrinkwrap hash exceptions: every entry has integrity. The
+wrapper seeds it with the provider pointing to the image's Claude. The wrapper
+loads it with an explicit extension, not `pi install` or HOME auto-discovery.
+Registration checks require actual positive provider/model counts; metadata
+existence alone is not a working bridge or evidence of an authenticated turn.
 
 ### agent-vm-codex provider
 
@@ -303,8 +323,8 @@ The distinct provider id separates guest credentials; the built-in
 on replay. SSE is mandatory because only that transport exposes Pi's fetch seam.
 Each stream can request one host-side refresh; failure returns a fixed diagnostic
 asking for `codex login` on the host, never the refresh response's text.
-The build gate seeds and removes a fixture and proves registration. Registration
-and mock streams are not evidence of an authenticated session. See
+The build gate checks wrapper seeding and registration with synthetic fixtures.
+Registration and mock streams are not evidence of an authenticated session. See
 [ADR-0044](https://github.com/gregwebs/agent-vm/blob/7438927/docs/adr/0044-pi-reaches-host-codex-through-an-image-owned-provider.md).
 
 ## Maintenance and runtime ownership
@@ -323,10 +343,11 @@ old npm bytes remain only in git history. There are no standalone tool Dockerfil
 [strict installer egress audit](../../script/test/shipped-installer-network.sh)
 at the appropriate verification tier.
 
-Seed hooks are shipped integrations, not a universal boot contract. Docker CMD
-does not execute them automatically; a caller prepares user-owned state and
-invokes them explicitly. HOME persistence/credential provisioning belongs to
-the downstream runtime. For historical rationale see the pinned upstream
+Agent-wrapper seeding is shipped integration, not a universal boot contract.
+Docker CMD does not execute it automatically; seeding happens when a `pi` or
+`claude` process runs. A caller prepares user-owned state, and HOME
+persistence/credential provisioning belongs to the downstream runtime. For
+historical rationale see the pinned upstream
 [Pi wrapper ADR](https://github.com/gregwebs/agent-vm/blob/3ec78eebb7bdf743c93942a6ed2e5510de15c52d/docs/adr/0012-stable-pi-image-customization-seam.md),
 [bridge ADR](https://github.com/gregwebs/agent-vm/blob/3ec78eebb7bdf743c93942a6ed2e5510de15c52d/docs/adr/0023-image-owned-pi-extension-packages.md)
 and [dsh ADR](https://github.com/gregwebs/agent-vm/blob/3ec78eebb7bdf743c93942a6ed2e5510de15c52d/docs/adr/0022-dsh-tool-layer.md).

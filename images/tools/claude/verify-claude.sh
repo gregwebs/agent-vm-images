@@ -8,8 +8,9 @@
 # failure regardless of AGENT_INSTALL_SOFT_FAIL. On a real install it first
 # re-verifies the committed payload, the native layout and the native state file
 # without executing anything, then runs a bounded, status-checked `claude
-# --version`, requires the exact `<version> (Claude Code)` report, audits T5, and
-# only then records `installed` (selection labels are not health).
+# --version` (and the same check on the agent wrapper), requires the exact
+# `<version> (Claude Code)` report, audits T5, and only then records `installed`
+# (selection labels are not health).
 set -eu
 
 CONTRACT="${AGENT_VM_CONTRACT_DIR:-/tmp/recipe-contract}"
@@ -17,6 +18,7 @@ CONTRACT="${AGENT_VM_CONTRACT_DIR:-/tmp/recipe-contract}"
 # install-claude.sh and lets the host black-box test use a temp root.
 prefix="${AGENT_VM_CLAUDE_PREFIX:-/opt/agent}"
 claude_bin="$prefix/.local/bin/claude"
+wrapper="${AGENT_VM_CLAUDE_WRAPPER:-/opt/agent-vm/bin/claude}"
 want="${AGENT_VM_VERSION_CLAUDE:?verify-claude.sh needs AGENT_VM_VERSION_CLAUDE}"
 status_dir="${AGENT_VM_INSTALL_STATUS_DIR:-/opt/agent-vm/install-status}"
 status="$status_dir/claude"
@@ -85,50 +87,56 @@ trap "rm -rf '$scratch'" EXIT INT TERM HUP
 out="$scratch/out"
 err="$scratch/err"
 
-status_code=0
-sh "$CONTRACT/run-report.sh" 60 "$out" "$err" "$claude_bin" --version || status_code=$?
-if [ "$status_code" -ne 0 ]; then
-    echo "  claude: --version exited $status_code; refusing to accept the report" >&2
-    sed -n '1,10p' "$err" >&2
-    exit 1
-fi
-# The report is exact bytes. An embedded NUL (or any other control byte) would
-# be silently erased by the command substitution below, canonicalizing a
-# corrupted report into an accepted one, so reject it before parsing.
-if [ "$(LC_ALL=C tr -d '\11\12\40-\176' <"$out" | wc -c | tr -d ' ')" != 0 ]; then
-    echo "  claude: --version report contains non-printable bytes -- hard failure" >&2
-    exit 1
-fi
-# stderr is captured but not the report. A version-shaped banner there is a
-# contradictory/duplicate report, not a harmless progress line, so reject it
-# instead of discarding it on exit 0. Other diagnostics remain allowed.
-if LC_ALL=C grep -Eq '^[0-9][0-9A-Za-z.+-]* \(Claude Code\)$' "$err"; then
-    echo "  claude: --version printed a version report on stderr -- hard failure" >&2
-    sed -n '1,10p' "$err" >&2
-    exit 1
-fi
-got=$(sed -n '1s/^\(.*\) (Claude Code)$/\1/p' "$out")
-if [ -z "$got" ]; then
-    echo "  claude: unrecognized --version output: $(sed -n '1p' "$out")" >&2
-    exit 1
-fi
-if [ "$got" != "$want" ]; then
-    echo "  claude: installed $got, layer pinned $want" >&2
-    exit 1
-fi
-# The recorded transcript is a single version line; any other non-blank output
-# is an unrecognized format (e.g. a warning that merely embeds a version).
-lineno=0
-while IFS= read -r line || [ -n "$line" ]; do
-    lineno=$((lineno + 1))
-    [ "$lineno" -eq 1 ] && continue
-    [ -z "$line" ] && continue
-    echo "  claude: unexpected --version output on line $lineno: '$line'" >&2
-    exit 1
-done <"$out"
-echo "  claude: $got (Claude Code)"
+# Native first, then the agent wrapper: the build-time wrapper sees no
+# /agent-vm-state, so it cannot seed during verification.
+for subject in "$claude_bin" "$wrapper"; do
+    label=claude
+    [ "$subject" = "$claude_bin" ] || label='claude wrapper'
+    status_code=0
+    sh "$CONTRACT/run-report.sh" 60 "$out" "$err" "$subject" --version || status_code=$?
+    if [ "$status_code" -ne 0 ]; then
+        echo "  $label: --version exited $status_code; refusing to accept the report" >&2
+        sed -n '1,10p' "$err" >&2
+        exit 1
+    fi
+    # The report is exact bytes. An embedded NUL (or any other control byte) would
+    # be silently erased by the command substitution below, canonicalizing a
+    # corrupted report into an accepted one, so reject it before parsing.
+    if [ "$(LC_ALL=C tr -d '\11\12\40-\176' <"$out" | wc -c | tr -d ' ')" != 0 ]; then
+        echo "  $label: --version report contains non-printable bytes -- hard failure" >&2
+        exit 1
+    fi
+    # stderr is captured but not the report. A version-shaped banner there is a
+    # contradictory/duplicate report, not a harmless progress line, so reject it
+    # instead of discarding it on exit 0. Other diagnostics remain allowed.
+    if LC_ALL=C grep -Eq '^[0-9][0-9A-Za-z.+-]* \(Claude Code\)$' "$err"; then
+        echo "  $label: --version printed a version report on stderr -- hard failure" >&2
+        sed -n '1,10p' "$err" >&2
+        exit 1
+    fi
+    got=$(sed -n '1s/^\(.*\) (Claude Code)$/\1/p' "$out")
+    if [ -z "$got" ]; then
+        echo "  $label: unrecognized --version output: $(sed -n '1p' "$out")" >&2
+        exit 1
+    fi
+    if [ "$got" != "$want" ]; then
+        echo "  $label: installed $got, layer pinned $want" >&2
+        exit 1
+    fi
+    # The recorded transcript is a single version line; any other non-blank output
+    # is an unrecognized format (e.g. a warning that merely embeds a version).
+    lineno=0
+    while IFS= read -r line || [ -n "$line" ]; do
+        lineno=$((lineno + 1))
+        [ "$lineno" -eq 1 ] && continue
+        [ -z "$line" ] && continue
+        echo "  $label: unexpected --version output on line $lineno: '$line'" >&2
+        exit 1
+    done <"$out"
+    echo "  $label: $got (Claude Code)"
+done
 
-"$CONTRACT/recipe-contract" tool-access claude
+"$CONTRACT/recipe-contract" tool-access claude "$claude_bin"
 
 mkdir -p "$status_dir"
 printf 'installed\n' >"$status"

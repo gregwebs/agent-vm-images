@@ -59,6 +59,8 @@ make_wrapper() { # make_wrapper PATH
     cat >"$1" <<'SH'
 #!/usr/bin/env bash
 set -u
+# pathToClaudeCodeExecutable
+# CLAUDE=/opt/agent/.local/bin/claude
 # Every invocation is recorded when a case asks for it, so an ordering case can
 # assert that the wrapper never ran instead of inferring it from the output.
 if [ -n "${FAKE_WRAPPER_LOG-}" ]; then
@@ -99,7 +101,7 @@ new_case() {
     CASE="$TEST_ROOT/$1"
     mkdir -p "$CASE/tmp" \
         "$CASE/root/pi" "$CASE/root/pnpm" "$CASE/root/install-status" \
-        "$CASE/root/pi-extensions" "$CASE/root/seed.d" "$CASE/root/pi-gate" \
+        "$CASE/root/pi-extensions" "$CASE/root/pi-gate" \
         "$CASE/root/pi-packages/node_modules/pi-claude-bridge/src" \
         "$CASE/root/pi-packages/node_modules/@anthropic-ai/claude-agent-sdk" \
         "$CASE/root/pi/node_modules/.bin"
@@ -109,13 +111,6 @@ new_case() {
     cp "$REPO_ROOT/images/tools/pi/dispatch/$PI_SELECTION.txt" "$CASE/root/pi/agent-vm-subcommands"
     : >"$CASE/root/pi-extensions/guest-credential-warning.js"
     : >"$CASE/root/pi-extensions/agent-vm-codex.js"
-    cat >"$CASE/root/seed.d/20-pi-claude-bridge" <<'SH'
-#!/bin/sh
-# pathToClaudeCodeExecutable
-CLAUDE=/opt/agent/.local/bin/claude
-echo "$CLAUDE"
-SH
-    chmod 0755 "$CASE/root/seed.d/20-pi-claude-bridge"
     printf '#!/bin/sh\nexit 0\n' >"$CASE/root/pi/node_modules/.bin/pi"
     chmod 0755 "$CASE/root/pi/node_modules/.bin/pi"
     printf '{"name":"pi-claude-bridge","version":"%s"}\n' "$PEER_BRIDGE" \
@@ -252,7 +247,6 @@ run_gate() {
         "AGENT_VM_PI_WRAPPER=$CASE/root/wrapper"
         "AGENT_VM_PI_PACKAGES_PREFIX=$CASE/root/pi-packages"
         "AGENT_VM_PI_EXTENSION_DIR=$CASE/root/pi-extensions"
-        "AGENT_VM_PI_SEED_HOOK=$CASE/root/seed.d/20-pi-claude-bridge"
         "AGENT_VM_PI_CODEX_STATE_DIR=${CODEX_STATE_SEAM-$CASE/root/codex-state}"
         # Empty unless a case injects one: the gate's cleanup must compare against the
         # inode it published, never against a path the caller named.
@@ -343,7 +337,6 @@ NODE_OPTIONS="--require=$CASE/preload.js" run_gate
 require_failure 'NODE_OPTIONS is not supported'
 assert_absent "$CASE/preload-witness"
 [[ -f "$CASE/root/wrapper" ]] || fail 'the runtime was retired before the environment was rejected'
-[[ -f "$CASE/root/seed.d/20-pi-claude-bridge" ]] || fail 'the seed hook was retired before rejection'
 
 # The runtime identity proof gates publication: a tree whose root command is not the
 # locked bin target (or whose N6 packages do not provide their shipped runtime) must
@@ -431,7 +424,6 @@ assert_contains "$RUN_OUTPUT" 'ABSENT (absent-transport 56)'
 [[ "$(cat "$CASE/root/install-status/pi-claude-bridge")" == 'absent-pi' ]] ||
     fail 'the derivative bridge record is missing'
 assert_absent "$CASE/root/wrapper"
-assert_absent "$CASE/root/seed.d/20-pi-claude-bridge"
 assert_absent "$CASE/root/pi-extensions"
 assert_absent "$CASE/root/pi-packages"
 
@@ -439,7 +431,7 @@ new_case absent-no-record
 rm -rf "$CASE/root/pi"
 run_gate
 require_failure 'the Pi prefix is missing without a valid curl absence record'
-# Nothing was retired: the wrapper and the seed hook are still there.
+# Nothing was retired: the wrapper is still there.
 [[ -f "$CASE/root/wrapper" ]] || fail 'the wrapper was deleted without an absence record'
 
 new_case absent-npm-record
@@ -901,14 +893,14 @@ run_gate
 [[ $RUN_STATUS -eq 1 ]] || fail 'a truncated registration notification must be hard'
 assert_contains "$RUN_ERROR" 'malformed registration line'
 
-# --- content and seed gates -------------------------------------------------
+# --- content and wrapper gates -------------------------------------------------
 new_case content-only-failure
 chmod 0600 "$CASE/root/pi-extensions/agent-vm-codex.js"
 run_gate
 [[ $RUN_STATUS -eq 1 ]] || fail 'unreadable required content must be hard'
 assert_absent "$CASE/root/install-status/pi"
 
-# The seed hook seeds the *bridge*, so its failures withhold the bridge record only:
+# Wrapper seeding feeds the *bridge*, so its failures withhold the bridge record only:
 # they used to count as Pi gates, which threw away a Pi that had passed every Pi
 # proof. Each case below therefore asserts both halves.
 require_extension_only_failure() {
@@ -919,23 +911,18 @@ require_extension_only_failure() {
     assert_contains "$RUN_ERROR" 'gate(s) failed; the failed slot is not recorded'
 }
 
-new_case seed-missing
-rm "$CASE/root/seed.d/20-pi-claude-bridge"
+new_case wrapper-content-missing-path
+sed -i.bak 's/pathToClaudeCodeExecutable/anotherOption/' "$CASE/root/wrapper"
+rm -f "$CASE/root/wrapper.bak"
 run_gate
-assert_contains "$RUN_ERROR" 'the bridge seed hook is missing or not executable'
+assert_contains "$RUN_ERROR" 'the wrapper no longer seeds the SDK executable path'
 require_extension_only_failure
 
-new_case seed-not-executable
-chmod 0644 "$CASE/root/seed.d/20-pi-claude-bridge"
+new_case wrapper-content-missing-claude
+sed -i.bak 's#/opt/agent/.local/bin/claude#/opt/agent/other/claude#' "$CASE/root/wrapper"
+rm -f "$CASE/root/wrapper.bak"
 run_gate
-assert_contains "$RUN_ERROR" 'the bridge seed hook is missing or not executable'
-require_extension_only_failure
-
-new_case seed-content-drift
-sed -i.bak 's/pathToClaudeCodeExecutable/anotherOption/' "$CASE/root/seed.d/20-pi-claude-bridge"
-rm -f "$CASE/root/seed.d/20-pi-claude-bridge.bak"
-run_gate
-assert_contains "$RUN_ERROR" 'no longer seeds the SDK executable path'
+assert_contains "$RUN_ERROR" 'the wrapper no longer names the image-owned Claude binary'
 require_extension_only_failure
 
 new_case private-payload

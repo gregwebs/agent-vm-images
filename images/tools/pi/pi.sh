@@ -7,12 +7,13 @@
 # credential warning is loaded for every normal Pi invocation, including a bare
 # `pi` typed into `agent-vm shell`.
 #
-# It makes five decisions and then execs:
+# It makes six decisions and then execs:
 #   1. the Pi env enforcement (PI_SKIP_VERSION_CHECK);
 #   2. subcommand dispatch (forwarded verbatim);
 #   3. whether the image-owned Claude bridge extension package is loadable and not
 #      opted out;
 #   4. whether the image-owned Codex extension is loadable (ADR-0044);
+#   5. whether to seed the active bridge's Claude executable path into Pi state;
 # plus the mandatory extension below.
 #
 # agent-vm intervenes in Pi's behaviour only where agent-vm introduced the
@@ -22,7 +23,7 @@
 # policy. Pi's project-trust prompt appears on its own terms, and the answer a
 # user gives is remembered in the now-persistent ~/.pi/agent/trust.json. ADR-0012's
 # wrapper counted its one decision as the mandatory extension; counting the
-# extensions the same way, this wrapper makes five.
+# extensions the same way, this wrapper makes six.
 set -eu
 
 # agent-vm owns the Pi binary: it is a root-owned image layer, `pi update self`
@@ -40,6 +41,11 @@ export PI_SKIP_VERSION_CHECK=1
 # different binary from an image ENV. `script/test/pi-verify.sh` fails if that pin
 # disappears.
 PI_ENTRY="${AGENT_VM_PI_ENTRY:-/opt/agent-vm/pi/node_modules/.bin/pi}"
+
+# Test-only seams; production values are the image's fixed paths.
+CLAUDE_BIN="${AGENT_VM_PI_CLAUDE_BIN:-/opt/agent/.local/bin/claude}"
+PI_STATE_DIR="${AGENT_VM_PI_STATE_DIR:-/agent-vm-state/pi}"
+CLAUDE_BRIDGE_CONFIG="$PI_STATE_DIR/agent/claude-bridge.json"
 
 MANDATORY_EXTENSION=/opt/agent-vm/pi-extensions/guest-credential-warning.js
 
@@ -147,6 +153,50 @@ if [ -r "$CODEX_EXTENSION" ]; then
     set -- --extension "$CODEX_EXTENSION" "$@"
 fi
 if [ -z "${AGENT_VM_PI_NO_BRIDGE:-}" ] && [ -r "${BRIDGE_EXTENSION}" ]; then
+    # The image-owned bridge's reviewed pnpm workspace omits the Claude Agent
+    # SDK's platform packages, so the SDK needs the image's Claude binary.
+    # Seeding here runs only when the bridge is actually active. Preserve user
+    # edits and re-add a removed path (no once-marker); a malformed config is
+    # left byte-identical; the sibling temp+rename is atomic.
+    if [ -x "$CLAUDE_BIN" ] && [ -d "$PI_STATE_DIR" ] && command -v node >/dev/null 2>&1 \
+        && mkdir -p "$PI_STATE_DIR/agent" 2>/dev/null; then
+        # shellcheck disable=SC2016  # the JS must reach node verbatim, not expand here
+        node -e '
+const fs = require("fs");
+// With `node -e CODE a b`, user args start at argv[1] (no script path slot).
+const [, path, claude] = process.argv;
+let cfg = {};
+if (fs.existsSync(path)) {
+  try { cfg = JSON.parse(fs.readFileSync(path, "utf8")); }
+  catch (e) { process.exit(0); }              // unparseable: leave it alone
+}
+if (typeof cfg !== "object" || cfg === null || Array.isArray(cfg)) process.exit(0);
+if (cfg.provider !== undefined
+    && (typeof cfg.provider !== "object" || cfg.provider === null || Array.isArray(cfg.provider))) {
+  process.exit(0);                            // unexpected shape: leave it alone
+}
+cfg.provider = cfg.provider || {};
+if (cfg.provider.pathToClaudeCodeExecutable) process.exit(0);
+cfg.provider.pathToClaudeCodeExecutable = claude;
+// Write to a unique sibling temp file per process and rename: rename() is
+// atomic within a directory on POSIX, so a partial write cannot leave a
+// truncated config and concurrent invocations cannot collide on one temp file.
+const tmp = path + ".agent-vm." + process.pid + ".tmp";
+try {
+  // The rename swaps the inode, so the temp file would otherwise take its mode
+  // from the process umask instead of the original -- carry that mode across.
+  const mode = fs.existsSync(path) ? fs.statSync(path).mode & 0o777 : undefined;
+  fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n");
+  if (mode !== undefined) fs.chmodSync(tmp, mode);
+  fs.renameSync(tmp, path);
+} catch (e) {
+  // A persistent write failure (ulimit, quota, full disk) must not leak one
+  // per-PID temp file per invocation; best-effort remove it and keep exit 0.
+  try { fs.unlinkSync(tmp); } catch (unlinkError) {}
+  process.exit(0);
+}
+' "$CLAUDE_BRIDGE_CONFIG" "$CLAUDE_BIN" 2>/dev/null || true
+    fi
     set -- --extension "$BRIDGE_EXTENSION" "$@"
 fi
 exec "${PI_ENTRY}" --extension "${MANDATORY_EXTENSION}" "$@"

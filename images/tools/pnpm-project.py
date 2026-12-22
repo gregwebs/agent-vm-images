@@ -961,7 +961,6 @@ PI_GATE_DEFAULTS = {
     'bridge': Path('/opt/agent-vm/pi-packages'),
     'extensions': Path('/opt/agent-vm/pi-extensions'),
     'wrapper': Path('/usr/local/bin/pi'),
-    'seed': Path('/opt/agent-vm/seed.d/20-pi-claude-bridge'),
     'status_dir': Path('/opt/agent-vm/install-status'),
 }
 # The retired npm vocabulary is not reachable here: an absent Pi prefix can only
@@ -979,7 +978,6 @@ class PiGateLayout:
     bridge: Path
     extensions: Path
     wrapper: Path
-    seed: Path
     status_dir: Path
     contract: Path
     root: Path
@@ -987,7 +985,7 @@ class PiGateLayout:
 
     def json(self):
         return {name: str(getattr(self, name)) for name in
-                ('pi', 'bridge', 'extensions', 'wrapper', 'seed',
+                ('pi', 'bridge', 'extensions', 'wrapper',
                  'status_dir', 'contract')}
 
     @property
@@ -1006,10 +1004,10 @@ class PresentPi:
 class PiAbsenceAuthorization:
     """Authority to retire the feature for one recognised curl absence.
 
-    The inventory is finite and fixed by the layout: two regular leaves (the
-    warning wrapper and the seed hook), two owned directory roots (extensions and
-    the bridge payload) and one atomic bridge status record. The Pi status record
-    is preserved, because it is the evidence that authorises this work.
+    The inventory is finite and fixed by the layout: one regular leaf (the
+    warning wrapper), two owned directory roots (extensions and the bridge
+    payload) and one atomic bridge status record. The Pi status record is
+    preserved, because it is the evidence that authorises this work.
     """
     layout: PiGateLayout
     code: str
@@ -1037,7 +1035,7 @@ def _slot(value):
     return path
 
 
-def authorize_pi_gate_layout(*, pi, bridge, extensions, wrapper, seed,
+def authorize_pi_gate_layout(*, pi, bridge, extensions, wrapper,
                              status_dir, contract=None, consumer='pi'):
     """Authorize the one closed tuple the absence decision may inspect.
 
@@ -1057,9 +1055,9 @@ def authorize_pi_gate_layout(*, pi, bridge, extensions, wrapper, seed,
         # unauthorized value fails there rather than silently taking effect.
         os.environ['AGENT_VM_CONTRACT_DIR'] = str(contract)
     slots = {}
-    for name in ('pi', 'bridge', 'extensions', 'wrapper', 'seed', 'status_dir'):
+    for name in ('pi', 'bridge', 'extensions', 'wrapper', 'status_dir'):
         slots[name] = _slot({'pi': pi, 'bridge': bridge,
-                             'extensions': extensions, 'wrapper': wrapper, 'seed': seed,
+                             'extensions': extensions, 'wrapper': wrapper,
                              'status_dir': status_dir}[name])
     productions = [slots[name] == PI_GATE_DEFAULTS[name] for name in slots]
     if all(productions) != any(productions):
@@ -1085,11 +1083,10 @@ def authorize_pi_gate_layout(*, pi, bridge, extensions, wrapper, seed,
         raise ValueError('status directory must be an existing unredirected directory: ' + str(status))
     if production and status != Path('/opt/agent-vm/install-status'):
         raise ValueError('production status directory is fixed')
-    for name in ('wrapper', 'seed'):
-        if os.path.lexists(slots[name]):
-            regular(slots[name])
+    if os.path.lexists(slots['wrapper']):
+        regular(slots['wrapper'])
     return PiGateLayout(slots['pi'], slots['bridge'], slots['extensions'],
-                        slots['wrapper'], slots['seed'], status, directory, root, production)
+                        slots['wrapper'], status, directory, root, production)
 
 
 def read_status_line(path, *, root=None):
@@ -1208,7 +1205,7 @@ def retire_absent_pi(authorization):
     if pi_absent_code(layout) != authorization.code:
         raise ValueError('the Pi absence record changed before retirement')
     inventory = []
-    for name in ('wrapper', 'seed'):
+    for name in ('wrapper',):
         path = getattr(layout, name)
         if not os.path.lexists(path):
             continue
@@ -1455,7 +1452,6 @@ def main(consumer=None):
     gate.add_argument('--bridge-prefix', required=True)
     gate.add_argument('--extension-root', required=True)
     gate.add_argument('--wrapper', required=True)
-    gate.add_argument('--seed', required=True)
     gate.add_argument('--status-dir', required=True)
     gate.add_argument('--contract-dir')
     gate.add_argument('--retire', action='store_true')
@@ -1507,7 +1503,7 @@ def main(consumer=None):
         layout = authorize_pi_gate_layout(
             pi=options['pi_prefix'], bridge=options['bridge_prefix'],
             extensions=options['extension_root'], wrapper=options['wrapper'],
-            seed=options['seed'], status_dir=options['status_dir'],
+            status_dir=options['status_dir'],
             contract=options['contract_dir'], consumer=profile)
         entry = pi_gate_entry(layout)
         if isinstance(entry, PresentPi):
