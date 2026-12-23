@@ -4568,6 +4568,9 @@ const AGY_PAYLOAD: [(&str, &str); 1] = [("antigravity", "bin/agy")];
 /// with the fingerprint the pin has to name.
 const NODE_RELEASE_KEY: &str = "node-release-key.asc";
 const NODE_RELEASE_FINGERPRINT: &str = "5BE8A3F6C8A5C01D106C0AD820B1A390B168D356";
+/// The committed Sigstore trusted root that verification passes with
+/// `--custom-trusted-root`; the pin names it by path and lower-case digest.
+const GH_TRUSTED_ROOT: &str = "gh-trusted-root.jsonl";
 /// cli/cli's Sigstore identity, spelled the way the pin and the in-build
 /// verifier spell it.
 const GH_SIGSTORE_POLICY: [(&str, &str); 3] = [
@@ -4619,6 +4622,8 @@ enum ArtifactAuthentication {
     },
     Sigstore {
         checksums_digest: String,
+        trusted_root_path: String,
+        trusted_root_digest: String,
         policy: BTreeMap<String, String>,
         verified_on: String,
         evidence: Vec<String>,
@@ -4816,6 +4821,7 @@ fn parse_artifact_authentication(
         &[
             "method",
             "checksums",
+            "trusted_root",
             "policy",
             "verified_on",
             "reason",
@@ -4835,6 +4841,21 @@ fn parse_artifact_authentication(
         .starts_with("https://github.com/cli/cli/releases/download/")
     {
         return Err("gh checksums url must be the cli/cli release download".into());
+    }
+    let trusted_root = exact(
+        &members["trusted_root"],
+        &["path", "sha256"],
+        "gh trusted_root",
+    )?;
+    let trusted_root_path = text(&trusted_root["path"], "gh trusted_root path")?;
+    if trusted_root_path != GH_TRUSTED_ROOT {
+        return Err(format!(
+            "gh trusted_root path must be {GH_TRUSTED_ROOT}, found {trusted_root_path}"
+        ));
+    }
+    let trusted_root_digest = text(&trusted_root["sha256"], "gh trusted_root sha256")?;
+    if !is_lower_hex(&trusted_root_digest, 64) {
+        return Err("gh trusted_root sha256 must be a lower-case SHA-256".into());
     }
     let policy_members = exact(
         &members["policy"],
@@ -4879,6 +4900,8 @@ fn parse_artifact_authentication(
     }
     Ok(ArtifactAuthentication::Sigstore {
         checksums_digest,
+        trusted_root_path,
+        trusted_root_digest,
         policy,
         verified_on,
         evidence,
@@ -5134,7 +5157,10 @@ fn artifact_evidence_paths(pin: &ArtifactPin) -> Vec<String> {
     let mut paths = Vec::new();
     match &pin.authentication {
         ArtifactAuthentication::OpenPgp { key_path, .. } => paths.push(key_path.clone()),
-        ArtifactAuthentication::Sigstore { .. } => {
+        ArtifactAuthentication::Sigstore {
+            trusted_root_path, ..
+        } => {
+            paths.push(trusted_root_path.clone());
             for archive in pin.archives.values() {
                 if let Some((bundle, _)) = &archive.bundle {
                     paths.push(bundle.clone());
@@ -6524,7 +6550,11 @@ fn artifact_pins_select_exact_identities_for_both_platforms() {
                 );
             }
             ArtifactAuthentication::Sigstore {
-                policy, evidence, ..
+                policy,
+                evidence,
+                trusted_root_path,
+                trusted_root_digest,
+                ..
             } => {
                 assert_eq!(name, "gh", "only the GitHub CLI is attested");
                 for (key, expected) in GH_SIGSTORE_POLICY {
@@ -6532,6 +6562,41 @@ fn artifact_pins_select_exact_identities_for_both_platforms() {
                 }
                 assert_eq!(policy["deny_self_hosted_runners"], "true");
                 assert!(!evidence.is_empty(), "gh authentication cites evidence");
+                assert_eq!(trusted_root_path, GH_TRUSTED_ROOT);
+                assert!(is_lower_hex(trusted_root_digest, 64));
+                let root = read_text(&format!("images/artifacts/{trusted_root_path}"));
+                let mut lines = 0;
+                for line in root.lines().filter(|line| !line.trim().is_empty()) {
+                    lines += 1;
+                    let value = strict_json(line).expect("the trusted root is JSONL");
+                    let members = object(&value, "sigstore trusted root").unwrap();
+                    let media_type = text(&members["mediaType"], "trusted root mediaType").unwrap();
+                    assert!(
+                        media_type == "application/vnd.dev.sigstore.trustedroot+json"
+                            || media_type
+                                .starts_with("application/vnd.dev.sigstore.trustedroot+json;"),
+                        "each trusted root line must be a Sigstore trusted root"
+                    );
+                    let has_material = [
+                        "tlogs",
+                        "certificateAuthorities",
+                        "ctlogs",
+                        "timestampAuthorities",
+                    ]
+                    .iter()
+                    .any(|key| {
+                        members
+                            .get(*key)
+                            .and_then(|value| value.as_array())
+                            .map(|items| !items.is_empty())
+                            .unwrap_or(false)
+                    });
+                    assert!(
+                        has_material,
+                        "each trusted root line must carry trust material"
+                    );
+                }
+                assert!(lines > 0, "the committed trusted root must not be empty");
                 for archive in pin.archives.values() {
                     let (bundle, _) = archive
                         .bundle
@@ -6771,6 +6836,25 @@ fn artifact_pin_mutations_are_refused() {
                 format!("\"sha256\": \"{}\"", bundle.1),
                 format!("\"sha256\": \"{}\"", bundle.1.to_uppercase()),
                 "bundle sha256 must be a lower-case SHA-256",
+            ));
+            let trusted_root_digest = match &pin.authentication {
+                ArtifactAuthentication::Sigstore {
+                    trusted_root_digest,
+                    ..
+                } => trusted_root_digest.clone(),
+                _ => panic!("gh pins a trusted root"),
+            };
+            rows.push((
+                "trusted root path renamed".to_owned(),
+                format!("\"path\": \"{GH_TRUSTED_ROOT}\""),
+                "\"path\": \"gh-root.jsonl\"".to_owned(),
+                "gh trusted_root path must be",
+            ));
+            rows.push((
+                "trusted root digest upper-cased".to_owned(),
+                format!("\"sha256\": \"{}\"", trusted_root_digest),
+                format!("\"sha256\": \"{}\"", trusted_root_digest.to_uppercase()),
+                "gh trusted_root sha256 must be a lower-case SHA-256",
             ));
         }
         let mut applied = 0;

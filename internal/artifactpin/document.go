@@ -64,17 +64,18 @@ type bundleDocument struct {
 // pin and an openpgp pin keep their own key order: one method's fields are absent,
 // never empty.
 type authenticationDocument struct {
-	Method     string                  `json:"method"`
-	Manifest   *evidenceDocument       `json:"manifest,omitempty"`
-	Signature  *evidenceDocument       `json:"signature,omitempty"`
-	Key        *keyDocument            `json:"key,omitempty"`
-	Checksums  *evidenceDocument       `json:"checksums,omitempty"`
-	Policy     *policyDocument         `json:"policy,omitempty"`
-	Release    *evidencePath           `json:"release,omitempty"`
-	Manifests  map[string]evidencePath `json:"manifests,omitempty"`
-	VerifiedOn string                  `json:"verified_on"`
-	Evidence   []string                `json:"evidence,omitempty"`
-	Reason     string                  `json:"reason"`
+	Method      string                  `json:"method"`
+	Manifest    *evidenceDocument       `json:"manifest,omitempty"`
+	Signature   *evidenceDocument       `json:"signature,omitempty"`
+	Key         *keyDocument            `json:"key,omitempty"`
+	Checksums   *evidenceDocument       `json:"checksums,omitempty"`
+	TrustedRoot *trustedRootDocument    `json:"trusted_root,omitempty"`
+	Policy      *policyDocument         `json:"policy,omitempty"`
+	Release     *evidencePath           `json:"release,omitempty"`
+	Manifests   map[string]evidencePath `json:"manifests,omitempty"`
+	VerifiedOn  string                  `json:"verified_on"`
+	Evidence    []string                `json:"evidence,omitempty"`
+	Reason      string                  `json:"reason"`
 }
 
 // evidencePath is a committed corroboration file: the URL it came from, where it
@@ -87,6 +88,11 @@ type evidencePath struct {
 
 type evidenceDocument struct {
 	URL    string `json:"url"`
+	Digest string `json:"sha256"`
+}
+
+type trustedRootDocument struct {
+	Path   string `json:"path"`
 	Digest string `json:"sha256"`
 }
 
@@ -198,6 +204,8 @@ func documentOf(pin Pin) document {
 		rendered.Authentication.Method = string(MethodSigstore)
 		rendered.Authentication.Checksums = &evidenceDocument{
 			URL: sigstore.ChecksumsURL, Digest: string(sigstore.ChecksumsDigest)}
+		rendered.Authentication.TrustedRoot = &trustedRootDocument{
+			Path: sigstore.TrustedRoot.Path.String(), Digest: string(sigstore.TrustedRoot.Digest)}
 		rendered.Authentication.Policy = &policyDocument{
 			Repository:            sigstore.Policy.Repository,
 			SignerWorkflow:        sigstore.Policy.SignerWorkflow,
@@ -333,7 +341,10 @@ const GHReason = "cli/cli publishes no detached OpenPGP signature or standalone 
 	"two committed bundle files carry the same bytes; each platform entry still hashes its " +
 	"own copy. The committed checksums file is the pin-time cross-check that the arch line " +
 	"equals the committed digest, and its bytes are committed so an upstream rewrite is " +
-	"visible; ordinary builds do not fetch it, because the bundle proves more."
+	"visible; ordinary builds do not fetch it, because the bundle proves more. The Sigstore " +
+	"trusted root is committed and pinned by digest and passed to every gh attestation " +
+	"verify of the GitHub CLI artifact as --custom-trusted-root, so that verification is " +
+	"hermetic and never refreshes trust material over the network."
 
 // GHEvidence is where a reviewer can re-read the GitHub CLI's provenance.
 func GHEvidence(version Version) []string {

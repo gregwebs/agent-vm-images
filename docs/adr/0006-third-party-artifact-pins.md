@@ -75,7 +75,11 @@ script/dev/pin-artifact.sh        the only writer of a pin (maintenance host, on
   https://token.actions.githubusercontent.com`, `--deny-self-hosted-runners`) and
   records the outcome and identity in the pin. The *build* re-verifies the
   committed bundle with the just-installed `gh` after its hash-verified extraction
-  and fails closed; `--bundle` needs no token. The committed `checksums.txt` hash
+  and fails closed; `--bundle` needs no token. Both verification passes receive
+  `--custom-trusted-root` with the committed `images/artifacts/gh-trusted-root.jsonl`,
+  whose SHA-256 the pin records and the build checks before fetching the archive,
+  so verification is hermetic and `gh` never refreshes the Sigstore trusted root
+  over the network. The committed `checksums.txt` hash
   is the pin-time cross-check that the arch line equals the committed digest and
   makes an upstream rewrite visible; ordinary builds do not fetch it, because the
   bundle proves more.
@@ -145,9 +149,12 @@ script/dev/pin-artifact.sh        the only writer of a pin (maintenance host, on
   installed `gh` were wrong in a way that still matched its hash, the check would
   use it; the authoritative verification remains the pin-time one, and the gate
   cross-checks the archive hash, the label and the committed bundle.
-- The Sigstore trusted root is fetched through Sigstore's TUF channel when
-  `gh attestation verify` runs. It is live trust material, not a pinned input, so
-  a build without network fails closed rather than skipping the check.
+- The Sigstore trusted root is a committed input,
+  `images/artifacts/gh-trusted-root.jsonl`, pinned by SHA-256 and passed to each
+  GitHub CLI `gh attestation verify` as `--custom-trusted-root`. Verification is offline and
+  hermetic: it reads only the committed bundle, trusted root and archive, and does
+  not refresh trust material over the network. A missing, symlinked, malformed or
+  mismatched root is refused before the archive is fetched.
 - Pinning does not establish that a release is safe. It establishes which bytes
   were selected and reviewed, so a wrong or changed input fails loudly.
 - The gate cannot hash. `script/test/image-sources` validates the pin's shape,

@@ -198,6 +198,11 @@ const (
 // refresh that changes the bundled npm is visible.
 const NPMPackage = "lib/node_modules/npm/package.json"
 
+// GHTrustedRoot is the committed Sigstore trusted root that gh attestation verify
+// receives through --custom-trusted-root, so verification never refreshes trust
+// material over the network.
+const GHTrustedRoot = RelPath("gh-trusted-root.jsonl")
+
 // GHPolicy is the reviewed Sigstore identity: cli/cli signs its release assets
 // from its deployment workflow, which is also why the pin-time check is
 // authoritative and the build check binds committed bundle to committed hash.

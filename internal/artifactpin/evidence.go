@@ -3,9 +3,11 @@ package artifactpin
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 )
 
 // Sum256 is the lower-case SHA-256 of raw.
@@ -40,6 +42,56 @@ func CheckEvidence(pin Pin, relative RelPath, digest Digest) (string, error) {
 		return "", refuse("%s: %s is %s, the pin says %s", pin.Name, relative, actual, digest)
 	}
 	return path, nil
+}
+
+const trustedRootMediaType = "application/vnd.dev.sigstore.trustedroot+json"
+
+// ValidateTrustedRoot refuses a trusted root that is empty, not JSONL, or not a
+// Sigstore trusted root document. gh reads one JSON object per line; every
+// document must carry the trustedroot media type and some trust material, so an
+// empty or partial file cannot stand in for the pinned root.
+func ValidateTrustedRoot(raw []byte, what string) error {
+	if strings.TrimSpace(string(raw)) == "" {
+		return refuse("%s: trusted root is empty", what)
+	}
+	lines := 0
+	for _, line := range splitLines(string(raw)) {
+		if line == "" {
+			continue
+		}
+		lines++
+		if !json.Valid([]byte(line)) {
+			return refuse("%s: trusted root line is not valid JSON", what)
+		}
+		var document map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(line), &document); err != nil || document == nil {
+			return refuse("%s: trusted root line is not a JSON object", what)
+		}
+		var header struct {
+			MediaType              string            `json:"mediaType"`
+			TLogs                  []json.RawMessage `json:"tlogs"`
+			CertificateAuthorities []json.RawMessage `json:"certificateAuthorities"`
+			CTLogs                 []json.RawMessage `json:"ctlogs"`
+			TimestampAuthorities   []json.RawMessage `json:"timestampAuthorities"`
+		}
+		if err := json.Unmarshal([]byte(line), &header); err != nil ||
+			!validTrustedRootMediaType(header.MediaType) {
+			return refuse("%s: trusted root line has no Sigstore trustedroot mediaType", what)
+		}
+		if len(header.TLogs) == 0 && len(header.CertificateAuthorities) == 0 &&
+			len(header.CTLogs) == 0 && len(header.TimestampAuthorities) == 0 {
+			return refuse("%s: trusted root line has no trust material", what)
+		}
+	}
+	if lines == 0 {
+		return refuse("%s: trusted root is empty", what)
+	}
+	return nil
+}
+
+func validTrustedRootMediaType(mediaType string) bool {
+	return mediaType == trustedRootMediaType ||
+		strings.HasPrefix(mediaType, trustedRootMediaType+";")
 }
 
 var sha256SumLine = regexp.MustCompile(`^([0-9a-f]{64}) [ *]([^/\n]+)$`)

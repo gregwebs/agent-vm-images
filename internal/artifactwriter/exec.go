@@ -49,6 +49,47 @@ func gpgEnvironment(home, path string) []string {
 	return []string{"GNUPGHOME=" + home, "LC_ALL=C", "PATH=" + path}
 }
 
+// verifierEnvironment drops every credential before gh attestation verify:
+// verification reads the committed bundle and pinned trusted root, so a token
+// or GH_CONFIG_DIR from the maintainer's login must not reach the verifier and
+// give gh a reason to refresh or contact the network.
+func (c *Client) verifierEnvironment() []string {
+	dropped := map[string]bool{
+		"GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_ENTERPRISE_TOKEN": true,
+		"GH_HOST": true, "GH_CONFIG_DIR": true,
+	}
+	pathValue := c.Env.Path
+	if pathValue == "" {
+		pathValue = os.Getenv("PATH")
+	}
+	environment := make([]string, 0, len(os.Environ())+2)
+	havePath := false
+	haveHome := false
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if dropped[name] {
+			continue
+		}
+		if name == "PATH" {
+			havePath = true
+			if pathValue != "" {
+				entry = "PATH=" + pathValue
+			}
+		}
+		if name == "HOME" {
+			haveHome = true
+		}
+		environment = append(environment, entry)
+	}
+	if !havePath && pathValue != "" {
+		environment = append(environment, "PATH="+pathValue)
+	}
+	if !haveHome {
+		environment = append(environment, "HOME="+os.TempDir())
+	}
+	return environment
+}
+
 // commandOutput is the combined stdout/stderr a failing command reports, which is
 // what the Python tool printed after the status: `(stderr or stdout).strip()`.
 func commandOutput(stdout, stderr string) string {

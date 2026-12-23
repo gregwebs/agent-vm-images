@@ -197,6 +197,56 @@ func TestRefusals(t *testing.T) {
 	}
 }
 
+// The gh pin must name the committed Sigstore trusted root and its digest: a
+// missing record, a different path or an upper-case digest is a refusal.
+func TestGHPinRequiresTrustedRoot(t *testing.T) {
+	raw := readCommitted(t, "images/artifacts/gh.json")
+	cases := []struct {
+		label  string
+		tamper func(pin map[string]any)
+		needle string
+	}{
+		{
+			label: "missing trusted_root",
+			tamper: func(pin map[string]any) {
+				delete(pin["authentication"].(map[string]any), "trusted_root")
+			},
+			needle: "missing trusted_root",
+		},
+		{
+			label: "unexpected trusted root path",
+			tamper: func(pin map[string]any) {
+				pin["authentication"].(map[string]any)["trusted_root"].(map[string]any)["path"] = "other.jsonl"
+			},
+			needle: "trusted_root path",
+		},
+		{
+			label: "malformed trusted root digest",
+			tamper: func(pin map[string]any) {
+				pin["authentication"].(map[string]any)["trusted_root"].(map[string]any)["sha256"] = "XYZ"
+			},
+			needle: "lower-case SHA-256",
+		},
+		{
+			label: "unknown trusted root field",
+			tamper: func(pin map[string]any) {
+				pin["authentication"].(map[string]any)["trusted_root"].(map[string]any)["url"] = "https://example.invalid/root.jsonl"
+			},
+			needle: "unknown url",
+		},
+	}
+	for _, test := range cases {
+		t.Run(test.label, func(t *testing.T) {
+			document := decode(t, raw)
+			test.tamper(document)
+			_, err := Parse([]byte(encode(t, document)), t.TempDir(), "gh")
+			if err == nil || !IsRefusal(err) || !strings.Contains(err.Error(), test.needle) {
+				t.Fatalf("refusal %v does not mention %q", err, test.needle)
+			}
+		})
+	}
+}
+
 // A float is refused rather than rounded, and the whole document is read: a
 // number is never a value a reviewed field carries.
 func TestFloatIsRefused(t *testing.T) {

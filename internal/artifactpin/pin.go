@@ -117,10 +117,17 @@ type OpenPGP struct {
 	Reason          string
 }
 
+// TrustedRoot is the committed Sigstore trusted root used for offline verification.
+type TrustedRoot struct {
+	Path   RelPath
+	Digest Digest
+}
+
 // Sigstore authenticates a release by a GitHub attestation bundle.
 type Sigstore struct {
 	ChecksumsURL    string
 	ChecksumsDigest Digest
+	TrustedRoot     TrustedRoot
 	Policy          Policy
 	VerifiedOn      string
 	Reason          string
@@ -742,7 +749,7 @@ func parseOpenPGP(value object) (Authentication, error) {
 func parseSigstore(value object) (Authentication, error) {
 	what := "gh: authentication"
 	members, err := fields(value,
-		[]string{"method", "checksums", "policy", "verified_on", "reason", "evidence"}, what)
+		[]string{"method", "checksums", "trusted_root", "policy", "verified_on", "reason", "evidence"}, what)
 	if err != nil {
 		return Authentication{}, err
 	}
@@ -762,6 +769,10 @@ func parseSigstore(value object) (Authentication, error) {
 		return Authentication{}, err
 	}
 	checksumsDigest, err := digestMember(checksums["sha256"], "gh: checksums sha256")
+	if err != nil {
+		return Authentication{}, err
+	}
+	trustedRoot, err := parseTrustedRoot(members["trusted_root"])
 	if err != nil {
 		return Authentication{}, err
 	}
@@ -795,11 +806,31 @@ func parseSigstore(value object) (Authentication, error) {
 	return Authentication{Method: MethodSigstore, Sigstore: &Sigstore{
 		ChecksumsURL:    checksumsURL,
 		ChecksumsDigest: checksumsDigest,
+		TrustedRoot:     trustedRoot,
 		Policy:          policy,
 		VerifiedOn:      verifiedOn,
 		Reason:          reason,
 		Evidence:        urls,
 	}}, nil
+}
+
+func parseTrustedRoot(value object) (TrustedRoot, error) {
+	members, err := fields(value, []string{"path", "sha256"}, "gh: trusted_root")
+	if err != nil {
+		return TrustedRoot{}, err
+	}
+	path, err := relativeMember(members["path"], "gh: trusted_root path")
+	if err != nil {
+		return TrustedRoot{}, err
+	}
+	if path != GHTrustedRoot {
+		return TrustedRoot{}, refuse("gh: trusted_root path must be %s, got %s", GHTrustedRoot, path)
+	}
+	digest, err := digestMember(members["sha256"], "gh: trusted_root sha256")
+	if err != nil {
+		return TrustedRoot{}, err
+	}
+	return TrustedRoot{Path: path, Digest: digest}, nil
 }
 
 func parsePolicy(value object) (Policy, error) {
