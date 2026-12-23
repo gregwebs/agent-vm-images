@@ -4568,11 +4568,11 @@ const AGY_PAYLOAD: [(&str, &str); 1] = [("antigravity", "bin/agy")];
 /// with the fingerprint the pin has to name.
 const NODE_RELEASE_KEY: &str = "node-release-key.asc";
 const NODE_RELEASE_FINGERPRINT: &str = "5BE8A3F6C8A5C01D106C0AD820B1A390B168D356";
-/// cli/cli's Sigstore identity, spelled the way the pin and the in-build
-/// verifier spell it.
 /// The committed Sigstore trusted root that verification passes with
 /// `--custom-trusted-root`; the pin names it by path and lower-case digest.
 const GH_TRUSTED_ROOT: &str = "gh-trusted-root.jsonl";
+/// cli/cli's Sigstore identity, spelled the way the pin and the in-build
+/// verifier spell it.
 const GH_SIGSTORE_POLICY: [(&str, &str); 3] = [
     ("repository", "cli/cli"),
     (
@@ -6565,18 +6565,38 @@ fn artifact_pins_select_exact_identities_for_both_platforms() {
                 assert_eq!(trusted_root_path, GH_TRUSTED_ROOT);
                 assert!(is_lower_hex(trusted_root_digest, 64));
                 let root = read_text(&format!("images/artifacts/{trusted_root_path}"));
-                let first = root
-                    .lines()
-                    .next()
-                    .expect("the trusted root has a JSON line");
-                let value = strict_json(first).expect("the trusted root is JSONL");
-                let members = object(&value, "sigstore trusted root").unwrap();
-                assert!(
-                    text(&members["mediaType"], "trusted root mediaType")
-                        .unwrap()
-                        .starts_with("application/vnd.dev.sigstore.trustedroot+json"),
-                    "the committed trusted root must be a Sigstore trusted root"
-                );
+                let mut lines = 0;
+                for line in root.lines().filter(|line| !line.trim().is_empty()) {
+                    lines += 1;
+                    let value = strict_json(line).expect("the trusted root is JSONL");
+                    let members = object(&value, "sigstore trusted root").unwrap();
+                    let media_type = text(&members["mediaType"], "trusted root mediaType").unwrap();
+                    assert!(
+                        media_type == "application/vnd.dev.sigstore.trustedroot+json"
+                            || media_type
+                                .starts_with("application/vnd.dev.sigstore.trustedroot+json;"),
+                        "each trusted root line must be a Sigstore trusted root"
+                    );
+                    let has_material = [
+                        "tlogs",
+                        "certificateAuthorities",
+                        "ctlogs",
+                        "timestampAuthorities",
+                    ]
+                    .iter()
+                    .any(|key| {
+                        members
+                            .get(*key)
+                            .and_then(|value| value.as_array())
+                            .map(|items| !items.is_empty())
+                            .unwrap_or(false)
+                    });
+                    assert!(
+                        has_material,
+                        "each trusted root line must carry trust material"
+                    );
+                }
+                assert!(lines > 0, "the committed trusted root must not be empty");
                 for archive in pin.archives.values() {
                     let (bundle, _) = archive
                         .bundle

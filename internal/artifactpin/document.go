@@ -343,8 +343,8 @@ const GHReason = "cli/cli publishes no detached OpenPGP signature or standalone 
 	"equals the committed digest, and its bytes are committed so an upstream rewrite is " +
 	"visible; ordinary builds do not fetch it, because the bundle proves more. The Sigstore " +
 	"trusted root is committed and pinned by digest and passed to every gh attestation " +
-	"verify as --custom-trusted-root, so verification is hermetic and never refreshes trust " +
-	"material over the network."
+	"verify of the GitHub CLI artifact as --custom-trusted-root, so that verification is " +
+	"hermetic and never refreshes trust material over the network."
 
 // GHEvidence is where a reviewer can re-read the GitHub CLI's provenance.
 func GHEvidence(version Version) []string {

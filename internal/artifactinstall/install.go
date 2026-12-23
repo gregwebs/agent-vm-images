@@ -400,7 +400,7 @@ func verifyAttestation(authentication *artifactpin.Sigstore, archive, bundle, tr
 // needed and gh does not refresh trust material over the network.
 func verifierEnvironment() []string {
 	dropped := map[string]bool{"GH_TOKEN": true, "GITHUB_TOKEN": true,
-		"GH_ENTERPRISE_TOKEN": true, "GH_HOST": true}
+		"GH_ENTERPRISE_TOKEN": true, "GH_HOST": true, "GH_CONFIG_DIR": true}
 	environment := make([]string, 0, len(os.Environ())+1)
 	home := false
 	for _, entry := range os.Environ() {

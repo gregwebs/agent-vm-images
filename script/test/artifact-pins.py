@@ -378,6 +378,10 @@ def gh_archive(prefix: str, report: Path) -> bytes:
     assert the pinned policy was passed and that failure fails closed."""
     body = f'''#!/bin/sh
 echo "$@" >> "{report}"
+if [ -n "${{GH_TOKEN:-}}${{GITHUB_TOKEN:-}}${{GH_ENTERPRISE_TOKEN:-}}${{GH_HOST:-}}${{GH_CONFIG_DIR:-}}" ]; then
+  echo "credentials reached the verifier" >&2
+  exit 1
+fi
 trusted=""
 previous=""
 for arg in "$@"; do
@@ -508,10 +512,13 @@ class Fixture:
         for path in self.bundle.values():
             path.write_text('{"fixture":"attestation bundle"}\n')
         self.trusted_root = self.artifacts / 'gh-trusted-root.jsonl'
-        self.trusted_root_bytes = (json.dumps({
-            'mediaType': 'application/vnd.dev.sigstore.trustedroot+json;version=0.1',
-            'tlogs': [],
-        }) + '\n').encode()
+        media_type = 'application/vnd.dev.sigstore.trustedroot+json;version=0.1'
+        self.trusted_root_bytes = b''.join(
+            (json.dumps({
+                'mediaType': media_type,
+                'certificateAuthorities': [{'subject': {'commonName': 'fixture'}}],
+            }) + '\n').encode()
+            for _ in range(2))
         self.trusted_root.write_bytes(self.trusted_root_bytes)
         self.write_pins()
 
@@ -925,22 +932,62 @@ def case_trusted_root(work: Path, fixture: Fixture) -> None:
     root.mkdir()
     expect_refusal('a changed committed trusted root is refused before extraction',
                    install(fixture, 'gh', 'amd64', root), 'gh-trusted-root.jsonl', root, fixture)
-    fixture.trusted_root.write_bytes(b'{"mediaType":"not-sigstore"}\n')
-    def digest_malformed(pin):
-        auth = pin['authentication']
-        auth['trusted_root']['sha256'] = sha256(fixture.trusted_root.read_bytes())
-    fixture.write_gh(digest_malformed)
+    def rewrite_root(raw: bytes) -> None:
+        fixture.trusted_root.write_bytes(raw)
+        def digest_updated(pin):
+            pin['authentication']['trusted_root']['sha256'] = sha256(raw)
+        fixture.write_gh(digest_updated)
+
+    rewrite_root(b'{"mediaType":"not-sigstore"}\n')
     root = work / 'trusted-root-malformed'
     root.mkdir()
     expect_refusal('a malformed trusted root is refused before extraction',
                    install(fixture, 'gh', 'amd64', root), 'trustedroot mediaType', root, fixture)
+
+    rewrite_root((json.dumps({
+        'mediaType': 'application/vnd.dev.sigstore.trustedroot+json;version=0.1',
+        'tlogs': [],
+    }) + '\n').encode())
+    root = work / 'trusted-root-empty'
+    root.mkdir()
+    expect_refusal('an empty trusted root is refused before extraction',
+                   install(fixture, 'gh', 'amd64', root), 'no trust material', root, fixture)
+
+    good_line = fixture.trusted_root_bytes.splitlines()[0] + b'\n'
+    rewrite_root(good_line + b'{"mediaType":"application/other","certificateAuthorities":[{}]}\n')
+    root = work / 'trusted-root-bad-line'
+    root.mkdir()
+    expect_refusal('a bad later trusted root line is refused before extraction',
+                   install(fixture, 'gh', 'amd64', root), 'trustedroot mediaType', root, fixture)
     fixture.restore()
+
+    fixture.trusted_root.unlink()
+    root = work / 'trusted-root-missing'
+    root.mkdir()
+    expect_refusal('a missing trusted root is refused before extraction',
+                   install(fixture, 'gh', 'amd64', root), 'missing or symlinked evidence', root, fixture)
+    fixture.restore()
+
+    saved_root = work / 'trusted-root-real.jsonl'
+    saved_root.write_bytes(fixture.trusted_root.read_bytes())
+    fixture.trusted_root.unlink()
+    fixture.trusted_root.symlink_to(saved_root)
+    root = work / 'trusted-root-symlink'
+    root.mkdir()
+    expect_refusal('a symlinked trusted root is refused before extraction',
+                   install(fixture, 'gh', 'amd64', root), 'missing or symlinked evidence', root, fixture)
+    fixture.trusted_root.unlink()
+    fixture.restore()
+
     root = work / 'trusted-root-offline'
     root.mkdir()
     offline = {'HTTP_PROXY': 'http://127.0.0.1:1', 'HTTPS_PROXY': 'http://127.0.0.1:1',
                'ALL_PROXY': 'http://127.0.0.1:1', 'http_proxy': 'http://127.0.0.1:1',
                'https_proxy': 'http://127.0.0.1:1', 'all_proxy': 'http://127.0.0.1:1',
-               'NO_PROXY': '', 'no_proxy': ''}
+               'NO_PROXY': '', 'no_proxy': '',
+               'GH_TOKEN': 'must-not-reach-verifier', 'GITHUB_TOKEN': 'must-not-reach-verifier',
+               'GH_ENTERPRISE_TOKEN': 'must-not-reach-verifier',
+               'GH_HOST': 'example.invalid', 'GH_CONFIG_DIR': '/nonexistent-config'}
     result = install(fixture, 'gh', 'amd64', root, environment=offline)
     if result.returncode != 0:
         fail('attestation verification receives the pinned trusted root offline',

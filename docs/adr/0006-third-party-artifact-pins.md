@@ -150,8 +150,8 @@ script/dev/pin-artifact.sh        the only writer of a pin (maintenance host, on
   use it; the authoritative verification remains the pin-time one, and the gate
   cross-checks the archive hash, the label and the committed bundle.
 - The Sigstore trusted root is a committed input,
-  `images/artifacts/gh-trusted-root.jsonl`, pinned by SHA-256 and passed to every
-  `gh attestation verify` as `--custom-trusted-root`. Verification is offline and
+  `images/artifacts/gh-trusted-root.jsonl`, pinned by SHA-256 and passed to each
+  GitHub CLI `gh attestation verify` as `--custom-trusted-root`. Verification is offline and
   hermetic: it reads only the committed bundle, trusted root and archive, and does
   not refresh trust material over the network. A missing, symlinked, malformed or
   mismatched root is refused before the archive is fetched.

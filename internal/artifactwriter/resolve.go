@@ -381,7 +381,7 @@ func (c *Client) ghBundle(ctx context.Context, filename, archivePath string,
 		"--signer-workflow", policy.SignerWorkflow,
 		"--cert-oidc-issuer", policy.CertOIDCIssuer,
 		"--deny-self-hosted-runners"}
-	verified, err := c.run(ctx, verifyArgv, work, nil)
+	verified, err := c.run(ctx, verifyArgv, work, c.verifierEnvironment())
 	if err != nil {
 		return nil, refuse("%s", err)
 	}

@@ -260,8 +260,8 @@ Egress this rule does not govern includes:
   verify-blob`, which carry their own transports. What bounds them is review of
   their diff, not this rule.
 
-**Resolved gap (#215).** `install-artifact` passes `--custom-trusted-root` to
-every `gh attestation verify` call, pointing at the committed
+**Resolved gap (#215).** `install-artifact` and the pin writer pass
+`--custom-trusted-root` to their `gh attestation verify` calls, pointing at the committed
 `images/artifacts/gh-trusted-root.jsonl` whose SHA-256 the gh pin records. The
 digest is verified before the archive is fetched and symlinks or malformed roots
 are refused, so verification is hermetic and reads only committed bytes; `gh`

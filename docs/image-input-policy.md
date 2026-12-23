@@ -236,8 +236,8 @@ is no fallback to apt, npm, a mirror or `latest`: an unreachable or changed inpu
 fails the build.
 
 The Sigstore trusted root is pinned: `images/artifacts/gh-trusted-root.jsonl` is
-committed, its SHA-256 is recorded in `images/artifacts/gh.json`, and every `gh
-attestation verify` receives it through `--custom-trusted-root`. Verification is
+committed, its SHA-256 is recorded in `images/artifacts/gh.json`, and each `gh
+attestation verify` of the GitHub CLI artifact receives it through `--custom-trusted-root`. Verification is
 offline and hermetic and never refreshes trust material over the network; a
 missing, symlinked, malformed or mismatched root refuses before the archive is
 fetched.
