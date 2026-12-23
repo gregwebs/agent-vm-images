@@ -135,6 +135,17 @@ func (c *Client) Check() int {
 				problems = append(problems, err.Error())
 			}
 		}
+		if pin.Authentication.Sigstore != nil {
+			trustedRoot := pin.Authentication.Sigstore.TrustedRoot
+			path, err := artifactpin.CheckEvidence(pin, trustedRoot.Path, trustedRoot.Digest)
+			if err != nil {
+				problems = append(problems, err.Error())
+			} else if raw, err := os.ReadFile(path); err != nil {
+				problems = append(problems, err.Error())
+			} else if err := artifactpin.ValidateTrustedRoot(raw, string(name)+": "+trustedRoot.Path.String()); err != nil {
+				problems = append(problems, err.Error())
+			}
+		}
 		for _, platform := range artifactpin.Platforms {
 			archive, err := pin.Archive(platform)
 			if err != nil {

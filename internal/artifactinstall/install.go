@@ -137,7 +137,11 @@ func Install(ctx context.Context, options Options) error {
 				return err
 			}
 		}
-		if err := verifyAttestation(authentication, archiveFile, bundle, verifier); err != nil {
+		trustedRoot, err := checkTrustedRootEvidence(pin, authentication.TrustedRoot)
+		if err != nil {
+			return err
+		}
+		if err := verifyAttestation(authentication, archiveFile, bundle, trustedRoot, verifier); err != nil {
 			return err
 		}
 		if options.Events != nil {
@@ -229,6 +233,9 @@ func checkEvidence(ctx context.Context, client *fetch.Client, pin artifactpin.Pi
 		if _, err := artifactpin.CheckEvidence(pin, archive.Bundle.Path, archive.Bundle.Digest); err != nil {
 			return err
 		}
+		if _, err := checkTrustedRootEvidence(pin, pin.Authentication.Sigstore.TrustedRoot); err != nil {
+			return err
+		}
 	case pin.Authentication.HashOnly != nil:
 		// No signature exists upstream: the build's only authority is the two
 		// committed channels, which must still agree with each other and the pin.
@@ -240,6 +247,24 @@ func checkEvidence(ctx context.Context, client *fetch.Client, pin artifactpin.Pi
 		}
 	}
 	return nil
+}
+
+// checkTrustedRootEvidence verifies the pinned Sigstore trusted root before any
+// archive byte is requested, refusing a missing, symlinked, mismatched or
+// malformed file.
+func checkTrustedRootEvidence(pin artifactpin.Pin, trustedRoot artifactpin.TrustedRoot) (string, error) {
+	path, err := artifactpin.CheckEvidence(pin, trustedRoot.Path, trustedRoot.Digest)
+	if err != nil {
+		return "", err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	if err := artifactpin.ValidateTrustedRoot(raw, string(pin.Name)+": "+trustedRoot.Path.String()); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 func checkKeyEvidence(pin artifactpin.Pin, authentication *artifactpin.OpenPGP) (string, error) {
@@ -345,9 +370,10 @@ func describeSigners(signers map[string]bool) string {
 
 // verifyAttestation binds the committed bundle to the committed archive with the
 // installed GitHub CLI, which is the only verifier that can read those bundles.
-func verifyAttestation(authentication *artifactpin.Sigstore, archive, bundle, verifier string) error {
+func verifyAttestation(authentication *artifactpin.Sigstore, archive, bundle, trustedRoot, verifier string) error {
 	policy := authentication.Policy
 	arguments := []string{"attestation", "verify", archive, "--bundle", bundle,
+		"--custom-trusted-root", trustedRoot,
 		"--repo", policy.Repository,
 		"--signer-workflow", policy.SignerWorkflow,
 		"--cert-oidc-issuer", policy.CertOIDCIssuer}
@@ -369,8 +395,9 @@ func verifyAttestation(authentication *artifactpin.Sigstore, archive, bundle, ve
 	return nil
 }
 
-// verifierEnvironment drops every credential: --bundle reads only the committed
-// bytes, so the token variables are removed rather than trusted.
+// verifierEnvironment drops every credential: verification reads the committed
+// bundle and the pinned trusted root (--custom-trusted-root), so no token is
+// needed and gh does not refresh trust material over the network.
 func verifierEnvironment() []string {
 	dropped := map[string]bool{"GH_TOKEN": true, "GITHUB_TOKEN": true,
 		"GH_ENTERPRISE_TOKEN": true, "GH_HOST": true}

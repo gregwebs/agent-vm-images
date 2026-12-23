@@ -134,10 +134,14 @@ func TestRenderProducesALoadablePin(t *testing.T) {
 		Sigstore: &Sigstore{
 			ChecksumsURL:    ChecksumsURL(GH, version),
 			ChecksumsDigest: Digest(hexOf('e')),
-			Policy:          GHPolicy,
-			VerifiedOn:      "2026-01-02",
-			Evidence:        GHEvidence(version),
-			Reason:          GHReason,
+			TrustedRoot: TrustedRoot{
+				Path:   GHTrustedRoot,
+				Digest: Digest(hexOf('f')),
+			},
+			Policy:     GHPolicy,
+			VerifiedOn: "2026-01-02",
+			Evidence:   GHEvidence(version),
+			Reason:     GHReason,
 		},
 	}
 	raw, err := Render(GH, version, review)

@@ -260,12 +260,14 @@ Egress this rule does not govern includes:
   verify-blob`, which carry their own transports. What bounds them is review of
   their diff, not this rule.
 
-**Known gap.** `install-artifact` runs `gh attestation verify --bundle` without
-`--custom-trusted-root`, so `gh` refreshes the Sigstore trusted root over its own
-transport: a build-time fetch from URLs no pin names, outside `internal/fetch`.
-The build is therefore not hermetic in that step, and `install.go`'s comment that
-`--bundle` reads only the committed bytes is wrong. Pinning a trusted root and
-passing it explicitly is [#215](https://github.com/gregwebs/agent-vm-images/issues/215).
+**Resolved gap (#215).** `install-artifact` passes `--custom-trusted-root` to
+every `gh attestation verify` call, pointing at the committed
+`images/artifacts/gh-trusted-root.jsonl` whose SHA-256 the gh pin records. The
+digest is verified before the archive is fetched and symlinks or malformed roots
+are refused, so verification is hermetic and reads only committed bytes; `gh`
+does not refresh the Sigstore trusted root over the network. The pin writer
+validates and hashes the same committed root and passes it on its pin-time
+verification.
 
 **Order.**
 

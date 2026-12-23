@@ -199,7 +199,7 @@ are:
 | Artifact | Selected | Committed identity | Evidence |
 |---|---|---|---|
 | Node (major 22, bundled npm/npx/corepack) | `22.23.4` | `images/artifacts/node.json`: `linux/amd64` and `linux/arm64` archive URLs plus SHA-256 | detached OpenPGP signature over `SHASUMS256.txt` against the committed release key and fingerprint |
-| GitHub CLI | `2.103.2` | `images/artifacts/gh.json`: both archives, plus a committed Sigstore bundle per architecture | Sigstore attestation with an explicit repository, signer workflow, OIDC issuer and hosted-runner policy |
+| GitHub CLI | `2.103.2` | `images/artifacts/gh.json`: both archives, a committed Sigstore bundle per architecture, and the committed Sigstore trusted root `images/artifacts/gh-trusted-root.jsonl` pinned by SHA-256 | Sigstore attestation with an explicit repository, signer workflow, OIDC issuer and hosted-runner policy, verified offline against the pinned trusted root |
 
 What an ordinary build proves: the pin parses and names both supported
 architectures; its URL must be *exactly* the computed
@@ -208,8 +208,10 @@ segment or a query string is refused); the archive it downloads hashes to the
 committed digest; for Node the signed manifest line matches that digest before the
 archive is fetched, the signature verifies against the committed key and
 fingerprint, and the archive's bundled npm equals the version the pin records; for
-the GitHub CLI the committed bundle verifies the archive with the pinned policy
-*before* publication, with the verifier taken from the staged tree; nothing is
+the GitHub CLI the pinned trusted-root digest is checked before the archive is
+fetched, then the committed bundle verifies the archive with the pinned policy
+and `--custom-trusted-root` against the committed trusted root *before*
+publication, with the verifier taken from the staged tree; nothing is
 extracted until every member has been preflighted, every link chain resolved and
 every destination ancestor checked; nothing is published outside the declared
 payload, a conflict anywhere in the payload is found before the first write, and a
@@ -233,9 +235,12 @@ pin-time one recorded in the pin, because `gh` is the artifact it verifies. Ther
 is no fallback to apt, npm, a mirror or `latest`: an unreachable or changed input
 fails the build.
 
-The Sigstore trusted root is fetched through Sigstore's TUF channel at verify
-time. It is live trust material rather than a pinned input, so a build without
-network fails closed instead of skipping the check.
+The Sigstore trusted root is pinned: `images/artifacts/gh-trusted-root.jsonl` is
+committed, its SHA-256 is recorded in `images/artifacts/gh.json`, and every `gh
+attestation verify` receives it through `--custom-trusted-root`. Verification is
+offline and hermetic and never refreshes trust material over the network; a
+missing, symlinked, malformed or mismatched root refuses before the archive is
+fetched.
 
 ## Codex standalone payloads
 
@@ -846,9 +851,10 @@ script/dev/pin-artifact.sh --check      # re-verify what is committed
 
 It resolves that exact `X.Y.Z` for `linux/amd64` and `linux/arm64`, verifies every
 piece of evidence (Node: the signature against `--key`, default the committed
-release key; GitHub CLI: `gh attestation download` plus `gh attestation verify`
-with the pinned policy, which needs the maintainer's `gh` login), and only then
-publishes the pin, the bundles and the label as one transaction. Statuses match
+release key; GitHub CLI: validates the committed trusted root, then runs `gh
+attestation download` plus `gh attestation verify` with the pinned policy and
+`--custom-trusted-root`, using the maintainer's `gh` login for the download), and
+only then publishes the pin, the bundles and the label as one transaction. Statuses match
 the other maintenance tools: `0` published or unchanged, `1` failed with the
 sources unchanged or fully restored, `2` usage, `3` undecided or incomplete
 recovery (the work directory is retained and printed). It refuses

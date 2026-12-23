@@ -276,6 +276,23 @@ func bundledNPM(archive []byte, filename string) (artifactpin.Version, error) {
 // with the policy the pin records.
 func (c *Client) resolveGH(ctx context.Context, version artifactpin.Version, work string,
 	archives map[artifactpin.Platform]artifactpin.Archive) (*artifactpin.Sigstore, []publication.Staged, error) {
+	trustedRootPath := filepath.Join(c.Env.Artifacts, string(artifactpin.GHTrustedRoot))
+	info, err := os.Lstat(trustedRootPath)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, nil, refuse("the committed Sigstore trusted root at %s is missing or not a regular file",
+			trustedRootPath)
+	}
+	trustedRootRaw, err := os.ReadFile(trustedRootPath)
+	if err != nil {
+		return nil, nil, refuse("cannot read the committed Sigstore trusted root: %s", err)
+	}
+	if err := artifactpin.ValidateTrustedRoot(trustedRootRaw, "gh: "+string(artifactpin.GHTrustedRoot)); err != nil {
+		return nil, nil, err
+	}
+	trustedRoot := artifactpin.TrustedRoot{
+		Path:   artifactpin.GHTrustedRoot,
+		Digest: artifactpin.Sum256(trustedRootRaw),
+	}
 	checksumsURL := artifactpin.ChecksumsURL(artifactpin.GH, version)
 	var checksums []byte
 	bundles := []publication.Staged{}
@@ -304,7 +321,7 @@ func (c *Client) resolveGH(ctx context.Context, version artifactpin.Version, wor
 		if err := os.WriteFile(archivePath, archive, 0o600); err != nil {
 			return nil, nil, refuse("%s", err)
 		}
-		bundle, err := c.ghBundle(ctx, filename, archivePath, digest, work)
+		bundle, err := c.ghBundle(ctx, filename, archivePath, digest, trustedRootPath, work)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -328,6 +345,7 @@ func (c *Client) resolveGH(ctx context.Context, version artifactpin.Version, wor
 	sigstore := &artifactpin.Sigstore{
 		ChecksumsURL:    checksumsURL,
 		ChecksumsDigest: artifactpin.Sum256(checksums),
+		TrustedRoot:     trustedRoot,
 		Policy:          artifactpin.GHPolicy,
 		VerifiedOn:      c.Now().UTC().Format("2006-01-02"),
 		Evidence:        artifactpin.GHEvidence(version),
@@ -337,10 +355,11 @@ func (c *Client) resolveGH(ctx context.Context, version artifactpin.Version, wor
 }
 
 // ghBundle downloads the Sigstore bundle for one archive and verifies it with the
-// policy the pin will record. `--bundle` needs no token; the download is the only
-// step that uses the maintainer's `gh` credentials.
+// policy the pin will record against the committed trusted root. `--bundle`
+// needs no token and verification is offline; the download is the only step that
+// uses the maintainer's `gh` credentials.
 func (c *Client) ghBundle(ctx context.Context, filename, archivePath string,
-	digest artifactpin.Digest, work string) ([]byte, error) {
+	digest artifactpin.Digest, trustedRootPath, work string) ([]byte, error) {
 	downloadArgv := []string{"gh", "attestation", "download", archivePath,
 		"--repo", artifactpin.GHPolicy.Repository}
 	downloaded, err := c.run(ctx, downloadArgv, work, nil)
@@ -357,6 +376,7 @@ func (c *Client) ghBundle(ctx context.Context, filename, archivePath string,
 	}
 	policy := artifactpin.GHPolicy
 	verifyArgv := []string{"gh", "attestation", "verify", archivePath, "--bundle", bundlePath,
+		"--custom-trusted-root", trustedRootPath,
 		"--repo", policy.Repository,
 		"--signer-workflow", policy.SignerWorkflow,
 		"--cert-oidc-issuer", policy.CertOIDCIssuer,
