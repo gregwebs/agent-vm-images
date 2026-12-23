@@ -338,6 +338,7 @@ make_claude() {
     {
         head -n 1 "$GATE_BIN.body"
         printf 'printf "ran\\n" >>%q\n' "$CASE/executed"
+        printf '# DISABLE_AUTOUPDATER\n'
         tail -n +2 "$GATE_BIN.body"
     } >"$GATE_BIN"
     rm -f "$GATE_BIN.body"
@@ -353,22 +354,28 @@ write_payload() {
 }
 
 run_gate() {
+    local gate_env=(
+        env -i
+        "PATH=$GPGBIN:$CASE/wrapper:$CASE/prefix/.local/bin:$TIMEOUT_DIR:/usr/bin:/bin"
+        "AGENT_VM_CONTRACT_DIR=$CONTRACT"
+        "AGENT_VM_CLAUDE_PREFIX=$CASE/prefix"
+        "AGENT_VM_CLAUDE_WRAPPER=$CASE/wrapper/claude"
+        "AGENT_VM_CLAUDE_BIN=$GATE_LAUNCHER"
+        "AGENT_VM_CLAUDE_SEED_DIR=$CASE/no-seed"
+        "AGENT_VM_CLAUDE_STATE_DIR=$CASE/no-state/claude"
+        "AGENT_VM_CLAUDE_SOURCE_DIR=$CASE/source"
+        "AGENT_VM_CLAUDE_EXPECTED_OWNER=$(id -u):$(id -g)"
+        "AGENT_VM_INSTALL_STATUS_DIR=$CASE/status"
+        "AGENT_VM_VERSION_CLAUDE=${WANT-}"
+    )
+    # The missing-switch case must omit the variable, not pass it empty.
+    if [ -n "${GATE_DISABLE_AUTOUPDATER+x}" ]; then
+        gate_env+=("DISABLE_AUTOUPDATER=$GATE_DISABLE_AUTOUPDATER")
+    elif [ -z "${GATE_OMIT_DISABLE_AUTOUPDATER+x}" ]; then
+        gate_env+=("DISABLE_AUTOUPDATER=1")
+    fi
     set +e
-    RUN_OUTPUT="$(
-        env -i \
-            "PATH=$GPGBIN:$CASE/wrapper:$CASE/prefix/.local/bin:$TIMEOUT_DIR:/usr/bin:/bin" \
-            "AGENT_VM_CONTRACT_DIR=$CONTRACT" \
-            "AGENT_VM_CLAUDE_PREFIX=$CASE/prefix" \
-            "AGENT_VM_CLAUDE_WRAPPER=$CASE/wrapper/claude" \
-            "AGENT_VM_CLAUDE_BIN=$GATE_LAUNCHER" \
-            "AGENT_VM_CLAUDE_SEED_DIR=$CASE/no-seed" \
-            "AGENT_VM_CLAUDE_STATE_DIR=$CASE/no-state/claude" \
-            "AGENT_VM_CLAUDE_SOURCE_DIR=$CASE/source" \
-            "AGENT_VM_CLAUDE_EXPECTED_OWNER=$(id -u):$(id -g)" \
-            "AGENT_VM_INSTALL_STATUS_DIR=$CASE/status" \
-            "AGENT_VM_VERSION_CLAUDE=${WANT-}" \
-            sh "$VERIFY" 2>&1
-    )"
+    RUN_OUTPUT="$("${gate_env[@]}" sh "$VERIFY" 2>&1)"
     RUN_STATUS=$?
     set -e
 }
@@ -483,6 +490,22 @@ run_gate
 [[ ! -e "$CASE/executed" ]] || fail "a changed payload must not be executed"
 assert_contains "$RUN_OUTPUT" "does not match the pinned"
 
+# A payload that no longer contains DISABLE_AUTOUPDATER anywhere must fail:
+# the env check alone would stay green.
+WANT=2.1.286
+new_gate_case payload-switch-marker-missing
+cat >"$GATE_BIN" <<SH
+#!/bin/sh
+printf 'ran\n' >"$CASE/executed"
+printf '2.1.286 (Claude Code)\n'
+SH
+chmod 0755 "$GATE_BIN"
+seal_gate
+run_gate
+[[ $RUN_STATUS -ne 0 ]] || fail "a payload without the DISABLE_AUTOUPDATER marker must fail"
+[[ ! -e "$CASE/executed" ]] || fail "the gate ran a payload without the switch marker"
+assert_contains "$RUN_OUTPUT" "no longer names"
+
 WANT=2.1.286
 new_gate_case launcher-relative
 make_claude <<'SH'
@@ -523,6 +546,34 @@ SH
 printf '{"installMethod": "native", "autoUpdates": true}\n' >"$CASE/prefix/.claude.json"
 run_gate
 [[ $RUN_STATUS -ne 0 ]] || fail "autoUpdates true must fail"
+
+# Background auto-update is disabled by the image ENV (ADR 0013).
+WANT=2.1.286
+new_gate_case self-update-switch
+make_claude <<'SH'
+#!/bin/sh
+printf '2.1.286 (Claude Code)\n'
+SH
+unset GATE_DISABLE_AUTOUPDATER
+GATE_OMIT_DISABLE_AUTOUPDATER=1
+run_gate
+unset GATE_OMIT_DISABLE_AUTOUPDATER
+[[ $RUN_STATUS -ne 0 ]] || fail "a missing DISABLE_AUTOUPDATER switch must fail"
+[[ ! -e "$CASE/executed" ]] || fail "the gate ran the binary without the switch"
+assert_contains "$RUN_OUTPUT" "is not set to 1"
+
+WANT=2.1.286
+new_gate_case self-update-switch-zero
+make_claude <<'SH'
+#!/bin/sh
+printf '2.1.286 (Claude Code)\n'
+SH
+GATE_DISABLE_AUTOUPDATER=0
+run_gate
+unset GATE_DISABLE_AUTOUPDATER
+[[ $RUN_STATUS -ne 0 ]] || fail "DISABLE_AUTOUPDATER=0 must fail"
+[[ ! -e "$CASE/executed" ]] || fail "the gate ran the binary with DISABLE_AUTOUPDATER=0"
+assert_contains "$RUN_OUTPUT" "is not set to 1"
 
 WANT=2.1.286
 new_gate_case install-method

@@ -366,8 +366,8 @@ EOS
         claude)
             # The version report is not the payload proof: the audit also records
             # where the launcher points, which versions are installed, the pinned
-            # executable's own digest, mode and owner, and the native state that
-            # keeps updates off. jq is the image's own tool (no inline Python).
+            # executable's own digest, mode and owner, and the required native
+            # state fields. jq is the image's own tool (no inline Python).
             cat <<'EOS'
 printf '=== RUN ===\n'
 timeout --kill-after=5s 60 claude --version >/tmp/o 2>/tmp/e
@@ -385,6 +385,7 @@ printf 'versions=%s\n' "$(ls -A /opt/agent/.local/share/claude/versions | tr '\n
 printf 'payload_sha256=%s\n' "$(sha256sum "$launcher" | cut -d' ' -f1)"
 printf 'payload=%s\n' "$(stat -c '%a %u:%g' "$launcher")"
 printf 'native=%s\n' "$(jq -r '[(.installMethod // "missing"), (.autoUpdates | tostring)] | join(" ")' /opt/agent/.claude.json)"
+printf 'autoupdate=%s\n' "${DISABLE_AUTOUPDATER:-unset}"
 printf '=== STATUS ===\n'
 printf 'status_b64=%s\n' "$(b64file /opt/agent-vm/install-status/claude)"
 EOS
@@ -696,9 +697,9 @@ claude_expected_sha() { # $1 = manifest token
 
 # check_claude_shape OUTPUT VERSION -- the payload shape the native step leaves.
 # The launcher, the single installed version, the pinned digest, mode and owner
-# as root, and `installMethod: native` with `autoUpdates: false` are each
-# checked: a version report is compatible with a replaced payload, a retargeted
-# launcher and updates turned back on.
+# as root, `installMethod: native` with `autoUpdates: false`, and the runtime
+# DISABLE_AUTOUPDATER switch are each checked: a version report is compatible
+# with a replaced payload, a retargeted launcher and updates turned back on.
 check_claude_shape() { # $1 output, $2 version
     local out="$1" version="$2" got token expected digest
     got="$(kv "$out" arch)"
@@ -733,6 +734,9 @@ check_claude_shape() { # $1 output, $2 version
     got="$(kv "$out" native)"
     [ "$got" = 'native false' ] ||
         { printf 'claude native state is %s, want "native false"' "${got:-missing}"; return 1; }
+    got="$(kv "$out" autoupdate)"
+    [ "$got" = 1 ] ||
+        { printf 'DISABLE_AUTOUPDATER is %s, want 1' "${got:-missing}"; return 1; }
     return 0
 }
 
@@ -1049,7 +1053,7 @@ stderr_b64=$(printf '' | blob)" >/dev/null ||
         echo 'self-test: cannot read the committed claude digest' >&2
         return 1
     }
-    claude_wire=$(printf 'arch=%s\nlauncher=/opt/agent/.local/share/claude/versions/%s\nversions=%s \npayload_sha256=%s\npayload=755 0:0\nnative=native false\n' \
+    claude_wire=$(printf 'arch=%s\nlauncher=/opt/agent/.local/share/claude/versions/%s\nversions=%s \npayload_sha256=%s\npayload=755 0:0\nnative=native false\nautoupdate=1\n' \
         "$([ "$claude_token" = linux-arm64 ] && echo aarch64 || echo x86_64)" \
         "$DEFAULT_CLAUDE" "$DEFAULT_CLAUDE" "$claude_sha")
     check_claude_shape "$claude_wire" "$DEFAULT_CLAUDE" >/dev/null ||
@@ -1064,6 +1068,9 @@ stderr_b64=$(printf '' | blob)" >/dev/null ||
         "$(printf '%s\n' "$claude_wire" | sed 's/^payload=.*/payload=755 1000:1000/')" \
         "$(printf '%s\n' "$claude_wire" | sed 's/^native=.*/native=native true/')" \
         "$(printf '%s\n' "$claude_wire" | sed 's/^native=.*/native=npm false/')" \
+        "$(printf '%s\n' "$claude_wire" | sed 's/^autoupdate=.*/autoupdate=unset/')" \
+        "$(printf '%s\n' "$claude_wire" | sed 's/^autoupdate=.*/autoupdate=0/')" \
+        "$(printf '%s\n' "$claude_wire" | grep -v '^autoupdate=')" \
         "$(printf '%s\n' "$claude_wire" | sed 's/^arch=.*/arch=riscv64/')" \
         "$(printf '%s\n' "$claude_wire" | grep -v '^versions=')"; do
         reason="$(check_claude_shape "$claude_bad" "$DEFAULT_CLAUDE")" &&
@@ -2109,7 +2116,7 @@ oracle_wiring_self_test() {
     WIRE=$(printf '%s\n' "$agy_wire" | sed "s/^report_b64=.*/report_b64=$(printf '%s' "$DEFAULT_AGY" | blob)/")
     if ( audit_image img agy ) >/dev/null 2>&1; then fail 'agy report without a final newline accepted'; fi
     local claude_healthy
-    claude_healthy=$(printf 'rc0=0\nt5rc=0\nreport_b64=%s\nstderr_b64=%s\narch=%s\nlauncher=/opt/agent/.local/share/claude/versions/%s\nversions=%s \npayload_sha256=%s\npayload=755 0:0\nnative=native false\nstatus_b64=%s\n' \
+    claude_healthy=$(printf 'rc0=0\nt5rc=0\nreport_b64=%s\nstderr_b64=%s\narch=%s\nlauncher=/opt/agent/.local/share/claude/versions/%s\nversions=%s \npayload_sha256=%s\npayload=755 0:0\nnative=native false\nautoupdate=1\nstatus_b64=%s\n' \
         "$(printf '%s (Claude Code)\n' "$DEFAULT_CLAUDE" | blob)" "$(printf '' | blob)" \
         "$([ "$claude_token" = linux-arm64 ] && echo aarch64 || echo x86_64)" \
         "$DEFAULT_CLAUDE" "$DEFAULT_CLAUDE" "$claude_sha" "$(sblob installed)")
@@ -2121,6 +2128,8 @@ oracle_wiring_self_test() {
     if ( audit_image img claude ) >/dev/null 2>&1; then fail 'claude extra-version wire accepted'; fi
     WIRE=$(printf '%s\n' "$claude_healthy" | sed 's/^native=.*/native=native true/')
     if ( audit_image img claude ) >/dev/null 2>&1; then fail 'claude autoUpdates wire accepted'; fi
+    WIRE=$(printf '%s\n' "$claude_healthy" | sed 's/^autoupdate=1/autoupdate=unset/')
+    if ( audit_image img claude ) >/dev/null 2>&1; then fail 'claude self-update switch wire accepted'; fi
     WIRE=$healthy
     # shellcheck disable=SC2030,SC2031 # mutation intentionally confined to child
     if ( EXPECTED=$(printf '%s\n' "$EXPECTED" | sed 's/^codex=.*/codex=rust-v0.0.1/'); audit_image img codex ) >/dev/null 2>&1; then fail 'ignored explicit selection accepted'; fi

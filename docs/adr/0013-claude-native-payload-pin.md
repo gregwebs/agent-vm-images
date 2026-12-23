@@ -263,3 +263,36 @@ closure and who writes it, per [0017](0017-go-programs.md).
   keys and ELF blobs come from that package, reached by the three shell suites through
   `script/dev/avm-test.sh` (`keygen`, `elf`, `closure`, `two-primaries`,
   `write-fixture --tool claude`).
+
+## Auto-update switch (2026-12-23)
+
+Claude Code 2.1.333 native installs write `autoUpdatesProtectedForNative: true`;
+the updater ignores `autoUpdates: false` in that protected form. An unprotected
+`autoUpdates: false` is migrated to `settings.json` `env.DISABLE_AUTOUPDATER`
+instead. The native-state gate requires `installMethod: native` and
+`autoUpdates: false` because the offline setup leaves them, but it does not
+require the protected flag. At runtime the guest's Claude never reads
+`/opt/agent/.claude.json`: the guest's `/root/.claude.json` links to
+`/agent-vm-state/claude.json`, and the guest state file lacks `autoUpdates`. The
+image therefore sets `ENV DISABLE_AUTOUPDATER=1`.
+
+The switch disables the background auto-updater, not an explicit `claude
+update`, which still runs and attempts an install. It also stops plugin
+auto-updates: the wrapper seeds the four LSP plugins into state only when
+`/agent-vm-state/claude/plugins` is absent, so they stay at the version first
+seeded into guest state and a rebuilt image does not refresh that state. Their
+build-time versions are unpinned (#101). The image accepts this behavior;
+setting `FORCE_AUTOUPDATE_PLUGINS=1` would re-enable plugin updates.
+
+Ownership is not a barrier: guest processes run as root. The image's
+`agent.claude` network label excludes the updater's `downloads.claude.ai` host,
+so without the switch the guest's update attempt fails and reports
+`Auto-update failed · Run claude doctor`. If that host were allowed, an update
+would only add an unreviewed copy under guest HOME; `/opt/agent` and the
+wrapper's target stay the reviewed payload.
+
+`verify-claude.sh` requires the switch in the build environment and checks that
+the installed payload still contains the name `DISABLE_AUTOUPDATER`. That catches
+a release that removes the name everywhere, but it does not prove the updater
+reads it. The standard image runtime audit checks that a container started from
+the finished image has the switch.

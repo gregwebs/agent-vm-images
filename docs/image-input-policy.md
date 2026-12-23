@@ -444,6 +444,16 @@ afterwards. A future release that insists on downloading fails the build. A
 failure after placement is exit 1 — hard in every soft-fail mode — and the
 soft-fail cleanup still names only its two original targets, never `versions/`.
 
+**Background auto-update disabled.** The image sets `ENV DISABLE_AUTOUPDATER=1`.
+`verify-claude.sh` requires that value in the build environment and checks that
+the installed payload still contains the name `DISABLE_AUTOUPDATER`, and the
+standard image runtime audit checks that a container started from the finished
+image has it. The native layout keeps
+`installMethod: native` and `autoUpdates: false` in `/opt/agent/.claude.json` for
+the native-state gate. The cause, the limited scope of the switch (an explicit
+`claude update` still runs) and its plugin auto-update side effect are in
+[ADR 0013](adr/0013-claude-native-payload-pin.md).
+
 **Single-URL egress, no route learning.** A Claude build reaches exactly one
 endpoint: `https://downloads.claude.ai/claude-code-releases/<v>/<token>/claude`,
 HTTPS/443, `GET`, no query. The gate sets `https_only`, `deny_redirects`,

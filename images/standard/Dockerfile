@@ -255,6 +255,9 @@ LABEL org.agent-vm.network-requests.agent.claude="api.anthropic.com,mcp-proxy.an
 
 ENV PATH=/opt/agent/.local/bin:/opt/agent/.claude/local/bin:${PATH}
 
+# Disable background auto-update (explicit `claude update` still runs; ADR 0013).
+ENV DISABLE_AUTOUPDATER=1
+
 # The committed pin (pin.json, evidence, release key) travels in the tools/claude
 # mount; the hook, the vendor tree and the reader (recipe-contract, ADR 0017) keep
 # their own mounts.
