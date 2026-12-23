@@ -291,12 +291,36 @@ jobs:
       # replaces; state the requirement explicitly so a later pin either keeps it
       # or warns about an unknown input, on the only transport that carries the
       # staging archives and signed bundles from native to assemble.
+      # The brace pattern uses minimatch and matches only the two platform
+      # staging artifacts; it deliberately excludes the evidence artifacts
+      # (standard-<arch>-evidence-<run>-<attempt>), which assemble never reads
+      # and whose digest mismatch must not abort a release.
       - name: Download only this run/attempt staging artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: standard-*-${{ github.run_id }}-${{ github.run_attempt }}
+          pattern: standard-{amd64,arm64}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/platform
           digest-mismatch: error
+      - name: Assert exactly the two platform staging artifacts
+        env:
+          PLATFORM_ROOT: ${{ runner.temp }}/platform
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          if [ ! -d "$PLATFORM_ROOT" ]; then
+            echo "missing platform staging directory: $PLATFORM_ROOT" >&2
+            exit 1
+          fi
+          expected=$(printf '%s\n' \
+            "standard-amd64-$RUN_ID-$RUN_ATTEMPT" \
+            "standard-arm64-$RUN_ID-$RUN_ATTEMPT" | LC_ALL=C sort)
+          actual=$(find "$PLATFORM_ROOT" -mindepth 1 -maxdepth 1 -exec basename {} \; | LC_ALL=C sort)
+          if [ "$actual" != "$expected" ]; then
+            printf 'expected exactly these platform staging artifacts:\n%s\nfound:\n%s\n' \
+              "$expected" "$actual" >&2
+            exit 1
+          fi
       - name: Provision pinned publication tools
         run: bash script/release/install-ci-tools.sh
       - name: Owned assembly GHCR login
