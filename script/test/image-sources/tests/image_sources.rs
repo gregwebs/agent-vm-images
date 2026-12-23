@@ -12256,6 +12256,7 @@ const CLAUDE_VERIFY_COMMAND: &str = "sh /tmp/verify-claude.sh";
 const CLAUDE_WRAPPER_COPY: &str =
     "COPY --chmod=0755 tools/claude/claude.sh /opt/agent-vm/bin/claude";
 const CLAUDE_WRAPPER_ENV: &str = "ENV PATH=/opt/agent-vm/bin:${PATH}";
+const CLAUDE_AUTOUPDATE_ENV: &str = "ENV DISABLE_AUTOUPDATER=1";
 const CLAUDE_UNSET: &str =
     "unset $(env | sed -n 's/^\\(AGENT_VM_CLAUDE_[0-9A-Za-z_]*\\)=.*/\\1/p') &&";
 const PI_UNSET: &str = "unset $(env | sed -n 's/^\\(AGENT_VM_PI_[0-9A-Za-z_]*\\)=.*/\\1/p') &&";
@@ -12609,6 +12610,13 @@ fn check_claude_recipe(recipe: &str, pin: &ClaudePin) -> Result<(), String> {
     if recipe.matches(CLAUDE_WRAPPER_ENV).count() != 1 {
         return Err("the recipe must set ENV PATH=/opt/agent-vm/bin:${PATH} exactly once".into());
     }
+    let mut switches = instructions
+        .iter()
+        .filter_map(|instruction| instruction_operands(instruction, "ENV"))
+        .filter(|operands| operands.starts_with("DISABLE_AUTOUPDATER="));
+    if switches.next() != Some("DISABLE_AUTOUPDATER=1") || switches.next().is_some() {
+        return Err("exactly one ENV DISABLE_AUTOUPDATER=1 is required".into());
+    }
     let wrapper_copy_at = recipe
         .find(CLAUDE_WRAPPER_COPY)
         .ok_or("wrapper COPY missing")?;
@@ -12861,6 +12869,10 @@ fn claude_recipe_mutations_are_refused() {
         (
             "wrapper PATH ENV dropped",
             recipe.replacen(CLAUDE_WRAPPER_ENV, "# wrapper PATH ENV dropped", 1),
+        ),
+        (
+            "auto-update switch dropped",
+            recipe.replacen(CLAUDE_AUTOUPDATE_ENV, "# auto-update switch dropped", 1),
         ),
         ("wrapper PATH ENV moved after verify", {
             let (_, _, verify) = claude_runs(&recipe).unwrap();

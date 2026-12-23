@@ -100,11 +100,18 @@ Claude's install RUN verifies the committed closure and places the pinned
 executable; the native step then runs in its own `RUN --network=none`
 (`setup-claude.sh`), which re-verifies the placed bytes before executing them.
 Claude is verified immediately after that, before optional marketplace work. The
-verify RUN checks the payload digest, the launcher, the install mode and
-`.claude.json` (`installMethod: native`, `autoUpdates: false`) before it executes
-the binary, and the final certification re-runs the same gate after the optional
-plugin work. Marketplace add is bounded to 180s, each of four LSP installs
-to 120s, list to 60s, each with 10s kill escalation; optional command budget is
+verify RUN checks the payload digest, the launcher, the install mode,
+`.claude.json` (`installMethod: native`, `autoUpdates: false`), the build's
+`DISABLE_AUTOUPDATER=1` switch, and that the payload still contains the name
+`DISABLE_AUTOUPDATER` before it executes the binary. The mandatory final build
+gate re-runs the same verifier after the optional plugin work, and the
+standard-image runtime audit (`script/test/standard-image.sh`) checks that a
+container started from the finished image has the switch. The cause, the
+switch's limits (an explicit `claude update` still runs) and its plugin
+auto-update side effect are in
+[ADR 0013](../../docs/adr/0013-claude-native-payload-pin.md). Marketplace add is
+bounded to 180s, each of four LSP installs to 120s, list to 60s, each with 10s
+kill escalation; optional command budget is
 at most 13 minutes. Every nonzero logs operation/status explicitly. The stash
 under `/opt/agent-vm/claude-seed` remains readable outside HOME; optional download
 failure can leave no stash and the Claude agent wrapper's seed safely no-ops.

@@ -6,11 +6,12 @@
 # an `absent-transport CODE` record and no command. The gate accepts that degraded
 # state ONLY when the record is present; otherwise a missing command is a hard
 # failure regardless of AGENT_INSTALL_SOFT_FAIL. On a real install it first
-# re-verifies the committed payload, the native layout and the native state file
-# without executing anything, then runs a bounded, status-checked `claude
-# --version` (and the same check on the agent wrapper), requires the exact
-# `<version> (Claude Code)` report, audits T5, and only then records `installed`
-# (selection labels are not health).
+# re-verifies the committed payload, the native layout, the native state file and
+# that the payload still names the auto-update switch without executing
+# anything, then runs a bounded, status-checked `claude --version` (and the same
+# check on the agent wrapper), requires the exact `<version> (Claude Code)`
+# report, audits T5, and only then records `installed` (selection labels are not
+# health).
 set -eu
 
 CONTRACT="${AGENT_VM_CONTRACT_DIR:-/tmp/recipe-contract}"
@@ -20,8 +21,15 @@ prefix="${AGENT_VM_CLAUDE_PREFIX:-/opt/agent}"
 claude_bin="$prefix/.local/bin/claude"
 wrapper="${AGENT_VM_CLAUDE_WRAPPER:-/opt/agent-vm/bin/claude}"
 want="${AGENT_VM_VERSION_CLAUDE:?verify-claude.sh needs AGENT_VM_VERSION_CLAUDE}"
+payload="$prefix/.local/share/claude/versions/$want"
 status_dir="${AGENT_VM_INSTALL_STATUS_DIR:-/opt/agent-vm/install-status}"
 status="$status_dir/claude"
+
+# The image disables background self-update with DISABLE_AUTOUPDATER (ADR 0013).
+if [ "${DISABLE_AUTOUPDATER:-}" != 1 ]; then
+    echo "  claude: DISABLE_AUTOUPDATER is not set to 1 in the build environment" >&2
+    exit 1
+fi
 
 # The committed closure lives in the claude source directory. Production mounts it
 # beside this hook; the explicit seam is what keeps a hook-only mount from silently
@@ -74,6 +82,13 @@ if ! "$CONTRACT/recipe-contract" claude-pin installed --pin-dir "$pin_dir" \
     --version "$want" --platform "$platform" --prefix "$prefix" \
     --owner "$expected_owner"; then
     echo "  claude: the installed payload or layout does not match the committed pin" >&2
+    exit 1
+fi
+# A release that removes every mention of the switch would leave the build ENV
+# inert while the env check above stayed green. Refuse a payload that no longer
+# names it; this does not prove the updater reads it.
+if ! LC_ALL=C grep -qF DISABLE_AUTOUPDATER "$payload"; then
+    echo "  claude: the installed payload no longer names DISABLE_AUTOUPDATER -- refusing the payload" >&2
     exit 1
 fi
 if ! "$CONTRACT/recipe-contract" claude-pin native-state --prefix "$prefix"; then
