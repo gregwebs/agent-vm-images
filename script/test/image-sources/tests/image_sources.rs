@@ -6565,7 +6565,10 @@ fn artifact_pins_select_exact_identities_for_both_platforms() {
                 assert_eq!(trusted_root_path, GH_TRUSTED_ROOT);
                 assert!(is_lower_hex(trusted_root_digest, 64));
                 let root = read_text(&format!("images/artifacts/{trusted_root_path}"));
-                let first = root.lines().next().expect("the trusted root has a JSON line");
+                let first = root
+                    .lines()
+                    .next()
+                    .expect("the trusted root has a JSON line");
                 let value = strict_json(first).expect("the trusted root is JSONL");
                 let members = object(&value, "sigstore trusted root").unwrap();
                 assert!(
@@ -6816,7 +6819,8 @@ fn artifact_pin_mutations_are_refused() {
             ));
             let trusted_root_digest = match &pin.authentication {
                 ArtifactAuthentication::Sigstore {
-                    trusted_root_digest, ..
+                    trusted_root_digest,
+                    ..
                 } => trusted_root_digest.clone(),
                 _ => panic!("gh pins a trusted root"),
             };
