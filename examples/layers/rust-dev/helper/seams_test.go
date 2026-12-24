@@ -104,14 +104,14 @@ func TestFixtureBuildHonoursOnlyTheReviewedTrust(t *testing.T) {
 	// before the verb and after it.
 	for _, flag := range []string{"--fixture-upstream", "--fixture-bootstrap-exec"} {
 		output, status = runBinary(t, shippedPath, flag, "/tmp", "install", committed,
-			"--arch", "amd64", "--expect-channel", "1.98.1", "--rustup-home",
+			"--arch", "amd64", "--expect-channel", "1.100.1", "--rustup-home",
 			filepath.Join(t.TempDir(), "r"), "--cargo-home", filepath.Join(t.TempDir(), "c"))
 		if status != 1 || !strings.Contains(output, "usage: "+usageText) ||
 			strings.Contains(output, "fixture-") {
 			t.Fatalf("shipped %s before the verb: status %d:\n%s", flag, status, output)
 		}
 		output, status = runBinary(t, shippedPath, "install", committed, "--arch", "amd64",
-			"--expect-channel", "1.98.1", "--rustup-home", filepath.Join(t.TempDir(), "r"),
+			"--expect-channel", "1.100.1", "--rustup-home", filepath.Join(t.TempDir(), "r"),
 			"--cargo-home", filepath.Join(t.TempDir(), "c"), flag, "/tmp")
 		if status != 2 || !strings.Contains(output, "usage: "+usageText) ||
 			strings.Contains(output, "fixture-") {
@@ -137,7 +137,7 @@ func TestFixtureBuildHonoursOnlyTheReviewedTrust(t *testing.T) {
 	}
 	// Without the seam the fixture build behaves as the shipped one does.
 	output, status = runBinary(t, taggedPath, "check", committed)
-	if status != 0 || output != "1.98.1\n" {
+	if status != 0 || output != "1.100.1\n" {
 		t.Fatalf("the fixture build refused the committed pin: %d %q", status, output)
 	}
 }

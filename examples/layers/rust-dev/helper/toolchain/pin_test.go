@@ -78,7 +78,7 @@ func TestLoadPinAcceptsCommittedPin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the committed pin was refused: %v", err)
 	}
-	if pin.Channel != "1.98.1" {
+	if pin.Channel != "1.100.1" {
 		t.Fatalf("channel is %q", pin.Channel)
 	}
 	if pin.RustupVersion != "1.28.2" {
@@ -230,7 +230,7 @@ func TestLoadPinRefusals(t *testing.T) {
 				[]byte(`"schema": -0`), 1)
 		}, "pin.json: unsupported schema"},
 		{"channel", func(t *testing.T) []byte {
-			return mutatePin(t, func(d map[string]any) { d["channel"] = "1.98" })
+			return mutatePin(t, func(d map[string]any) { d["channel"] = "1.100" })
 		}, "channel: expected an exact X.Y.Z release channel"},
 		{"date", func(t *testing.T) []byte {
 			return mutatePin(t, func(d map[string]any) { d["release_date"] = "2026-02-30" })
@@ -267,7 +267,7 @@ func TestLoadPinRefusals(t *testing.T) {
 		{"manifest url", func(t *testing.T) []byte {
 			return mutatePin(t, func(d map[string]any) {
 				d["manifest"].(map[string]any)["url"] =
-					"https://static.rust-lang.org/dist/channel-rust-1.98.0.toml"
+					"https://static.rust-lang.org/dist/channel-rust-1.100.0.toml"
 			})
 		}, "manifest URL is not the canonical channel manifest origin"},
 		{"manifest checksum url", func(t *testing.T) []byte {
@@ -285,19 +285,19 @@ func TestLoadPinRefusals(t *testing.T) {
 		{"lookalike host", func(t *testing.T) []byte {
 			return mutatePin(t, func(d map[string]any) {
 				d["manifest"].(map[string]any)["url"] =
-					"https://static.rust-lang.org.evil.test/dist/channel-rust-1.98.1.toml"
+					"https://static.rust-lang.org.evil.test/dist/channel-rust-1.100.1.toml"
 			})
 		}, "not a canonical rust-lang.org HTTPS URL"},
 		{"query string", func(t *testing.T) []byte {
 			return mutatePin(t, func(d map[string]any) {
 				d["manifest"].(map[string]any)["url"] =
-					"https://static.rust-lang.org/dist/channel-rust-1.98.1.toml?a=1"
+					"https://static.rust-lang.org/dist/channel-rust-1.100.1.toml?a=1"
 			})
 		}, "not a canonical rust-lang.org HTTPS URL"},
 		{"url traversal", func(t *testing.T) []byte {
 			return mutatePin(t, func(d map[string]any) {
 				d["manifest"].(map[string]any)["url"] =
-					"https://static.rust-lang.org/dist/../channel-rust-1.98.1.toml"
+					"https://static.rust-lang.org/dist/../channel-rust-1.100.1.toml"
 			})
 		}, "URL path is not canonical"},
 		{"platforms missing", func(t *testing.T) []byte {
@@ -374,13 +374,13 @@ func TestLoadPinRefusals(t *testing.T) {
 		{"archive url", func(t *testing.T) []byte {
 			return mutatePin(t, func(d map[string]any) {
 				d["platforms"].(map[string]any)["linux/amd64"].(map[string]any)["archives"].([]any)[0].(map[string]any)["url"] =
-					"https://static.rust-lang.org/dist/2026-09-02/cargo-1.98.1-x86_64-unknown-linux-gnu.tar.xz"
+					"https://static.rust-lang.org/dist/2026-11-26/cargo-1.100.1-x86_64-unknown-linux-gnu.tar.xz"
 			})
 		}, "platforms.linux/amd64.cargo: archive URL is not the canonical dated origin"},
 		{"archive member prefix", func(t *testing.T) []byte {
 			return mutatePin(t, func(d map[string]any) {
 				d["platforms"].(map[string]any)["linux/amd64"].(map[string]any)["archives"].([]any)[0].(map[string]any)["member_prefix"] =
-					"cargo-1.98.1-x86_64-unknown-linux-musl/"
+					"cargo-1.100.1-x86_64-unknown-linux-musl/"
 			})
 		}, "member prefix does not match the archive name"},
 		{"evidence path ../x", func(t *testing.T) []byte {

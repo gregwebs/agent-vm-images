@@ -15,7 +15,7 @@
 #   CARGO_HOME      fixed /opt/cargo   ENV names these, so it is refused)
 set -euo pipefail
 
-: "${RUST_TOOLCHAIN:?RUST_TOOLCHAIN must be set to the pinned channel (e.g. 1.98.1)}"
+: "${RUST_TOOLCHAIN:?RUST_TOOLCHAIN must be set to the pinned channel (e.g. 1.100.1)}"
 RUSTUP_HOME=${RUSTUP_HOME:-/opt/rustup}
 CARGO_HOME=${CARGO_HOME:-/opt/cargo}
 [ "$RUSTUP_HOME" = /opt/rustup ] || {

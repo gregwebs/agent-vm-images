@@ -151,10 +151,10 @@ func TestInstallTranscript(t *testing.T) {
 			string(arch.Host()), "--default-toolchain", "none", "--profile", "minimal"},
 		{filepath.Join(homes.Cargo, "bin", "rustup"), "set", "auto-self-update", "disable"},
 		{filepath.Join(homes.Cargo, "bin", "rustup"), "set", "auto-install", "disable"},
-		{filepath.Join(homes.Cargo, "bin", "rustup"), "toolchain", "install", "1.98.1",
+		{filepath.Join(homes.Cargo, "bin", "rustup"), "toolchain", "install", "1.100.1",
 			"--profile", "minimal", "--component", "clippy,rustfmt", "--target",
 			string(arch.Musl()), "--no-self-update"},
-		{filepath.Join(homes.Cargo, "bin", "rustup"), "default", "1.98.1"},
+		{filepath.Join(homes.Cargo, "bin", "rustup"), "default", "1.100.1"},
 	}
 	for index, want := range expected {
 		if strings.Join(calls[index], "\x00") != strings.Join(want, "\x00") {
@@ -330,7 +330,7 @@ func TestInstallPreconditionsBeforeFetch(t *testing.T) {
 	}
 	transport := &recordingTransport{files: map[string][]byte{}}
 	channel, err := Install(context.Background(), InstallRequest{
-		InputDir: filepath.Join(root, "absent-pin"), Arch: AMD64, ExpectChannel: "1.98.1",
+		InputDir: filepath.Join(root, "absent-pin"), Arch: AMD64, ExpectChannel: "1.100.1",
 		Homes: Homes{Rustup: existing, Cargo: filepath.Join(root, "cargo")},
 		Trust: ReviewedTrust, Transport: transport})
 	if err == nil || !strings.Contains(err.Error(), "refusing to install over an existing path") {
@@ -345,7 +345,7 @@ func TestInstallPreconditionsBeforeFetch(t *testing.T) {
 	notDirectory := filepath.Join(root, "work-file")
 	write(t, notDirectory, "x")
 	_, err = Install(context.Background(), InstallRequest{
-		InputDir: filepath.Join(root, "absent-pin"), Arch: AMD64, ExpectChannel: "1.98.1",
+		InputDir: filepath.Join(root, "absent-pin"), Arch: AMD64, ExpectChannel: "1.100.1",
 		Homes:   Homes{Rustup: filepath.Join(root, "r2"), Cargo: filepath.Join(root, "c2")},
 		WorkDir: notDirectory, WorkDirSet: true,
 		Trust: ReviewedTrust, Transport: transport})
@@ -366,7 +366,7 @@ func TestInstallCleanup(t *testing.T) {
 		}, nil},
 		{"toolchain_install_fail", func(inner *fakeRunner, homes Homes) *installRunner {
 			return &installRunner{inner: inner, failStatus: map[string]int{
-				"rustup toolchain install 1.98.1 --profile minimal --component clippy,rustfmt --target " +
+				"rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt --target " +
 					string(arch.Musl()) + " --no-self-update": 1}}
 		}, nil},
 		{"check_installed_fail", func(inner *fakeRunner, homes Homes) *installRunner {

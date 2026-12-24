@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "channel": "1.98.1",
-  "release_date": "2026-09-03",
+  "channel": "1.100.1",
+  "release_date": "2026-11-27",
   "profile": "minimal",
   "rustup_version": "1.28.2",
   "trust": {
@@ -15,18 +15,18 @@
     ]
   },
   "manifest": {
-    "url": "https://static.rust-lang.org/dist/channel-rust-1.98.1.toml",
+    "url": "https://static.rust-lang.org/dist/channel-rust-1.100.1.toml",
     "path": "channel.toml",
-    "sha256": "a7c8774a5fd8441c997d94c029776cbc5eb111e9d72ab5d256fa69866644347e",
+    "sha256": "5b7037aed7436905b9c8ebc5af92554df9e045408a294a8f08f216ff7687d273",
     "checksum": {
-      "url": "https://static.rust-lang.org/dist/channel-rust-1.98.1.toml.sha256",
+      "url": "https://static.rust-lang.org/dist/channel-rust-1.100.1.toml.sha256",
       "path": "channel.toml.sha256",
-      "sha256": "48632299e2889ef236ef5411123148c86baef9816a662af28e98784771484260"
+      "sha256": "753fc34bc4b9e3d9aae7e75e2d6fb988b37408dd29e40e6abe854d7038f7009a"
     },
     "signature": {
-      "url": "https://static.rust-lang.org/dist/channel-rust-1.98.1.toml.asc",
+      "url": "https://static.rust-lang.org/dist/channel-rust-1.100.1.toml.asc",
       "path": "channel.toml.asc",
-      "sha256": "a9fed69b47daaaf29a6207af9df13aedb66d502ab0acc4ea557602edf87fd1aa"
+      "sha256": "b100f300f29edd54e4d4382497eb260f92ac4c6cc84beabceb1a6867dfa8cdca"
     }
   },
   "platforms": {
@@ -45,67 +45,67 @@
         {
           "package": "cargo",
           "target": "x86_64-unknown-linux-gnu",
-          "url": "https://static.rust-lang.org/dist/2026-09-03/cargo-1.98.1-x86_64-unknown-linux-gnu.tar.xz",
-          "sha256": "ea1de9f9e23107d97ee2b41a72c552f34064a593da503789218387aee59f3ba4",
-          "member_prefix": "cargo-1.98.1-x86_64-unknown-linux-gnu/",
+          "url": "https://static.rust-lang.org/dist/2026-11-27/cargo-1.100.1-x86_64-unknown-linux-gnu.tar.xz",
+          "sha256": "f0a81f7ea2e3238e85fadb3b9f5bc03111ed368697a04dd350567f6ed836d638",
+          "member_prefix": "cargo-1.100.1-x86_64-unknown-linux-gnu/",
           "signature": {
             "path": "evidence/amd64-cargo.asc",
-            "sha256": "92da3ca0f0106888fc82db9bfd6f2722d26af412fdcf392e25b92f30aa21b9cb"
+            "sha256": "e07c0f3b5e61ec3820ff62feb2defef06125090b3957451849348a140f7a0d3b"
           }
         },
         {
           "package": "clippy-preview",
           "target": "x86_64-unknown-linux-gnu",
-          "url": "https://static.rust-lang.org/dist/2026-09-03/clippy-1.98.1-x86_64-unknown-linux-gnu.tar.xz",
-          "sha256": "e167f333be24e1d5eea56ea563c7def0aa0bd613f5ce3445976c93b0288799d1",
-          "member_prefix": "clippy-1.98.1-x86_64-unknown-linux-gnu/",
+          "url": "https://static.rust-lang.org/dist/2026-11-27/clippy-1.100.1-x86_64-unknown-linux-gnu.tar.xz",
+          "sha256": "b52b5e99cefde12a46f861c39f335a4fc441e5c56bddf1f4884536ebf29a6fd7",
+          "member_prefix": "clippy-1.100.1-x86_64-unknown-linux-gnu/",
           "signature": {
             "path": "evidence/amd64-clippy-preview.asc",
-            "sha256": "fccf3ee41f56caeea2dfdba63cea2b50ab1bd1dab3bf6f4a88f257f79dc3384a"
+            "sha256": "4d4f12cc3f1ffd99b4caaf246fdf798f02f5f3700c17b75b8723d559f323a320"
           }
         },
         {
           "package": "rust-std",
           "target": "x86_64-unknown-linux-gnu",
-          "url": "https://static.rust-lang.org/dist/2026-09-03/rust-std-1.98.1-x86_64-unknown-linux-gnu.tar.xz",
-          "sha256": "fa3ff450172a16c026944030230c5069947af93c728d9179971d44e5e0cfb561",
-          "member_prefix": "rust-std-1.98.1-x86_64-unknown-linux-gnu/",
+          "url": "https://static.rust-lang.org/dist/2026-11-27/rust-std-1.100.1-x86_64-unknown-linux-gnu.tar.xz",
+          "sha256": "27c6ff8ce7d6a968dc98c74e0c214a92a1e7b61d7c2b027189040bc649a4bdc1",
+          "member_prefix": "rust-std-1.100.1-x86_64-unknown-linux-gnu/",
           "signature": {
             "path": "evidence/amd64-rust-std.asc",
-            "sha256": "b14b44a6967989d2ded80c81f567867b1188c1d23ba5db99a49eedbd31ab5263"
+            "sha256": "a9f91b1e365ac1674acacabcdb2d9d2beb53512738398faf9074af1fe1a7a250"
           }
         },
         {
           "package": "rust-std",
           "target": "x86_64-unknown-linux-musl",
-          "url": "https://static.rust-lang.org/dist/2026-09-03/rust-std-1.98.1-x86_64-unknown-linux-musl.tar.xz",
-          "sha256": "bd9f35880de21dab0e387e84009c00001ae7836a4ba565cb16823f13f75f325f",
-          "member_prefix": "rust-std-1.98.1-x86_64-unknown-linux-musl/",
+          "url": "https://static.rust-lang.org/dist/2026-11-27/rust-std-1.100.1-x86_64-unknown-linux-musl.tar.xz",
+          "sha256": "077a34ee391534782ff4b33e7d47f9517f694b92ae7c60e2a8526cce043da8ad",
+          "member_prefix": "rust-std-1.100.1-x86_64-unknown-linux-musl/",
           "signature": {
             "path": "evidence/amd64-rust-std-musl.asc",
-            "sha256": "cb1144b461807e6ee10e8d187c5dec37990b4eae8369edf6d62b1eac77e03d6e"
+            "sha256": "f2e6ad710bf6f51da64d9b45d8a1e7b8e544a481a24bfebc01d5a231ceaa427b"
           }
         },
         {
           "package": "rustc",
           "target": "x86_64-unknown-linux-gnu",
-          "url": "https://static.rust-lang.org/dist/2026-09-03/rustc-1.98.1-x86_64-unknown-linux-gnu.tar.xz",
-          "sha256": "e974f036b28565f37c0f3bd92ddefa809bee16c04f9dcf07b9ed96e05aaaf7c4",
-          "member_prefix": "rustc-1.98.1-x86_64-unknown-linux-gnu/",
+          "url": "https://static.rust-lang.org/dist/2026-11-27/rustc-1.100.1-x86_64-unknown-linux-gnu.tar.xz",
+          "sha256": "e8e8f0a79da23a7526aea34f2da59e96ea8f51e4ef5e5a3831f71f41e63a495e",
+          "member_prefix": "rustc-1.100.1-x86_64-unknown-linux-gnu/",
           "signature": {
             "path": "evidence/amd64-rustc.asc",
-            "sha256": "b8a3758f43a60ae37a7c608133cfcc5891f4881a3e6c0871266c592a20b88d7e"
+            "sha256": "0b220ac8e258da5776a1b6e9102a0183167924862346bfb4f42ac450ec89485f"
           }
         },
         {
           "package": "rustfmt-preview",
           "target": "x86_64-unknown-linux-gnu",
-          "url": "https://static.rust-lang.org/dist/2026-09-03/rustfmt-1.98.1-x86_64-unknown-linux-gnu.tar.xz",
-          "sha256": "b29a1addcbf2aa8f5785075605700e63cbe131b08c8334b50c09cfca8bbc51dc",
-          "member_prefix": "rustfmt-1.98.1-x86_64-unknown-linux-gnu/",
+          "url": "https://static.rust-lang.org/dist/2026-11-27/rustfmt-1.100.1-x86_64-unknown-linux-gnu.tar.xz",
+          "sha256": "26c96dbf9253c9be9c340233d91ca9e385095335fd8a97a2698373e188620461",
+          "member_prefix": "rustfmt-1.100.1-x86_64-unknown-linux-gnu/",
           "signature": {
             "path": "evidence/amd64-rustfmt-preview.asc",
-            "sha256": "3bca1d5613e3fd11b2825224bff86cffaeb7aa2c5d91e9b624ebd600792d7d55"
+            "sha256": "ce1bffbe66418d2e0d1066b9c6e0bf1585f068976b6dae49f050fa28ca07c2fc"
           }
         }
       ]
@@ -125,67 +125,67 @@
         {
           "package": "cargo",
           "target": "aarch64-unknown-linux-gnu",
-          "url": "https://static.rust-lang.org/dist/2026-09-03/cargo-1.98.1-aarch64-unknown-linux-gnu.tar.xz",
-          "sha256": "c09425a7f300af148c0bdfded0e7d5f1fe7c075b2b9674e8935afa769297b2f6",
-          "member_prefix": "cargo-1.98.1-aarch64-unknown-linux-gnu/",
+          "url": "https://static.rust-lang.org/dist/2026-11-27/cargo-1.100.1-aarch64-unknown-linux-gnu.tar.xz",
+          "sha256": "c1996df187de68a3b637a211424ad17988c78eed483199067333081f38989ee9",
+          "member_prefix": "cargo-1.100.1-aarch64-unknown-linux-gnu/",
           "signature": {
             "path": "evidence/arm64-cargo.asc",
-            "sha256": "b2c0162e00fabf4205e7af0c938cecdf5faa368b2d11fefaa4eb2afc10021c0d"
+            "sha256": "7b1b98d141caf341390f622e19f6fd944cda02a8a61bb3273bc667d950892fc1"
           }
         },
         {
           "package": "clippy-preview",
           "target": "aarch64-unknown-linux-gnu",
-          "url": "https://static.rust-lang.org/dist/2026-09-03/clippy-1.98.1-aarch64-unknown-linux-gnu.tar.xz",
-          "sha256": "396e17c0a669399823d0e59073686a4e5f50b2d41f062f1d3afc9210f9d3553d",
-          "member_prefix": "clippy-1.98.1-aarch64-unknown-linux-gnu/",
+          "url": "https://static.rust-lang.org/dist/2026-11-27/clippy-1.100.1-aarch64-unknown-linux-gnu.tar.xz",
+          "sha256": "36a39a923464d01444ec50b61704abbeefff2f226ad1b0b12e3081f6852aad9c",
+          "member_prefix": "clippy-1.100.1-aarch64-unknown-linux-gnu/",
           "signature": {
             "path": "evidence/arm64-clippy-preview.asc",
-            "sha256": "ceb02a9f79a99f4b6c40216522d8d09da9982b8872ea86b13f5f54600d9566b7"
+            "sha256": "51fb8738d91dd742cbc3e7ec29f77bf9da8ac936108672230169cb059aaf25c3"
           }
         },
         {
           "package": "rust-std",
           "target": "aarch64-unknown-linux-gnu",
-          "url": "https://static.rust-lang.org/dist/2026-09-03/rust-std-1.98.1-aarch64-unknown-linux-gnu.tar.xz",
-          "sha256": "9bf796a6ec5b004813ebd0b650775a7c6a4f3aae97ad362ae294798dca4f3b23",
-          "member_prefix": "rust-std-1.98.1-aarch64-unknown-linux-gnu/",
+          "url": "https://static.rust-lang.org/dist/2026-11-27/rust-std-1.100.1-aarch64-unknown-linux-gnu.tar.xz",
+          "sha256": "0d3133492cb063e54073458f05dc59d7ec05a944f6942f47854b6aef74b6ec26",
+          "member_prefix": "rust-std-1.100.1-aarch64-unknown-linux-gnu/",
           "signature": {
             "path": "evidence/arm64-rust-std.asc",
-            "sha256": "833324538738d4d9c0b76e7ff672b73fba20eeb74b4f5d045c795b3c5e43169e"
+            "sha256": "fbe0a39fd8af54b4a27cf25af7c63df9c7b74af61cf749c4e21d623b9724a620"
           }
         },
         {
           "package": "rust-std",
           "target": "aarch64-unknown-linux-musl",
-          "url": "https://static.rust-lang.org/dist/2026-09-03/rust-std-1.98.1-aarch64-unknown-linux-musl.tar.xz",
-          "sha256": "7e0ad2e67817f224b7a6331e48d6397303fc050edaccf81784ed786ffddc884a",
-          "member_prefix": "rust-std-1.98.1-aarch64-unknown-linux-musl/",
+          "url": "https://static.rust-lang.org/dist/2026-11-27/rust-std-1.100.1-aarch64-unknown-linux-musl.tar.xz",
+          "sha256": "af15016b12ee0e63c54c6142c4dd141a6cdbd98cba2ccecbc1e1ab22eadc7353",
+          "member_prefix": "rust-std-1.100.1-aarch64-unknown-linux-musl/",
           "signature": {
             "path": "evidence/arm64-rust-std-musl.asc",
-            "sha256": "460e408bbc9a8093931a9afbe10641cbb2ab5dc30ef29a8c1d2d5adcedb6bee4"
+            "sha256": "5d6f5d86369f4a2166d47bcc1c6c9b7aaaf448ab890c65e9a2311bbcd9e42c5e"
           }
         },
         {
           "package": "rustc",
           "target": "aarch64-unknown-linux-gnu",
-          "url": "https://static.rust-lang.org/dist/2026-09-03/rustc-1.98.1-aarch64-unknown-linux-gnu.tar.xz",
-          "sha256": "89fb83041993b48816514815606f53a5264729b8b449671a6b291e6f0ae74f40",
-          "member_prefix": "rustc-1.98.1-aarch64-unknown-linux-gnu/",
+          "url": "https://static.rust-lang.org/dist/2026-11-27/rustc-1.100.1-aarch64-unknown-linux-gnu.tar.xz",
+          "sha256": "1c195c642704e29d908f784e4df6b3fd90bc792f8ac8a1b222b1dfa36c8f9e40",
+          "member_prefix": "rustc-1.100.1-aarch64-unknown-linux-gnu/",
           "signature": {
             "path": "evidence/arm64-rustc.asc",
-            "sha256": "b069dd1feb2871e44302fbc784ea9863c1df8778b8d5c251f236fc896b6ba4dd"
+            "sha256": "91a8faedb22703e30a4705d9c38e5d9885665ae7fc4da8d0ec02df816a924f08"
           }
         },
         {
           "package": "rustfmt-preview",
           "target": "aarch64-unknown-linux-gnu",
-          "url": "https://static.rust-lang.org/dist/2026-09-03/rustfmt-1.98.1-aarch64-unknown-linux-gnu.tar.xz",
-          "sha256": "7d4c136278b61096d46ef23019c29acb7ee5a2a1412cbfee5050316110c6fd8c",
-          "member_prefix": "rustfmt-1.98.1-aarch64-unknown-linux-gnu/",
+          "url": "https://static.rust-lang.org/dist/2026-11-27/rustfmt-1.100.1-aarch64-unknown-linux-gnu.tar.xz",
+          "sha256": "c6a64e6b7fd254fb1aa30c64dc41df583f55a3366f42831b1a2d3103701eeea4",
+          "member_prefix": "rustfmt-1.100.1-aarch64-unknown-linux-gnu/",
           "signature": {
             "path": "evidence/arm64-rustfmt-preview.asc",
-            "sha256": "e7192b82495412690482d404563670cd3e72b2fc2b6c1c5708012f7931456a46"
+            "sha256": "4775c8206feec066e1d1e4b7054aef34f6a7110a89aea521d94babf16b87bf7e"
           }
         }
       ]

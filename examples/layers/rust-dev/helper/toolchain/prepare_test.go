@@ -19,9 +19,9 @@ import (
 func syntheticPin(t *testing.T, archs []Architecture,
 	bootstrap []byte, archives []ComponentArchive) Pin {
 	t.Helper()
-	pin := Pin{Channel: "1.98.1", ReleaseDate: "2026-01-01", Profile: Profile,
+	pin := Pin{Channel: "1.100.1", ReleaseDate: "2026-01-01", Profile: Profile,
 		RustupVersion: RequiredRustupVersion,
-		Manifest:      Content{URL: CanonicalURL(DistServer + "/dist/channel-rust-1.98.1.toml")}}
+		Manifest:      Content{URL: CanonicalURL(DistServer + "/dist/channel-rust-1.100.1.toml")}}
 	bootstrapDigest := digestOf(bootstrap)
 	for _, arch := range archs {
 		closure := HostClosure{Arch: arch, Host: arch.Host(), Musl: arch.Musl(),

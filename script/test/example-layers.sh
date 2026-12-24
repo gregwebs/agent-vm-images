@@ -50,7 +50,7 @@ GUARDED_DATA='chrome-devtools/data/chrome-devtools-mcp.sigstore.json chrome-devt
 # complete 1..N sequence before any case runs, so a duplicated, skipped or
 # appended label fails instead of silently not running (81 labels were defined
 # while the loop stopped at 79).
-SELF_TEST_CASES=216
+SELF_TEST_CASES=218
 fail() { echo "$*" >&2; exit 1; }
 usage() { echo "usage: example-layers.sh [--self-test | --root DIR]" >&2; exit 2; }
 checksum_token() {
@@ -607,6 +607,10 @@ installer_runs=$(printf '%s\n' "$instructions" | grep -cF 'install-rust.sh' || t
     fi
     grep -qxF 'ENV RUSTUP_AUTO_INSTALL=0' "$rustdir/Dockerfile" ||
         fail 'rust-dev: missing the no-implicit-install contract (ENV RUSTUP_AUTO_INSTALL=0)'
+    grep -qxF 'ENV CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="1 week"' "$rustdir/Dockerfile" ||
+        fail 'rust-dev: missing cargo release cooldown ENV CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="1 week"'
+    grep -qxF 'ENV CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=deny' "$rustdir/Dockerfile" ||
+        fail 'rust-dev: missing cargo release cooldown ENV CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=deny'
     grep -qxF 'ENV RUSTUP_HOME=/opt/rustup' "$rustdir/Dockerfile" ||
         fail 'rust-dev: RUSTUP_HOME ENV'
     grep -qxE 'ENV PATH=/opt/kache/shims:/opt/kache/bin:/opt/cargo/bin:/opt/verus/verus-x86-linux:\$\{PATH\}' "$rustdir/Dockerfile" ||
@@ -638,6 +642,10 @@ installer_runs=$(printf '%s\n' "$instructions" | grep -cF 'install-rust.sh' || t
     for token in 'doctor --probe --json' 'kache-engine' \
         '"${RUSTC_WRAPPER:-}" = "$KACHE_DIR/bin/kache"' '.kache-shims' 'cc -o'; do
         grep -qF -- "$token" "$verifier" || fail "rust-dev: kache smoke lacks: $token"
+    done
+    for token in 'cargo generate-lockfile --offline' 'pubtime' \
+        'CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE=0'; do
+        grep -qF -- "$token" "$verifier" || fail "rust-dev: cargo cooldown smoke lacks: $token"
     done
     # --- rust-dev: the pinned kache compiler cache ---------------------------
     # A third-party release artifact: the tarball digest, the published sidecar
@@ -1369,7 +1377,7 @@ self_test() {
                 echo 'ENV CARGO_HOME=/opt/cargo' >> "$rustdocker"
                 expected='CARGO_HOME must not be exported' ;;
             70)
-                echo 'ENV RUSTUP_TOOLCHAIN=1.98.1' >> "$rustdocker"
+                echo 'ENV RUSTUP_TOOLCHAIN=1.100.1' >> "$rustdocker"
                 expected='RUSTUP_TOOLCHAIN must not be forced' ;;
             71)
                 # Selected by the verifier's own bind, not by position or by the
@@ -2019,6 +2027,12 @@ INSTRUCTION
                 printf '{}\n' \
                     > "$tree/$LAYERS/chrome-devtools/data/chrome-devtools-mcp.sigstore.json chrome-devtools/data/chrome-devtools-mcp/package.json"
                 expected='unreviewed layer input: chrome-devtools/data/chrome-devtools-mcp.sigstore.json chrome-devtools/data/chrome-devtools-mcp/package.json' ;;
+            217)
+                rewrite "$rustdocker" '/^ENV CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="1 week"$/d'
+                expected='rust-dev: missing cargo release cooldown ENV CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="1 week"' ;;
+            218)
+                rewrite "$rustdocker" '/^ENV CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=deny$/d'
+                expected='rust-dev: missing cargo release cooldown ENV CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=deny' ;;
             # SELF_TEST_TABLE_END
             *) fail "case $n: not in the case table" ;;
         esac

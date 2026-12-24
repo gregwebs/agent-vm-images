@@ -200,7 +200,7 @@ Go suites below stay manual.
 `rust-dev` is the layer that lets an in-VM agent iterate on agent-vm's own
 Rust code. It installs, all under the world-readable `/opt`:
 
-- the **pinned Rust toolchain** from agent-vm's `rust-toolchain.toml` (`1.98.1` at the
+- the **pinned Rust toolchain** from agent-vm's `rust-toolchain.toml` (`1.100.1` at the
 time of writing) with the `clippy` and `rustfmt` components, plus the host
 `*-unknown-linux-musl` target the guest `agentd` build needs when building
 the vendored `msb` (agent-vm's own gates do not);
@@ -431,10 +431,10 @@ Updates are maintainer work on a host with network access, never a build step:
 
 ```sh
 reviewed_on=$(date -u +%F)   # approval is dated when the review happens
-bash script/dev/upgrade-rust-toolchain.sh 1.98.1 --rustup 1.28.2 \
+bash script/dev/upgrade-rust-toolchain.sh 1.100.1 --rustup 1.28.2 \
   --key /absolute/reviewed/rust-key.gpg.ascii \
   --review-bootstrap-exception "$reviewed_on" --reviewer gregwebs
-bash script/dev/upgrade-rust-toolchain.sh 1.98.1   # expected: unchanged
+bash script/dev/upgrade-rust-toolchain.sh 1.100.1   # expected: unchanged
 bash script/dev/upgrade-rust-toolchain.sh --check  # offline verification
 ```
 
@@ -463,6 +463,16 @@ automatic installation is disabled — but a command that needs the absent item
 fails. `RUSTUP_TOOLCHAIN` and `CARGO_HOME` are deliberately not exported: project
 selection keeps working and cargo keeps its per-user cache. A guest that
 explicitly runs `rustup install/add/update` is outside this guarantee.
+
+The image also sets `CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="1 week"` and
+`CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=deny`, so a fresh dependency resolution
+prefers a crate version at least a week old. Environment variables outrank a
+project's `.cargo/config.toml`; a guest can opt out for one command with
+`CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE=0`, or persistently through its own
+configuration. This guard is best-effort: an existing `Cargo.lock` still selects
+its locked versions, `cargo install` does not apply the cooldown, registries
+that publish no release times are unaffected, and older cargo toolchains ignore
+the settings.
 
 ### Native evidence
 

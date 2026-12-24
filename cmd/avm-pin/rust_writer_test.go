@@ -94,7 +94,7 @@ func TestStageRefusesInGitHubActionsBeforeAnyFetch(t *testing.T) {
 	if err := os.MkdirAll(dist, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	manifest := "https://static.rust-lang.org/dist/channel-rust-1.98.1.toml"
+	manifest := "https://static.rust-lang.org/dist/channel-rust-1.100.1.toml"
 	document := `{"key":"","fingerprint":"` + strings.Repeat("A", 40) +
 		`","files":{"` + manifest + `":"eA=="}}`
 	if err := os.WriteFile(filepath.Join(dist, "dist.json"), []byte(document), 0o600); err != nil {
@@ -112,7 +112,7 @@ func TestStageRefusesInGitHubActionsBeforeAnyFetch(t *testing.T) {
 		t.Fatal(err)
 	}
 	dockerfile := filepath.Join(root, "Dockerfile")
-	if err := os.WriteFile(dockerfile, []byte("ARG RUST_TOOLCHAIN=1.98.1\nFROM fixture\n"),
+	if err := os.WriteFile(dockerfile, []byte("ARG RUST_TOOLCHAIN=1.100.1\nFROM fixture\n"),
 		0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestStageRefusesInGitHubActionsBeforeAnyFetch(t *testing.T) {
 			"FIXTURE_FETCH_LOG=" + fetchLog,
 			"TMPDIR=" + t.TempDir(),
 		}, "rust-toolchain", "stage",
-			"--channel", "1.98.1",
+			"--channel", "1.100.1",
 			"--rustup", "1.28.2",
 			"--key", keyPath,
 			"--current", filepath.Join(root, "absent"),

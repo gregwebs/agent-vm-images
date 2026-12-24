@@ -116,10 +116,10 @@ Only `script/dev/upgrade-rust-toolchain.sh` writes
 rust-toolchain`, so the script compiles the writer from `cmd/avm-pin` in a checkout:
 
 ```bash
-bash script/dev/upgrade-rust-toolchain.sh 1.98.1 --rustup 1.28.2 \
+bash script/dev/upgrade-rust-toolchain.sh 1.100.1 --rustup 1.28.2 \
   --key /absolute/reviewed/rust-key.gpg.ascii \
   --review-bootstrap-exception "$(date -u +%F)" --reviewer gregwebs
-bash script/dev/upgrade-rust-toolchain.sh 1.98.1    # expected: unchanged
+bash script/dev/upgrade-rust-toolchain.sh 1.100.1    # expected: unchanged
 bash script/dev/upgrade-rust-toolchain.sh --check   # offline verification
 python3 script/test/rust-toolchain-pins.py
 go test ./script/test/pinsuite/rustmaintenance
@@ -817,7 +817,7 @@ Node/npm, Python 3, GNU coreutils (`timeout`, `stat -c` for the roc-dev verifier
 controls, and `sha256sum` for the committed base-input manifest), `xz` on Linux
 (GNU `tar -cJf` in the shellcheck suite's fixture), **ShellCheck 0.11.0**,
 **actionlint v1.7.7**, and
-Rust/rustfmt/clippy **1.98.1** for the independent test-only Cargo package.
+Rust/rustfmt/clippy **1.100.1** for the independent test-only Cargo package.
 The fixture tests trace `commit`'s maintenance child, which git 2.30 introduced.
 `#!/bin/sh` scripts are syntax-checked with `dash -n` (macOS ships `/bin/dash`);
 without dash the gate falls back to `sh -n` with a note, and CI requires dash.
@@ -886,7 +886,7 @@ export PATH="$HOME/.local/opt/shellcheck-0.11.0:$PATH"
 # If Homebrew actionlint differs, install the reviewed version (Go required):
 go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
 export PATH="$HOME/go/bin:$PATH"
-rustup toolchain install 1.98.1 --component rustfmt --component clippy
+rustup toolchain install 1.100.1 --component rustfmt --component clippy
 bash script/test/contracts.sh
 go test ./script/test/pinsuite/agentversions
 go test ./script/test/pinsuite/upgradescripts

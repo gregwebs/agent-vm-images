@@ -18,8 +18,8 @@ type archiveFixture struct {
 }
 
 func newArchiveFixture(pkg string, target TargetTriple) archiveFixture {
-	channel := Channel("1.98.1")
-	memberPrefix := MemberPrefix(strings.ReplaceAll(pkg, "-preview", "") + "-1.98.1-" +
+	channel := Channel("1.100.1")
+	memberPrefix := MemberPrefix(strings.ReplaceAll(pkg, "-preview", "") + "-1.100.1-" +
 		string(target) + "/")
 	return archiveFixture{archive: ComponentArchive{
 		Package: pkg, Target: target,
