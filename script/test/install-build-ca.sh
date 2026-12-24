@@ -21,19 +21,19 @@ command -v sha256sum >/dev/null || fail 'sha256sum required (GNU coreutils)'
 hash=$(sha256sum "$CERT" | cut -d ' ' -f1)
 
 mkdir "$work/bin"
-cat >"$work/bin/apt-get" <<'SH'
+cat >"$work/bin/apt-get" <<'STUB'
 #!/usr/bin/env bash
 printf 'apt-get %s\n' "$*" >>"$LOG"
-SH
-cat >"$work/bin/update-ca-certificates" <<'SH'
+STUB
+cat >"$work/bin/update-ca-certificates" <<'STUB'
 #!/usr/bin/env bash
 printf 'update-ca-certificates %s\n' "$*" >>"$LOG"
-SH
-cat >"$work/bin/openssl" <<'SH'
+STUB
+cat >"$work/bin/openssl" <<'STUB'
 #!/usr/bin/env bash
 printf 'openssl %s\n' "$*" >>"$LOG"
 [ "${OPENSSL_FAIL:-}" != 1 ] || exit 1
-SH
+STUB
 chmod 0755 "$work/bin/apt-get" "$work/bin/update-ca-certificates" "$work/bin/openssl"
 
 # The reviewed case roster, `kind|label`, sorted: the only record of how many
@@ -79,8 +79,8 @@ ROWS
 NO_APT=0
 NO_WRITES=0
 
-# Every case files its row here and prints its `ok:` line from here, after its own
-# assertions have held: a case that fails contributes no row, so a broken case
+# `expect` files each row here and prints its `ok:` line, after every check in the
+# row's condition has held: a case that fails contributes no row, so a broken case
 # cannot stand in for a deleted one. Rows are appended to a file rather than grown
 # in an array because bash 3.2 (`/bin/bash` on macOS) treats `"${rows[@]}"` on an
 # empty array as an unbound variable under `set -u`.
@@ -88,6 +88,19 @@ report() {
     local kind=$1 label=$2
     printf '%s|%s\n' "$kind" "$label" >>"$work/reported"
     echo "ok: $label"
+}
+
+# The only assertion choke point: a row is reported only when every check in its
+# condition command holds. The condition is required, so deleting a check cannot
+# leave an unconditional report behind.
+expect() {
+    local kind=$1 label=$2
+    shift 2
+    if "$@"; then
+        report "$kind" "$label"
+    else
+        fail "$label: condition did not hold: $(cat "$case_dir/out" 2>/dev/null || true)"
+    fi
 }
 
 # A sorted textual rather than numeric comparison: `-` is rostered only (a case
@@ -133,104 +146,151 @@ run_without_hash() {
         AGENT_VM_BASE_STAMP_DIR="$stamp" APT_LISTS_DIR="$lists" \
         bash "$INSTALLER" "$@" >"$case_dir/out" 2>&1
 }
-accepts() {
-    local label=$1
-    run "$secret" || fail "$label: $(cat "$case_dir/out")"
-    report accept "$label"
+accept_ok() {
+    run "$secret"
 }
-refuses() {
-    local label=$1 needle=$2 status=0
+accept_with_hash() {
+    BUILD_CA_SHA256=$1 run "$secret"
+}
+refuse_ok() {
+    local needle=$1 status=0
     run "$secret" || status=$?
-    [ "$status" = 1 ] || fail "$label: status $status, wanted 1: $(cat "$case_dir/out")"
-    grep -Fq -- "$needle" "$case_dir/out" ||
-        fail "$label: missing '$needle' in: $(cat "$case_dir/out")"
-    report refuse "$label"
+    [ "$status" = 1 ] && grep -Fq -- "$needle" "$case_dir/out"
+}
+refuse_absent_with_hash() {
+    local hash=$1 needle=$2 status=0
+    BUILD_CA_SHA256=$hash run "$secret" || status=$?
+    [ "$status" = 1 ] && grep -Fq -- "$needle" "$case_dir/out" && no_apt && no_trust_or_stamp
 }
 no_apt() {
-    ! grep -q '^apt-get' "$log" || fail "$1: apt ran: $(cat "$log")"
-    ! grep -q '^openssl' "$log" || fail "$1: openssl ran: $(cat "$log")"
     NO_APT=$((NO_APT + 1))
+    ! grep -q '^apt-get' "$log" && ! grep -q '^openssl' "$log"
 }
 no_trust_or_stamp() {
-    [ ! -e "$trust/agent-vm-build.crt" ] || fail "$1: trust material was installed"
-    [ ! -e "$stamp/build-ca-sha256" ] || fail "$1: a stamp was written"
     NO_WRITES=$((NO_WRITES + 1))
+    [ ! -e "$trust/agent-vm-build.crt" ] && [ ! -e "$stamp/build-ca-sha256" ]
+}
+no_secret_ok() {
+    accept_ok && [ "$(cat "$stamp/build-ca-sha256")" = none ] && no_apt &&
+        [ ! -e "$trust/agent-vm-build.crt" ]
+}
+no_secret_existing_ok() {
+    accept_ok && [ "$(cat "$stamp/build-ca-sha256")" = none ]
+}
+matching_ok() {
+    accept_with_hash "$hash" &&
+        [ "$(cat "$stamp/build-ca-sha256")" = "sha256:$hash" ] &&
+        cmp -s "$secret" "$trust/agent-vm-build.crt" &&
+        [ -n "$(find "$trust/agent-vm-build.crt" -maxdepth 0 -type f -perm 0644)" ] &&
+        grep -q '^apt-get update$' "$log" &&
+        grep -q '^apt-get install -y --no-install-recommends ca-certificates$' "$log" &&
+        grep -q "^openssl x509 -noout -in $secret$" "$log" &&
+        grep -q '^update-ca-certificates' "$log" &&
+        [ -z "$(ls -A "$lists")" ]
+}
+secret_without_hash_ok() {
+    local status=0
+    run_without_hash "$secret" || status=$?
+    [ "$status" = 1 ] &&
+        grep -Fq 'BUILD_CA_SHA256 is required with --secret id=hostca' "$case_dir/out" &&
+        no_apt && no_trust_or_stamp
+}
+mismatch_extra_ok() {
+    [ ! -e "$stamp" ]
+}
+openssl_failure_ok() {
+    local status=0
+    PATH="$work/bin:$PATH" LOG="$log" OPENSSL_FAIL=1 BUILD_CA_TRUST_DIR="$trust" \
+        AGENT_VM_BASE_STAMP_DIR="$stamp" APT_LISTS_DIR="$lists" BUILD_CA_SHA256=$hash \
+        bash "$INSTALLER" "$secret" >"$case_dir/out" 2>&1 || status=$?
+    [ "$status" = 1 ] &&
+        grep -Fq 'hostca is not a parseable X.509 certificate' "$case_dir/out" &&
+        no_trust_or_stamp && [ ! -e "$trust/agent-vm-build.crt" ]
+}
+legacy_empty_ok() {
+    local status=0
+    PATH="$work/bin:$PATH" LOG="$log" BUILD_CA_TRUST_DIR="$trust" \
+        AGENT_VM_BASE_STAMP_DIR="$stamp" APT_LISTS_DIR="$lists" BUILD_CA_SHA256=$hash \
+        REMOVED_CA_SHIM_CACHEBUST='' bash "$INSTALLER" "$secret" >"$case_dir/out" 2>&1 || status=$?
+    [ "$status" = 1 ] &&
+        grep -Fq 'CA_SHIM_CACHEBUST was removed; use BUILD_CA_SHA256=' "$case_dir/out" &&
+        no_apt && no_trust_or_stamp
+}
+legacy_nonempty_ok() {
+    local status=0
+    PATH="$work/bin:$PATH" LOG="$log" BUILD_CA_TRUST_DIR="$trust" \
+        AGENT_VM_BASE_STAMP_DIR="$stamp" APT_LISTS_DIR="$lists" BUILD_CA_SHA256=$hash \
+        REMOVED_CA_SHIM_CACHEBUST=$hash bash "$INSTALLER" "$secret" >"$case_dir/out" 2>&1 || status=$?
+    [ "$status" = 1 ] &&
+        grep -Fq 'CA_SHIM_CACHEBUST was removed; use BUILD_CA_SHA256=' "$case_dir/out" &&
+        no_apt && no_trust_or_stamp
+}
+unsafe_lists_ok() {
+    local status=0
+    PATH="$work/bin:$PATH" LOG="$log" BUILD_CA_TRUST_DIR="$trust" \
+        AGENT_VM_BASE_STAMP_DIR="$stamp" APT_LISTS_DIR="$case_dir" BUILD_CA_SHA256=$hash \
+        bash "$INSTALLER" "$secret" >"$case_dir/out" 2>&1 || status=$?
+    [ "$status" = 1 ] &&
+        grep -Fq 'APT_LISTS_DIR must name an apt lists directory' "$case_dir/out" &&
+        no_trust_or_stamp
+}
+usage_ok() {
+    local status=0
+    PATH="$work/bin:$PATH" LOG="$log" bash "$INSTALLER" >"$case_dir/out" 2>&1 || status=$?
+    [ "$status" = 2 ] || return 1
+    status=0
+    PATH="$work/bin:$PATH" LOG="$log" bash "$INSTALLER" a b >"$case_dir/out" 2>&1 || status=$?
+    [ "$status" = 2 ]
 }
 
 fresh no-secret
-accepts 'no secret and no hash trusts nothing'
-[ "$(cat "$stamp/build-ca-sha256")" = none ] || fail 'the no-secret stamp must be none'
-no_apt 'no secret'
-[ ! -e "$trust/agent-vm-build.crt" ] || fail 'no-secret branch installed a certificate'
+expect accept 'no secret and no hash trusts nothing' no_secret_ok
 
 fresh no-secret-existing-stamp
 mkdir -p "$stamp"
 printf 'sha256:%s\n' "$hash" >"$stamp/build-ca-sha256"
-accepts "no secret over an existing stamp"
-[ "$(cat "$stamp/build-ca-sha256")" = none ] || fail 'a stale stamp survived the no-secret branch'
+expect accept 'no secret over an existing stamp' no_secret_existing_ok
 
 fresh matching
 cp "$CERT" "$secret"
-BUILD_CA_SHA256=$hash accepts 'matching reviewed certificate'
-[ "$(cat "$stamp/build-ca-sha256")" = "sha256:$hash" ] || fail 'the stamp must record sha256:<hash>'
-cmp -s "$secret" "$trust/agent-vm-build.crt" || fail 'the installed certificate differs'
-[ -n "$(find "$trust/agent-vm-build.crt" -maxdepth 0 -type f -perm 0644)" ] ||
-    fail 'the installed certificate must be 0644'
-grep -q '^apt-get update$' "$log" || fail 'the apt bootstrap did not run'
-grep -q '^apt-get install -y --no-install-recommends ca-certificates$' "$log" ||
-    fail 'ca-certificates was not installed'
-grep -q "^openssl x509 -noout -in $secret$" "$log" || fail 'the certificate was not parsed'
-grep -q '^update-ca-certificates' "$log" || fail 'the bundle was not refreshed'
-[ -z "$(ls -A "$lists")" ] || fail 'the apt lists were not removed'
+expect accept 'matching reviewed certificate' matching_ok
 
 fresh missing-secret
-BUILD_CA_SHA256=$hash refuses 'hash without a secret' 'BUILD_CA_SHA256 set but no hostca secret supplied'
-no_apt 'hash without a secret'
-no_trust_or_stamp 'hash without a secret'
+expect refuse 'hash without a secret' refuse_absent_with_hash "$hash" \
+    'BUILD_CA_SHA256 set but no hostca secret supplied'
 
 fresh empty-secret
 : >"$secret"
-BUILD_CA_SHA256=$hash refuses 'hash with an empty secret' 'BUILD_CA_SHA256 set but no hostca secret supplied'
-no_apt 'hash with an empty secret'
-no_trust_or_stamp 'hash with an empty secret'
+expect refuse 'hash with an empty secret' refuse_absent_with_hash "$hash" \
+    'BUILD_CA_SHA256 set but no hostca secret supplied'
 
 fresh secret-without-hash
 cp "$CERT" "$secret"
-status=0
-run_without_hash "$secret" || status=$?
-[ "$status" = 1 ] || fail "secret without a hash exited $status"
-grep -Fq 'BUILD_CA_SHA256 is required with --secret id=hostca' "$case_dir/out" ||
-    fail 'the missing-hash refusal is not reported'
-no_apt 'secret without a hash'
-no_trust_or_stamp 'secret without a hash'
-report refuse 'secret without a hash'
+expect refuse 'secret without a hash' secret_without_hash_ok
 
 for value in 12345 "$(printf '%063d' 0)" "$(printf '%065d' 0)" \
     "ABCDEF$(printf '%058d' 0)" "g$(printf '%063d' 0)"; do
     fresh "bad-hash-${#value}-$RANDOM"
     cp "$CERT" "$secret"
-    BUILD_CA_SHA256=$value refuses "invalid hash $value" \
+    expect refuse "invalid hash $value" refuse_absent_with_hash "$value" \
         'BUILD_CA_SHA256 must be 64 lowercase hexadecimal characters'
-    no_apt "invalid hash $value"
-    no_trust_or_stamp "invalid hash $value"
 done
 
 fresh mismatch
 cp "$CERT" "$secret"
 wrong=$(printf 'b%.0s' $(seq 1 64))
-BUILD_CA_SHA256=$wrong refuses 'mismatched certificate hash' \
-    "hostca secret is not the reviewed certificate: expected $wrong, got $hash"
-no_apt 'mismatched certificate hash'
-no_trust_or_stamp 'mismatched certificate hash'
-[ ! -e "$stamp" ] || fail 'a mismatched secret created the stamp directory'
+mismatch_ok() {
+    refuse_absent_with_hash "$wrong" \
+        "hostca secret is not the reviewed certificate: expected $wrong, got $hash" &&
+        mismatch_extra_ok
+}
+expect refuse 'mismatched certificate hash' mismatch_ok
 
 fresh not-a-certificate
 printf 'this is not a certificate\n' >"$secret"
 mismatched=$(sha256sum "$secret" | cut -d ' ' -f1)
-BUILD_CA_SHA256=$mismatched refuses 'malformed PEM' \
+expect refuse 'malformed PEM' refuse_absent_with_hash "$mismatched" \
     'hostca must contain exactly one PEM certificate and no private key'
-no_apt 'malformed PEM'
-no_trust_or_stamp 'malformed PEM'
 
 fresh private-key
 cat >"$secret" <<'PEM'
@@ -239,94 +299,45 @@ MIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8wggE7AgEAAkEAwA==
 -----END PRIVATE KEY-----
 PEM
 keyhash=$(sha256sum "$secret" | cut -d ' ' -f1)
-BUILD_CA_SHA256=$keyhash refuses 'private key instead of a certificate' \
+expect refuse 'private key instead of a certificate' refuse_absent_with_hash "$keyhash" \
     'hostca must contain exactly one PEM certificate and no private key'
-no_apt 'private key'
-no_trust_or_stamp 'private key'
 
 fresh bundle
 cat "$CERT" "$CERT" >"$secret"
 bundlehash=$(sha256sum "$secret" | cut -d ' ' -f1)
-BUILD_CA_SHA256=$bundlehash refuses 'certificate bundle' \
+expect refuse 'certificate bundle' refuse_absent_with_hash "$bundlehash" \
     'hostca must contain exactly one PEM certificate and no private key'
-no_apt 'certificate bundle'
-no_trust_or_stamp 'certificate bundle'
 
 fresh bad-base64
 sed '2s/^./*/' "$CERT" >"$secret"
 badhash=$(sha256sum "$secret" | cut -d ' ' -f1)
-BUILD_CA_SHA256=$badhash refuses 'non-base64 certificate body' \
+expect refuse 'non-base64 certificate body' refuse_absent_with_hash "$badhash" \
     'hostca must contain exactly one PEM certificate and no private key'
-no_apt 'non-base64 certificate body'
-no_trust_or_stamp 'non-base64 certificate body'
 
 fresh trailing-text
 { cat "$CERT"; printf 'trailing text\n'; } >"$secret"
 trailinghash=$(sha256sum "$secret" | cut -d ' ' -f1)
-BUILD_CA_SHA256=$trailinghash refuses 'text outside the certificate block' \
+expect refuse 'text outside the certificate block' refuse_absent_with_hash "$trailinghash" \
     'hostca must contain exactly one PEM certificate and no private key'
-no_apt 'text outside the certificate block'
-no_trust_or_stamp 'text outside the certificate block'
 
 fresh openssl-failure
 cp "$CERT" "$secret"
-status=0
-PATH="$work/bin:$PATH" LOG="$log" OPENSSL_FAIL=1 BUILD_CA_TRUST_DIR="$trust" \
-    AGENT_VM_BASE_STAMP_DIR="$stamp" APT_LISTS_DIR="$lists" BUILD_CA_SHA256=$hash \
-    bash "$INSTALLER" "$secret" >"$case_dir/out" 2>&1 || status=$?
-[ "$status" = 1 ] || fail "openssl failure exited $status"
-grep -Fq 'hostca is not a parseable X.509 certificate' "$case_dir/out" ||
-    fail 'the openssl refusal is not reported'
-no_trust_or_stamp 'openssl failure'
-[ ! -e "$trust/agent-vm-build.crt" ] || fail 'a parse failure installed the certificate'
-report refuse 'openssl parse failure installs nothing'
+expect refuse 'openssl parse failure installs nothing' openssl_failure_ok
 
 fresh legacy-empty
 cp "$CERT" "$secret"
-status=0
-PATH="$work/bin:$PATH" LOG="$log" BUILD_CA_TRUST_DIR="$trust" \
-    AGENT_VM_BASE_STAMP_DIR="$stamp" APT_LISTS_DIR="$lists" BUILD_CA_SHA256=$hash \
-    REMOVED_CA_SHIM_CACHEBUST='' bash "$INSTALLER" "$secret" >"$case_dir/out" 2>&1 || status=$?
-[ "$status" = 1 ] || fail "an empty legacy argument exited $status"
-grep -Fq 'CA_SHIM_CACHEBUST was removed; use BUILD_CA_SHA256=' "$case_dir/out" ||
-    fail 'the migration tripwire is not reported for an empty legacy value'
-no_apt 'empty legacy argument'
-no_trust_or_stamp 'empty legacy argument'
-report refuse 'the migration tripwire rejects an empty legacy argument'
+expect refuse 'the migration tripwire rejects an empty legacy argument' legacy_empty_ok
 
 fresh legacy-nonempty
 cp "$CERT" "$secret"
-status=0
-PATH="$work/bin:$PATH" LOG="$log" BUILD_CA_TRUST_DIR="$trust" \
-    AGENT_VM_BASE_STAMP_DIR="$stamp" APT_LISTS_DIR="$lists" BUILD_CA_SHA256=$hash \
-    REMOVED_CA_SHIM_CACHEBUST=$hash bash "$INSTALLER" "$secret" >"$case_dir/out" 2>&1 || status=$?
-[ "$status" = 1 ] || fail "a legacy argument exited $status"
-grep -Fq 'CA_SHIM_CACHEBUST was removed; use BUILD_CA_SHA256=' "$case_dir/out" ||
-    fail 'the migration tripwire is not reported for a legacy value'
-no_apt 'legacy argument'
-no_trust_or_stamp 'legacy argument'
-report refuse 'the migration tripwire rejects any legacy value'
+expect refuse 'the migration tripwire rejects any legacy value' legacy_nonempty_ok
 
 fresh unsafe-lists-directory
 cp "$CERT" "$secret"
-status=0
-PATH="$work/bin:$PATH" LOG="$log" BUILD_CA_TRUST_DIR="$trust" \
-    AGENT_VM_BASE_STAMP_DIR="$stamp" APT_LISTS_DIR="$case_dir" BUILD_CA_SHA256=$hash \
-    bash "$INSTALLER" "$secret" >"$case_dir/out" 2>&1 || status=$?
-[ "$status" = 1 ] || fail "a non-lists APT_LISTS_DIR exited $status"
-grep -Fq 'APT_LISTS_DIR must name an apt lists directory' "$case_dir/out" ||
-    fail 'the unsafe lists directory is not named'
-no_trust_or_stamp 'unsafe lists directory'
-report refuse 'a non-lists APT_LISTS_DIR is refused before any write'
+expect refuse 'a non-lists APT_LISTS_DIR is refused before any write' unsafe_lists_ok
 
 fresh usage
-status=0
-PATH="$work/bin:$PATH" LOG="$log" bash "$INSTALLER" >"$case_dir/out" 2>&1 || status=$?
-[ "$status" = 2 ] || fail "no secret argument exited $status, wanted 2"
-status=0
-PATH="$work/bin:$PATH" LOG="$log" bash "$INSTALLER" a b >"$case_dir/out" 2>&1 || status=$?
-[ "$status" = 2 ] || fail "two arguments exited $status, wanted 2"
-report usage 'usage errors exit 2'
+expect usage 'usage errors exit 2' usage_ok
 
 check_roster
 
