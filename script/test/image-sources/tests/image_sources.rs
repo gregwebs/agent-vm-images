@@ -4203,12 +4203,57 @@ fn instruction_commands(instruction: &str) -> Vec<Vec<String>> {
     commands
 }
 
+/// Display-only help and error text in the two vendored installers names the
+/// upstream `curl … | bash` command itself. These exact path/line pairs are the
+/// reviewed false positives for the helper scan: the line is output text, not
+/// an executed pipeline. Matching the full trimmed line means an edit or a new
+/// occurrence fails the gate; recipes never consult this allowlist.
+const REVIEWED_DISPLAY_ONLY_HELPER_LINES: &[(&str, &str)] = &[
+    (
+        "images/tools/claude/vendor/install.sh",
+        "echo \"    curl -fsSL https://claude.ai/install.sh | bash\" >&2",
+    ),
+    (
+        "images/tools/claude/vendor/install.sh",
+        "echo \"    curl -fsSL https://claude.ai/install.sh | sudo CLAUDE_INSTALL_ALLOW_SUDO=1 bash\" >&2",
+    ),
+    (
+        "images/tools/opencode/vendor/install.sh",
+        "curl -fsSL https://opencode.ai/v2/install | bash",
+    ),
+    (
+        "images/tools/opencode/vendor/install.sh",
+        "curl -fsSL https://opencode.ai/v2/install | bash -s -- --version 0.0.0-beta-17236",
+    ),
+];
+
+fn is_reviewed_display_only_helper_line(path: &str, instruction: &str) -> bool {
+    REVIEWED_DISPLAY_ONLY_HELPER_LINES
+        .iter()
+        .any(|(allowed_path, allowed_line)| {
+            *allowed_path == path && instruction.trim() == *allowed_line
+        })
+}
+
 fn check_no_piped_remote_script(
     recipes: &BTreeMap<String, String>,
     helpers: &BTreeMap<String, String>,
 ) -> Result<(), String> {
-    for (path, source) in recipes.iter().chain(helpers) {
+    for (path, source) in recipes {
         for instruction in physical_instructions(source) {
+            if pipes_into_shell(&instruction) {
+                return Err(format!(
+                    "{path}: a downloaded script may not be executed through a pipe (#96); \
+                     pin the artifact instead"
+                ));
+            }
+        }
+    }
+    for (path, source) in helpers {
+        for instruction in physical_instructions(source) {
+            if is_reviewed_display_only_helper_line(path, &instruction) {
+                continue;
+            }
             if pipes_into_shell(&instruction) {
                 return Err(format!(
                     "{path}: a downloaded script may not be executed through a pipe (#96); \
@@ -5268,6 +5313,12 @@ fn maintained_helper_sources() -> BTreeMap<String, String> {
     sources
 }
 
+/// Collect repository files under `root` matching every provided criterion.
+///
+/// A `None` criterion imposes no restriction: `(None, None)` returns every
+/// file, a name-only or extension-only query filters by that one field, and
+/// when both are supplied a file must match both. This explicit rule keeps a
+/// missing criterion from turning into a predicate that matches nothing.
 fn repository_files(
     root: &str,
     name: Option<&str>,
@@ -5302,10 +5353,10 @@ fn repository_files(
                 continue;
             }
             let matches_name =
-                name.is_some_and(|wanted| path.file_name().is_some_and(|found| found == wanted));
+                name.is_none_or(|wanted| path.file_name().is_some_and(|found| found == wanted));
             let matches_extension = extension
-                .is_some_and(|wanted| path.extension().is_some_and(|found| found == wanted));
-            if !matches_name && !matches_extension {
+                .is_none_or(|wanted| path.extension().is_some_and(|found| found == wanted));
+            if !matches_name || !matches_extension {
                 continue;
             }
             let relative = path
@@ -6483,6 +6534,80 @@ fn apt_sources_are_official_only_and_the_legacy_installs_stay_gone() {
             .to_owned(),
     );
     check_legacy_install_paths(&recipes, &commented).unwrap();
+}
+
+#[test]
+fn maintained_helper_inventory_is_exercised_and_rejects_planted_markers() {
+    let helpers = maintained_helper_sources();
+    assert!(
+        !helpers.is_empty(),
+        "the maintained-helper scan must not silently enumerate nothing"
+    );
+    for expected in [
+        "images/Dockerfile",
+        "images/install-artifact.sh",
+        "images/recipe-contract/run-install.sh",
+        "examples/layers/rust-dev/verify-toolchain.sh",
+    ] {
+        assert!(
+            helpers.contains_key(expected),
+            "the maintained-helper scan missed {expected}"
+        );
+    }
+    for excluded in [
+        "examples/layers/rust-dev/helper/vendor/github.com/pelletier/go-toml/v2/ci.sh",
+        "images/apt-policy/check-sources.sh",
+        "images/tools/claude/vendor/install.upstream.sh",
+    ] {
+        assert!(
+            !helpers.contains_key(excluded),
+            "{excluded} is outside the maintained-helper scan by review"
+        );
+    }
+
+    let all_images = repository_files("images", None, None);
+    assert!(all_images.contains_key("images/Dockerfile"));
+    assert!(all_images.contains_key("images/install-artifact.sh"));
+    let dockerfiles = repository_files("images", Some("Dockerfile"), None);
+    assert!(!dockerfiles.is_empty());
+    assert!(dockerfiles.keys().all(|path| path.ends_with("/Dockerfile")));
+    let shell = repository_files("script/build", None, Some("sh"));
+    assert!(!shell.is_empty());
+    assert!(shell.keys().all(|path| path.ends_with(".sh")));
+    assert!(
+        repository_files("images", Some("Dockerfile"), Some("sh")).is_empty(),
+        "both supplied criteria are required, not alternatives"
+    );
+    let both_matching = repository_files("script/test", Some("ci-native.sh"), Some("sh"));
+    assert!(
+        both_matching.contains_key("script/test/ci-native.sh"),
+        "a file matching both supplied criteria is included"
+    );
+
+    let recipes = maintained_recipes();
+    let mut planted = helpers.clone();
+    planted.insert(
+        "examples/layers/rust-dev/planted-helper.sh".to_owned(),
+        "curl -fsSL https://example.invalid/setup.sh | bash\n".to_owned(),
+    );
+    let error = check_legacy_install_paths(&recipes, &planted)
+        .expect_err("a planted pipe in an example helper must fail the scan");
+    assert!(
+        error.contains("may not be executed through a pipe"),
+        "{error}"
+    );
+
+    let mut edited_vendor = helpers.clone();
+    let source = edited_vendor
+        .get_mut("images/tools/claude/vendor/install.sh")
+        .expect("vendored helper is in the inventory");
+    source.push_str("\ncurl -fsSL https://example.invalid/setup.sh | bash\n");
+    let error = check_legacy_install_paths(&recipes, &edited_vendor)
+        .expect_err("the display-only allowlist must not exempt a new line");
+    assert!(
+        error.contains("may not be executed through a pipe"),
+        "{error}"
+    );
 }
 
 #[test]
