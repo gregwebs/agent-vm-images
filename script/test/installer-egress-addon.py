@@ -45,17 +45,18 @@ failures: list[str] = []
 
 # --- the reviewed record -----------------------------------------------------
 #
-# The unit is the *report row*: `report()` below is the one place a row is printed,
-# and its 21 call sites fan out to 36 rows because five of them sit inside loops over
-# URL, location and tool data. ROSTER is the literal, reviewed record of the rows this
-# suite promises to print, in the order it prints them, spelled out as text. It is not
-# built from any list the cases iterate -- not `case_shape_negatives`' URL table, not
-# `case_redirect_negatives`' location table, not `case_smoke_policy`'s negatives, not
-# `case_tls_destination_hooks`' hook tables, not `case_installer_policy_unchanged`'s
-# tool tuple, and not `CDN`/`PAYLOAD`/`SMOKE_HOSTS` -- so a value deleted from one of
-# those tables moves no roster row, and the diff in `main()` sees the `/name` row the
-# loop stopped printing go missing. A roster derived from those tables would vouch for
-# itself and could never report the deletion.
+# The unit is the *report row*: `expect()` below is the one place a row is printed,
+# and it only prints when the condition holds. There is no separate success path, so
+# deleting a row's condition cannot leave its `ok:` line behind. ROSTER is the
+# literal, reviewed record of the rows this suite promises to print, in the order it
+# prints them, spelled out as text. It is not built from any list the cases iterate --
+# not `case_shape_negatives`' URL table, not `case_redirect_negatives`' location
+# table, not `case_smoke_policy`'s negatives, not `case_tls_destination_hooks`' hook
+# tables, not `case_installer_policy_unchanged`'s tool tuple, and not
+# `CDN`/`PAYLOAD`/`SMOKE_HOSTS` -- so a value deleted from one of those tables moves
+# no roster row, and the diff in `main()` sees the `/name` row the loop stopped
+# printing go missing. A roster derived from those tables would vouch for itself and
+# could never report the deletion.
 #
 # `main()` diffs what ran against it the way
 # `script/test/pinsuite/dshverify/fixture.go`'s `rosterDiff` diffs its completed set,
@@ -64,11 +65,8 @@ failures: list[str] = []
 # (request, CONNECT authority, upstream connection, eager strategy), so the roster
 # stays order-sensitive.
 #
-# There is no count line. `report()` is this suite's only choke point, so any total over
-# its rows would restate the name list as a number (#340). A counter over the 47
-# `fail(...)` call sites would count the failing subset of those same rows, which is the
-# same unit again, not a second one -- so there is no second counter, rather than one
-# invented by wrapping every `if`.
+# There is no count line. `expect()` is this suite's only choke point, so any total
+# over its rows would restate the name list as a number (#340).
 ROSTER = (
     'payload_request_allowed',
     'payload_request_refused/http',
@@ -83,8 +81,25 @@ ROSTER = (
     'redirect_target_refused/repo_origin',
     'deny_pattern_wins_over_learned',
     'unlisted_request_denied',
-    'agy_profile',
-    'claude_profile',
+    'agy_profile/config',
+    'agy_profile/allowed',
+    'agy_profile/tag_api',
+    'agy_profile/manifest',
+    'agy_profile/gcs',
+    'agy_profile/musl',
+    'claude_profile/config',
+    'claude_profile/allowed',
+    'claude_profile/manifest',
+    'claude_profile/signature',
+    'claude_profile/zst_manifest',
+    'claude_profile/raw_sig',
+    'claude_profile/zst_payload',
+    'claude_profile/key',
+    'claude_profile/other_arch',
+    'claude_profile/musl',
+    'claude_profile/npm',
+    'claude_profile/telemetry',
+    'claude_profile/redirect',
     'network_request_config',
     'network_request_policy/declared',
     'network_request_policy/unlisted',
@@ -101,6 +116,7 @@ ROSTER = (
     'tls_destination/server-unlisted',
     'tls_destination/server-port',
     'tls_destination/server-sni',
+    'tls_destination/server-ok',
     'tls_destination/upstream',
     'tls_destination/eager',
     'installer_policy_unchanged/codex',
@@ -112,14 +128,15 @@ ROSTER = (
 REPORTED = []
 
 
-def report(label: str) -> None:
-    REPORTED.append(label)
-    print(f'ok: {label}')
-
-
-def fail(label: str, detail: object) -> None:
-    failures.append(f'{label}: {detail}')
-    print(f'FAIL: {label}: {detail}', file=sys.stderr)
+def expect(condition: bool, label: str, detail: object = '') -> bool:
+    """The single assertion choke point: report only when `condition` holds."""
+    if condition:
+        REPORTED.append(label)
+        print(f'ok: {label}')
+    else:
+        failures.append(f'{label}: {detail}')
+        print(f'FAIL: {label}: {detail}', file=sys.stderr)
+    return condition
 
 
 # --- a stub `mitmproxy` package ----------------------------------------------
@@ -271,15 +288,12 @@ def case_payload_is_allowed(addon, work: Path) -> None:
     label = 'payload_request_allowed'
     flow = StubFlow(PAYLOAD)
     addon.request(flow)
-    if flow.response is not None:
-        fail(label, f'refused with {flow.response.status_code}')
-        return
     log = (work / 'egress.log').read_text()
     expected = f'ALLOW https://github.com/openai/codex/releases/download/{RELEASE}/'
-    if expected not in log:
-        fail(label, f'the log line is not the format the stream assertion reads: {log!r}')
-    else:
-        report(label)
+    condition = flow.response is None and expected in log
+    detail = (f'refused with {flow.response.status_code}' if flow.response is not None
+              else f'the log line is not the format the stream assertion reads: {log!r}')
+    expect(condition, label, detail)
 
 
 def case_shape_negatives(addon, work: Path) -> None:
@@ -291,10 +305,8 @@ def case_shape_negatives(addon, work: Path) -> None:
         label = f'payload_request_refused/{name}'
         flow = StubFlow(url)
         addon.request(flow)
-        if flow.response is None or flow.response.status_code != 403:
-            fail(label, 'accepted')
-        else:
-            report(label)
+        expect(flow.response is not None and flow.response.status_code == 403,
+               label, 'accepted')
 
 
 def case_redirect_followed(addon, work: Path) -> None:
@@ -306,18 +318,24 @@ def case_redirect_followed(addon, work: Path) -> None:
     follow = StubFlow(CDN)
     addon.request(follow)
     log = (work / 'egress.log').read_text()
+    condition = (
+        not (redirect.response is not None and redirect.response.status_code == 403)
+        and 'LEARN https://release-assets.githubusercontent.com/' in log
+        and follow.response is None
+        and 'ALLOW-LEARNED https://release-assets.githubusercontent.com/' in log
+        and 'REVIEW-SIGNED-SECRET' not in log and 'REVIEW-TOKEN' not in log
+    )
     if redirect.response is not None and redirect.response.status_code == 403:
-        fail(label, 'the allowed response to the payload was refused')
+        detail = 'the allowed response to the payload was refused'
     elif 'LEARN https://release-assets.githubusercontent.com/' not in log:
-        fail(label, f'the CDN target was not learned: {log!r}')
+        detail = f'the CDN target was not learned: {log!r}'
     elif follow.response is not None:
-        fail(label, 'the learned target was refused')
+        detail = 'the learned target was refused'
     elif 'ALLOW-LEARNED https://release-assets.githubusercontent.com/' not in log:
-        fail(label, f'the follow-up is not logged as learned: {log!r}')
-    elif 'REVIEW-SIGNED-SECRET' in log or 'REVIEW-TOKEN' in log:
-        fail(label, 'the log leaked a signed query value')
+        detail = f'the follow-up is not logged as learned: {log!r}'
     else:
-        report(label)
+        detail = 'the log leaked a signed query value'
+    expect(condition, label, detail)
 
 
 def case_redirect_negatives(addon, work: Path) -> None:
@@ -342,14 +360,18 @@ def case_redirect_negatives(addon, work: Path) -> None:
         follow = StubFlow(location)
         scenario.request(follow)
         text = log.read_text()
+        condition = (
+            redirect.response is not None and redirect.response.status_code == 403
+            and 'DENY redirect-target-refused' in text
+            and follow.response is not None and follow.response.status_code == 403
+        )
         if redirect.response is None or redirect.response.status_code != 403:
-            fail(label, 'an unlearnable redirect target was accepted')
+            detail = 'an unlearnable redirect target was accepted'
         elif 'DENY redirect-target-refused' not in text:
-            fail(label, f'no refusal was logged: {text!r}')
-        elif follow.response is None or follow.response.status_code != 403:
-            fail(label, 'the refused target was still requestable')
+            detail = f'no refusal was logged: {text!r}'
         else:
-            report(label)
+            detail = 'the refused target was still requestable'
+        expect(condition, label, detail)
 
 
 def case_deny_patterns_apply_to_learned(addon, work: Path) -> None:
@@ -364,24 +386,25 @@ def case_deny_patterns_apply_to_learned(addon, work: Path) -> None:
     follow = StubFlow(target)
     scenario.request(follow)
     text = log.read_text()
+    condition = (
+        follow.response is not None and follow.response.status_code == 403
+        and 'DENY deny-pattern' in text and 'ALLOW-LEARNED' not in text
+    )
     if follow.response is None or follow.response.status_code != 403:
-        fail(label, 'a denied path was requestable after the redirect')
+        detail = 'a denied path was requestable after the redirect'
     elif 'DENY deny-pattern' not in text:
-        fail(label, f'the deny pattern was not applied to the learned target: {text!r}')
-    elif 'ALLOW-LEARNED' in text:
-        fail(label, f'a learned URL bypassed a deny pattern: {text!r}')
+        detail = f'the deny pattern was not applied to the learned target: {text!r}'
     else:
-        report(label)
+        detail = f'a learned URL bypassed a deny pattern: {text!r}'
+    expect(condition, label, detail)
 
 
 def case_unlisted_is_denied(addon, work: Path) -> None:
     label = 'unlisted_request_denied'
     flow = StubFlow('https://api.github.com/repos/openai/codex/releases/latest')
     addon.request(flow)
-    if flow.response is None or flow.response.status_code != 403:
-        fail(label, 'an unlisted URL was accepted')
-    else:
-        report(label)
+    expect(flow.response is not None and flow.response.status_code == 403,
+           label, 'an unlisted URL was accepted')
 
 
 def case_agy_profile(platform: str, work: Path) -> None:
@@ -404,15 +427,15 @@ def case_agy_profile(platform: str, work: Path) -> None:
     if '/google-antigravity/antigravity-cli/releases/download/' not in payload \
             or '/agy_cli_linux_' not in payload:
         problems.append(f'the allowed path is not the agy asset: {payload}')
-    if problems:
-        fail(label, '; '.join(problems))
+    if not expect(not problems, f'{label}/config', '; '.join(problems)):
         return
     log = work / 'agy.log'
     scenario = load_addon(_write_config(work, 'agy-config.json', config), log)
     allowed = StubFlow(payload)
     scenario.request(allowed)
-    if allowed.response is not None:
-        fail(label, f'the pinned asset was refused with {allowed.response.status_code}')
+    if not expect(allowed.response is None, f'{label}/allowed',
+                  f'the pinned asset was refused with {allowed.response.status_code}'
+                  if allowed.response is not None else ''):
         return
     for name, url in [
             ('tag_api', 'https://api.github.com/repos/google-antigravity/antigravity-cli'
@@ -423,10 +446,8 @@ def case_agy_profile(platform: str, work: Path) -> None:
             ('musl', payload.replace('.tar.gz', '_musl.tar.gz'))]:
         denied = StubFlow(url)
         scenario.request(denied)
-        if denied.response is None or denied.response.status_code != 403:
-            fail(f'{label}/{name}', 'accepted')
-            return
-    report(label)
+        expect(denied.response is not None and denied.response.status_code == 403,
+               f'{label}/{name}', 'accepted')
 
 
 def case_claude_profile(platform: str, work: Path) -> None:
@@ -459,15 +480,15 @@ def case_claude_profile(platform: str, work: Path) -> None:
     if '/claude-code-releases/' not in payload or '/claude' != payload[-7:] \
             or '/manifest' in payload:
         problems.append(f'the allowed path is not the payload: {payload}')
-    if problems:
-        fail(label, '; '.join(problems))
+    if not expect(not problems, f'{label}/config', '; '.join(problems)):
         return
     log = work / 'claude.log'
     scenario = load_addon(_write_config(work, 'claude-config.json', config), log)
     allowed = StubFlow(payload)
     scenario.request(allowed)
-    if allowed.response is not None:
-        fail(label, f'the pinned payload was refused with {allowed.response.status_code}')
+    if not expect(allowed.response is None, f'{label}/allowed',
+                  f'the pinned payload was refused with {allowed.response.status_code}'
+                  if allowed.response is not None else ''):
         return
     release = payload.rsplit('/', 2)[0]
     token = payload.rsplit('/', 2)[1]
@@ -487,25 +508,25 @@ def case_claude_profile(platform: str, work: Path) -> None:
     for name, url in negatives:
         denied = StubFlow(url)
         scenario.request(denied)
-        if denied.response is None or denied.response.status_code != 403:
-            fail(f'{label}/{name}', f'accepted {url}')
-            return
+        expect(denied.response is not None and denied.response.status_code == 403,
+               f'{label}/{name}', f'accepted {url}')
     # A redirect on the allowed response is a route change, not a target to learn.
     redirect = StubFlow(payload)
     redirect.redirect('https://release-assets.githubusercontent.com/x/claude')
     scenario.request(redirect)
     scenario.response(redirect)
     text = (work / 'claude.log').read_text()
+    condition = (
+        redirect.response is not None and redirect.response.status_code == 403
+        and 'DENY redirect' in text and 'LEARN' not in text
+    )
     if redirect.response is None or redirect.response.status_code != 403:
-        fail(f'{label}/redirect', 'an allowed response with a redirect was not blocked')
-        return
-    if 'DENY redirect' not in text:
-        fail(f'{label}/redirect', f'no redirect refusal was logged: {text!r}')
-        return
-    if 'LEARN' in text:
-        fail(f'{label}/redirect', f'a redirect target was learned: {text!r}')
-        return
-    report(label)
+        detail = 'an allowed response with a redirect was not blocked'
+    elif 'DENY redirect' not in text:
+        detail = f'no redirect refusal was logged: {text!r}'
+    else:
+        detail = f'a redirect target was learned: {text!r}'
+    expect(condition, f'{label}/redirect', detail)
 
 
 # --- the runtime network-request smoke's config (ADR 0014) --------------------
@@ -548,10 +569,7 @@ def case_smoke_config(config: dict, work: Path) -> None:
         problems.append(f'allow rules {config.get("allow")!r}')
     if any(rule.get('path') != '^/' for rule in config.get('allow') or []):
         problems.append(f'allow paths {config.get("allow")!r}')
-    if problems:
-        fail(label, '; '.join(problems))
-        return
-    report(label)
+    expect(not problems, label, '; '.join(problems))
 
 
 def case_smoke_policy(addon, work: Path, log: Path) -> None:
@@ -559,13 +577,13 @@ def case_smoke_policy(addon, work: Path, log: Path) -> None:
     label = 'network_request_policy'
     allowed = StubFlow('https://index.crates.io/config.json')
     addon.request(allowed)
-    if allowed.response is not None:
-        fail(f'{label}/declared', f'refused with {allowed.response.status_code}')
+    condition = (allowed.response is None
+                 and 'ALLOW https://index.crates.io/config.json' in log.read_text())
+    detail = (f'refused with {allowed.response.status_code}'
+              if allowed.response is not None
+              else f'no ALLOW line: {log.read_text()!r}')
+    if not expect(condition, f'{label}/declared', detail):
         return
-    if 'ALLOW https://index.crates.io/config.json' not in log.read_text():
-        fail(f'{label}/declared', f'no ALLOW line: {log.read_text()!r}')
-        return
-    report(f'{label}/declared')
     for name, url, reason in [
             ('unlisted', 'https://example.com/', 'unlisted'),
             ('http', 'http://index.crates.io/', 'https-required'),
@@ -573,12 +591,12 @@ def case_smoke_policy(addon, work: Path, log: Path) -> None:
             ('query', 'https://index.crates.io/api?q=1', 'no-query-required')]:
         flow = StubFlow(url)
         addon.request(flow)
-        if flow.response is None or flow.response.status_code != 403:
-            fail(f'{label}/{name}', f'accepted {url}')
-        elif f'DENY {reason}' not in log.read_text():
-            fail(f'{label}/{name}', f'no DENY {reason}: {log.read_text()!r}')
-        else:
-            report(f'{label}/{name}')
+        condition = (flow.response is not None and flow.response.status_code == 403
+                     and f'DENY {reason}' in log.read_text())
+        detail = (f'accepted {url}' if flow.response is None
+                  or flow.response.status_code != 403
+                  else f'no DENY {reason}: {log.read_text()!r}')
+        expect(condition, f'{label}/{name}', detail)
     # Learning is off in this config: an undeclared redirect target stays
     # unlisted, which is the case the mode exists for.
     redirect = StubFlow('https://index.crates.io/config.json')
@@ -588,12 +606,14 @@ def case_smoke_policy(addon, work: Path, log: Path) -> None:
     follow = StubFlow('https://cdn.example/crates/itoa/1.0.15/download')
     addon.request(follow)
     text = log.read_text()
+    condition = ('LEARN' not in text and 'ALLOW-LEARNED' not in text
+                 and follow.response is not None
+                 and follow.response.status_code == 403)
     if 'LEARN' in text or 'ALLOW-LEARNED' in text:
-        fail(f'{label}/redirect', f'an undeclared target was learned: {text!r}')
-    elif follow.response is None or follow.response.status_code != 403:
-        fail(f'{label}/redirect', 'the undeclared redirect target was requestable')
+        detail = f'an undeclared target was learned: {text!r}'
     else:
-        report(f'{label}/redirect')
+        detail = 'the undeclared redirect target was requestable'
+    expect(condition, f'{label}/redirect', detail)
 
 
 def logged(log: Path) -> str:
@@ -608,29 +628,25 @@ def case_tls_destination_hooks(work: Path) -> None:
     config = work / 'smoke-config.json'
     addon = load_addon(config, log)
     addon.running()
-    if 'DENY' in logged(log):
-        fail(f'{label}/running', f'a lazy proxy was refused: {logged(log)!r}')
-        return
-    report(f'{label}/running')
+    expect('DENY' not in logged(log), f'{label}/running',
+           f'a lazy proxy was refused: {logged(log)!r}')
 
     listed = StubFlow('https://index.crates.io/config.json')
     addon.http_connect(listed)
-    if listed.response is not None:
-        fail(f'{label}/connect-declared', 'a declared CONNECT authority was refused')
-    else:
-        report(f'{label}/connect-declared')
+    expect(listed.response is None, f'{label}/connect-declared',
+           'a declared CONNECT authority was refused')
 
     for name, url, host_reason in [
             ('connect-unlisted', 'https://example.com/', 'connect-unlisted'),
             ('connect-port', 'https://index.crates.io:8443/', 'connect-unlisted')]:
         flow = StubFlow(url)
         addon.http_connect(flow)
-        if flow.response is None or flow.response.status_code != 403:
-            fail(f'{label}/{name}', f'accepted {url}')
-        elif f'DENY {host_reason}' not in logged(log):
-            fail(f'{label}/{name}', f'no DENY {host_reason}: {logged(log)!r}')
-        else:
-            report(f'{label}/{name}')
+        condition = (flow.response is not None and flow.response.status_code == 403
+                     and f'DENY {host_reason}' in logged(log))
+        detail = (f'accepted {url}' if flow.response is None
+                  or flow.response.status_code != 403
+                  else f'no DENY {host_reason}: {logged(log)!r}')
+        expect(condition, f'{label}/{name}', detail)
 
     # Host, SNI and CONNECT authority must name the same declared host.
     for name, flow, reason in [
@@ -640,12 +656,12 @@ def case_tls_destination_hooks(work: Path) -> None:
             ('sni-mismatch', StubFlow('https://index.crates.io/', sni='example.com'),
              'sni-mismatch')]:
         addon.request(flow)
-        if flow.response is None or flow.response.status_code != 403:
-            fail(f'{label}/{name}', 'accepted')
-        elif f'DENY {reason}' not in logged(log):
-            fail(f'{label}/{name}', f'no DENY {reason}: {logged(log)!r}')
-        else:
-            report(f'{label}/{name}')
+        condition = (flow.response is not None and flow.response.status_code == 403
+                     and f'DENY {reason}' in logged(log))
+        detail = ('accepted' if flow.response is None
+                  or flow.response.status_code != 403
+                  else f'no DENY {reason}: {logged(log)!r}')
+        expect(condition, f'{label}/{name}', detail)
 
     for name, address, sni in [
             ('server-unlisted', ('example.com', 443), 'example.com'),
@@ -653,23 +669,19 @@ def case_tls_destination_hooks(work: Path) -> None:
             ('server-sni', ('index.crates.io', 443), 'example.com')]:
         data = StubServerConnectionHookData(address, sni)
         addon.server_connect(data)
-        if data.server.error is None:
-            fail(f'{label}/{name}', 'the upstream connection was allowed')
-        elif 'DENY server-unlisted' not in logged(log):
-            fail(f'{label}/{name}', f'no DENY server-unlisted: {logged(log)!r}')
-        else:
-            report(f'{label}/{name}')
+        condition = (data.server.error is not None
+                     and 'DENY server-unlisted' in logged(log))
+        detail = ('the upstream connection was allowed' if data.server.error is None
+                  else f'no DENY server-unlisted: {logged(log)!r}')
+        expect(condition, f'{label}/{name}', detail)
 
     connected = StubServerConnectionHookData(('index.crates.io', 443), 'index.crates.io')
     addon.server_connect(connected)
-    if connected.server.error is not None:
-        fail(f'{label}/server-ok', 'a declared destination was refused')
-    else:
+    if expect(connected.server.error is None, f'{label}/server-ok',
+              'a declared destination was refused'):
         addon.server_connected(connected)
-        if 'UPSTREAM https://index.crates.io/' not in logged(log):
-            fail(f'{label}/upstream', f'no UPSTREAM line: {logged(log)!r}')
-        else:
-            report(f'{label}/upstream')
+        expect('UPSTREAM https://index.crates.io/' in logged(log),
+               f'{label}/upstream', f'no UPSTREAM line: {logged(log)!r}')
 
     # The default eager strategy contacts the origin at CONNECT time, before any
     # request hook can compare the Host with it: fail closed instead.
@@ -686,12 +698,13 @@ def case_tls_destination_hooks(work: Path) -> None:
     data = StubServerConnectionHookData(('index.crates.io', 443), 'index.crates.io')
     eager.server_connect(data)
     text = logged(eager_log)
+    condition = ('DENY eager-connection-strategy' in text
+                 and request_flow.response is not None and data.server.error is not None)
     if 'DENY eager-connection-strategy' not in text:
-        fail(f'{label}/eager', f'no eager refusal was logged: {text!r}')
-    elif request_flow.response is None or data.server.error is None:
-        fail(f'{label}/eager', 'an eager proxy still allowed a request or a connection')
+        detail = f'no eager refusal was logged: {text!r}'
     else:
-        report(f'{label}/eager')
+        detail = 'an eager proxy still allowed a request or a connection'
+    expect(condition, f'{label}/eager', detail)
 
 
 def case_installer_policy_unchanged(platform: str, work: Path) -> None:
@@ -700,7 +713,7 @@ def case_installer_policy_unchanged(platform: str, work: Path) -> None:
         label = f'installer_policy_unchanged/{tool}'
         config = gate_config(platform, tool)
         if 'enforce_tls_destination' in config:
-            fail(label, 'the installer config opted into the runtime gate')
+            expect(False, label, 'the installer config opted into the runtime gate')
             continue
         log = work / f'installer-{tool}.log'
         addon = load_addon(_write_config(work, f'installer-{tool}.json', config), log)
@@ -712,14 +725,15 @@ def case_installer_policy_unchanged(platform: str, work: Path) -> None:
         addon.server_connect(data)
         addon.server_connected(data)
         text = logged(log)
+        condition = (flow.response is None and data.server.error is None
+                     and 'UPSTREAM' not in text)
         if flow.response is not None:
-            fail(label, 'http_connect refused a CONNECT for the installer gate')
+            detail = 'http_connect refused a CONNECT for the installer gate'
         elif data.server.error is not None:
-            fail(label, 'server_connect killed an upstream for the installer gate')
-        elif 'UPSTREAM' in text:
-            fail(label, f'the installer gate now logs destinations: {text!r}')
+            detail = 'server_connect killed an upstream for the installer gate'
         else:
-            report(label)
+            detail = f'the installer gate now logs destinations: {text!r}'
+        expect(condition, label, detail)
 
 
 def _write_config(work: Path, name: str, config: dict) -> Path:
@@ -770,14 +784,6 @@ def main(argv: list[str]) -> int:
         case_smoke_policy(load_addon(smoke_path, smoke_log), work, smoke_log)
         case_tls_destination_hooks(work)
         case_installer_policy_unchanged(arguments.platform, work)
-    # The limit this roster does not cover, stated where the check lives: `report(label)`
-    # is called on the success path of an `if …: fail(...) else: report(...)`, so a
-    # mutation that deletes one of those conditions while leaving its `report(label)` in
-    # place still prints the row and this diff still passes. No choke point fires only
-    # when a check held, so the roster cannot see that deletion. The honest fix is an
-    # `expect(condition, label)` helper that reports only when the condition is true, a
-    # restructure of the 21 `report(...)` sites and 47 `fail(...)` sites, deferred as a
-    # follow-up on #362 rather than claimed here.
     missing, unexpected = roster_diff()
     problems = []
     if missing or unexpected:

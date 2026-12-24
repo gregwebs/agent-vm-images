@@ -123,11 +123,12 @@ failures: list[str] = []
 
 # --- the reviewed record -----------------------------------------------------
 #
-# The unit is the *report row*: `report()` below is the one place a row is printed,
-# and its 17 call sites fan out to 101 rows because many sit inside loops over
-# data tables. `expect_refusal()` and `expect_agy_refusal()` both end in
-# `report(label)`, so they report the same unit, not a parallel one. ROSTER is the
-# literal, reviewed record of the rows this suite promises to print, in the order
+# The unit is the *report row*: `expect()` below is the only assertion choke
+# point and the only place a row is printed, and its call sites fan out to 104
+# rows because many sit inside loops over data tables. `expect_refusal()` and
+# `expect_agy_refusal()` both end in `expect(condition, label, ...)`, so they
+# report the same unit, not a parallel one. ROSTER is the literal, reviewed record
+# of the rows this suite promises to print, in the order
 # it prints them, spelled out as text. It is not built from any table the cases
 # iterate -- not `case_hostile_members`' `expectations`, not `case_url_mutations`'
 # `rows`, not `case_agy_archive_bytes`' hostile-shape table, not
@@ -145,11 +146,10 @@ failures: list[str] = []
 # Order is load-bearing: rows are sequential stages of cases and loops, so the
 # roster stays order-sensitive.
 #
-# There is no count line and no second counter. `report()` is this suite's only
-# choke point, and `expect_refusal()`/`expect_agy_refusal()` report the same unit;
-# a counter over `fail()` would count the failing subset of those same rows, which
-# is the same unit again. No different unit exists at an existing choke point, so
-# none is invented by wrapping every `if`.
+# There is no count line and no second counter. `expect()` is this suite's only
+# assertion choke point, and `expect_refusal()`/`expect_agy_refusal()` report the
+# same unit. A row that is not printed is a failure: deleting a condition cannot
+# silently leave the row reported.
 ROSTER = (
     'both artifacts install from the committed evidence and publish the declared payload',
     'changed bytes are refused before extraction',
@@ -265,14 +265,14 @@ ROSTER = (
 REPORTED = []
 
 
-def report(label: str) -> None:
-    REPORTED.append(label)
-    print(f'ok: {label}')
-
-
-def fail(label: str, detail: str) -> None:
-    failures.append(f'{label}: {detail}')
-    print(f'FAIL: {label}: {detail}', file=sys.stderr)
+def expect(condition: bool, label: str, detail: object = '') -> bool:
+    if condition:
+        REPORTED.append(label)
+        print(f'ok: {label}')
+    else:
+        failures.append(f'{label}: {detail}')
+        print(f'FAIL: {label}: {detail}', file=sys.stderr)
+    return condition
 
 
 def sha256(raw: bytes) -> str:
@@ -651,21 +651,21 @@ def install(fixture: Fixture, name: str, arch: str, root: Path,
 
 
 def expect_refusal(label: str, result: subprocess.CompletedProcess, needle: str,
-                   root: Path, fixture: Fixture) -> None:
-    if result.returncode == 0:
-        fail(label, f'installed instead of refusing: {result.stderr.strip()}')
-        return
-    if needle not in (result.stderr + result.stdout):
-        fail(label, f'refusal does not mention {needle!r}: {result.stderr.strip()}')
-        return
+                   root: Path, fixture: Fixture, extra: bool = True,
+                   extra_detail: str = '') -> bool:
     leftovers = [path for path in (root / 'usr').rglob('*')] if (root / 'usr').exists() else []
-    if leftovers:
-        fail(label, f'nothing may be published on a refusal, found {leftovers[:4]}')
-        return
-    if fixture.gh_log.exists():
-        fail(label, 'the installed verifier must not run when the pin refuses first')
-        return
-    report(label)
+    detail = (f'installed instead of refusing: {result.stderr.strip()}'
+              if result.returncode == 0 else
+              f'refusal does not mention {needle!r}: {result.stderr.strip()}'
+              if needle not in (result.stderr + result.stdout) else
+              f'nothing may be published on a refusal, found {leftovers[:4]}'
+              if leftovers else
+              'the installed verifier must not run when the pin refuses first'
+              if fixture.gh_log.exists() else extra_detail)
+    return expect(result.returncode != 0
+                  and needle in (result.stderr + result.stdout)
+                  and not leftovers
+                  and not fixture.gh_log.exists() and extra, label, detail)
 
 
 def graph(root: Path) -> list[str]:
@@ -675,40 +675,39 @@ def graph(root: Path) -> list[str]:
 def case_happy_path(work: Path, fixture: Fixture) -> None:
     root = work / 'happy'
     root.mkdir()
+    detail = ''
+    ok = True
     for name, arch in (('node', 'amd64'), ('node', 'arm64'), ('gh', 'amd64'), ('gh', 'arm64')):
         result = install(fixture, name, arch, root if arch == 'amd64' else work / f'happy-{arch}')
         if result.returncode != 0:
-            fail(f'{name} {arch} installs', result.stderr.strip())
-            return
-    if (root / 'usr/local/bin/node').stat().st_mode & 0o111 == 0:
-        fail('the node binary is executable', oct((root / 'usr/local/bin/node').stat().st_mode))
-        return
-    link = root / 'usr/bin/node'
-    if not link.is_symlink() or os.readlink(link) != '/usr/local/bin/node':
-        fail('/usr/bin/node', f'expected an absolute link, found {link.is_symlink()}')
-        return
-    if not (root / 'usr/local/lib/node_modules/npm/bin/npm-cli.js').is_file():
-        fail('the bundled npm is published', 'lib/node_modules/npm is missing')
-        return
-    if not (root / 'usr/local/share/man/man1/node.1').is_file():
-        fail('the node man page is published', 'share/man/man1/node.1 is missing')
-        return
-    if (root / 'usr/local/LICENSE').read_bytes() != b'LICENSE fixture\n':
-        fail('the node payload is the whole archive', 'LICENSE differs')
-        return
-    invocations = fixture.gh_log.read_text().splitlines()
-    if len(invocations) != 1 or 'attestation verify' not in invocations[0]:
-        fail('the installed verifier runs once', str(invocations))
-        return
-    for flag in ('--bundle', f'--custom-trusted-root {fixture.trusted_root}',
-                 '--repo cli/cli',
-                 '--signer-workflow cli/cli/.github/workflows/deployment.yml',
-                 '--cert-oidc-issuer https://token.actions.githubusercontent.com',
-                 '--deny-self-hosted-runners'):
-        if flag not in invocations[0]:
-            fail('the verifier receives the pinned policy', f'{flag} missing from {invocations[0]}')
-            return
-    report('both artifacts install from the committed evidence and publish the declared payload')
+            ok, detail = False, result.stderr.strip()
+            break
+    if ok and (root / 'usr/local/bin/node').stat().st_mode & 0o111 == 0:
+        ok, detail = False, oct((root / 'usr/local/bin/node').stat().st_mode)
+    if ok:
+        link = root / 'usr/bin/node'
+        if not link.is_symlink() or os.readlink(link) != '/usr/local/bin/node':
+            ok, detail = False, f'expected an absolute link, found {link.is_symlink()}'
+    if ok and not (root / 'usr/local/lib/node_modules/npm/bin/npm-cli.js').is_file():
+        ok, detail = False, 'lib/node_modules/npm is missing'
+    if ok and not (root / 'usr/local/share/man/man1/node.1').is_file():
+        ok, detail = False, 'share/man/man1/node.1 is missing'
+    if ok and (root / 'usr/local/LICENSE').read_bytes() != b'LICENSE fixture\n':
+        ok, detail = False, 'LICENSE differs'
+    if ok:
+        invocations = fixture.gh_log.read_text().splitlines()
+        if len(invocations) != 1 or 'attestation verify' not in invocations[0]:
+            ok, detail = False, str(invocations)
+        else:
+            for flag in ('--bundle', f'--custom-trusted-root {fixture.trusted_root}',
+                         '--repo cli/cli',
+                         '--signer-workflow cli/cli/.github/workflows/deployment.yml',
+                         '--cert-oidc-issuer https://token.actions.githubusercontent.com',
+                         '--deny-self-hosted-runners'):
+                if flag not in invocations[0]:
+                    ok, detail = False, f'{flag} missing from {invocations[0]}'
+                    break
+    expect(ok, 'both artifacts install from the committed evidence and publish the declared payload', detail)
 
 
 def case_changed_bytes(work: Path, fixture: Fixture) -> None:
@@ -908,13 +907,9 @@ def case_attestation(work: Path, fixture: Fixture) -> None:
     root.mkdir()
     result = install(fixture, 'gh', 'amd64', root,
                      environment={'FIXTURE_GH_STATUS': '1'})
-    if result.returncode == 0:
-        fail('a failing attestation fails the install', 'exit 0')
-        return
-    if 'does not verify the archive' not in result.stderr:
-        fail('a failing attestation fails closed', result.stderr.strip())
-        return
-    report('a failing attestation bundle fails the install closed')
+    expect(result.returncode != 0 and 'does not verify the archive' in result.stderr,
+           'a failing attestation bundle fails the install closed',
+           result.stderr.strip() if result.returncode != 0 else 'exit 0')
 
     bundle = fixture.bundle['linux/amd64']
     original = bundle.read_bytes()
@@ -993,17 +988,15 @@ def case_trusted_root(work: Path, fixture: Fixture) -> None:
                'GH_ENTERPRISE_TOKEN': 'must-not-reach-verifier',
                'GH_HOST': 'example.invalid', 'GH_CONFIG_DIR': '/nonexistent-config'}
     result = install(fixture, 'gh', 'amd64', root, environment=offline)
-    if result.returncode != 0:
-        fail('attestation verification receives the pinned trusted root offline',
-             result.stderr.strip())
-        return
-    invocations = fixture.gh_log.read_text().splitlines()
     expected = f'--custom-trusted-root {fixture.trusted_root}'
-    if len(invocations) != 1 or expected not in invocations[0]:
-        fail('attestation verification receives the pinned trusted root offline',
-             f'{expected!r} missing from {invocations}')
-        return
-    report('attestation verification receives the pinned trusted root offline')
+    if result.returncode != 0:
+        expect(False, 'attestation verification receives the pinned trusted root offline',
+               result.stderr.strip())
+    else:
+        invocations = fixture.gh_log.read_text().splitlines()
+        expect(len(invocations) == 1 and expected in invocations[0],
+               'attestation verification receives the pinned trusted root offline',
+               f'{expected!r} missing from {invocations}')
 
 
 def case_no_fallback(work: Path, fixture: Fixture) -> None:
@@ -1023,10 +1016,9 @@ def case_no_fallback(work: Path, fixture: Fixture) -> None:
     root.mkdir()
     result = install(fixture, 'node', 'amd64', root, environment=environment)
     expect_refusal('a mismatch installs nothing', result, 'the pin says', root, fixture)
-    if marker.exists():
-        fail('no fallback tool is invoked', marker.read_text())
-        return
-    report('a failure reaches no apt/npm/curl fallback and never starts extraction')
+    expect(not marker.exists(),
+           'a failure reaches no apt/npm/curl fallback and never starts extraction',
+           marker.read_text() if marker.exists() else '')
     fixture.restore()
 
 
@@ -1092,17 +1084,10 @@ def case_destination_ancestor(work: Path, fixture: Fixture) -> None:
     elsewhere.mkdir()
     (root / 'usr/local').symlink_to(elsewhere)
     result = install(fixture, 'node', 'amd64', root)
-    if result.returncode == 0:
-        fail('a symlinked destination ancestor is refused', 'the install succeeded')
-        return
-    if 'symlinked directory' not in result.stderr:
-        fail('a symlinked destination ancestor is refused', result.stderr.strip())
-        return
     written = sorted(str(path.relative_to(elsewhere)) for path in elsewhere.iterdir())
-    if written:
-        fail('nothing is written through the link', str(written))
-        return
-    report('publication refuses a symlinked destination ancestor')
+    expect(result.returncode != 0 and 'symlinked directory' in result.stderr and not written,
+           'publication refuses a symlinked destination ancestor',
+           result.stderr.strip() if result.returncode != 0 else 'the install succeeded')
 
 
 def case_partial_publication(work: Path, fixture: Fixture) -> None:
@@ -1112,18 +1097,14 @@ def case_partial_publication(work: Path, fixture: Fixture) -> None:
     (root / 'usr/local/share/man/man1').mkdir(parents=True)
     (root / 'usr/local/share/man/man1/gh.1').write_text('another input owns this\n')
     result = install(fixture, 'gh', 'amd64', root)
-    if result.returncode == 0:
-        fail('a publication conflict is refused', 'the install succeeded')
-        return
-    if 'refusing to replace an installed path' not in result.stderr:
-        fail('a publication conflict is refused', result.stderr.strip())
-        return
     bin_dir = root / 'usr/local/bin'
     leftovers = sorted(path.name for path in bin_dir.glob('*')) if bin_dir.exists() else []
-    if leftovers:
-        fail('a refused publication leaves nothing published', str(leftovers))
-        return
-    report('a later publication conflict publishes nothing')
+    expect(result.returncode != 0
+           and 'refusing to replace an installed path' in result.stderr
+           and not leftovers,
+           'a later publication conflict publishes nothing',
+           result.stderr.strip() if result.returncode != 0 else
+           str(leftovers) if leftovers else 'the install succeeded')
 
 
 def case_attestation_before_publication(work: Path, fixture: Fixture) -> None:
@@ -1132,15 +1113,11 @@ def case_attestation_before_publication(work: Path, fixture: Fixture) -> None:
     root = work / 'attestation-staged'
     root.mkdir()
     result = install(fixture, 'gh', 'amd64', root, environment={'FIXTURE_GH_STATUS': '1'})
-    if result.returncode == 0:
-        fail('a failed attestation publishes nothing', 'exit 0')
-        return
     leftovers = sorted(str(path.relative_to(root)) for path in root.rglob('*')
                        if path.is_file() or path.is_symlink())
-    if leftovers:
-        fail('a failed attestation publishes nothing', str(leftovers))
-        return
-    report('the attestation is verified from staging, before publication')
+    expect(result.returncode != 0 and not leftovers,
+           'the attestation is verified from staging, before publication',
+           result.stderr.strip() if result.returncode != 0 else str(leftovers))
 
 
 def case_bundled_npm(work: Path, fixture: Fixture) -> None:
@@ -1341,58 +1318,56 @@ def events_of(log: Path) -> list[str]:
 
 
 def expect_agy_refusal(label: str, result: subprocess.CompletedProcess, needle: str,
-                       root: Path) -> None:
+                       root: Path, extra: bool = True, extra_detail: str = '') -> bool:
     """A refusal, its message, and — the rule this suite holds every row to —
     nothing published: a check placed after publication cannot pass."""
-    if result.returncode == 0:
-        fail(label, f'installed instead of refusing: {result.stderr.strip()}')
-        return
-    if needle not in (result.stderr + result.stdout):
-        fail(label, f'refusal does not mention {needle!r}: {result.stderr.strip()}')
-        return
     published = root / 'usr/local/bin/agy'
-    if published.exists() or (root / 'usr').exists() and any((root / 'usr').rglob('*')):
-        fail(label, f'nothing may be published on a refusal, found {published}')
-        return
-    report(label)
+    has_usr = (root / 'usr').exists() and any((root / 'usr').rglob('*'))
+    detail = (f'installed instead of refusing: {result.stderr.strip()}'
+              if result.returncode == 0 else
+              f'refusal does not mention {needle!r}: {result.stderr.strip()}'
+              if needle not in (result.stderr + result.stdout) else
+              f'nothing may be published on a refusal, found {published}'
+              if published.exists() or has_usr else extra_detail)
+    return expect(result.returncode != 0
+                  and needle in (result.stderr + result.stdout)
+                  and not published.exists() and not has_usr and extra, label, detail)
 
 
 def case_agy_install(work: Path, fixture: AgyFixture) -> None:
+    ok = True
+    detail = ''
     for arch, platform in (('amd64', 'linux/amd64'), ('arm64', 'linux/arm64')):
         root = work / f'agy-happy-{arch}'
         root.mkdir()
         log = work / f'agy-happy-{arch}.log'
         result = install_agy(fixture, root, arch, events=log)
         if result.returncode != 0:
-            fail(f'agy {arch} installs', result.stderr.strip())
-            return
+            ok, detail = False, result.stderr.strip()
+            break
         published = root / 'usr/local/bin/agy'
         if not published.is_file():
-            fail(f'agy {arch} publishes /usr/local/bin/agy', graph(root))
-            return
+            ok, detail = False, graph(root)
+            break
         if published.read_bytes() != elf_header(AGY_MACHINES[platform]):
-            fail(f'agy {arch} publishes the reviewed bytes', 'the published bytes differ')
-            return
+            ok, detail = False, 'the published bytes differ'
+            break
         if published.stat().st_mode & 0o777 != 0o755:
-            fail(f'agy {arch} publishes mode 0755', oct(published.stat().st_mode))
-            return
+            ok, detail = False, oct(published.stat().st_mode)
+            break
         if (root / 'usr/local/bin/antigravity').exists():
-            fail('agy publishes no antigravity alias', graph(root))
-            return
+            ok, detail = False, graph(root)
+            break
         if graph(root) != ['usr', 'usr/local', 'usr/local/bin', 'usr/local/bin/agy']:
-            fail(f'agy {arch} publishes exactly one path', graph(root))
-            return
+            ok, detail = False, graph(root)
+            break
         entries = [tuple(line.split(' ', 1)) for line in log.read_text().splitlines()
                    if line.strip()]
         kinds = [kind for kind, _ in entries]
-        if kinds != ['verify', 'fetch', 'extract', 'publish']:
-            fail('agy: corroboration, then one fetch, then extraction, then publication',
-                 str(entries))
-            return
-        if entries[0][1] != 'corroboration':
-            fail('agy verifies the committed corroboration first', str(entries[0]))
-            return
-    report('agy installs from committed corroboration and publishes one alias-free binary')
+        if kinds != ['verify', 'fetch', 'extract', 'publish'] or entries[0][1] != 'corroboration':
+            ok, detail = False, str(entries)
+            break
+    expect(ok, 'agy installs from committed corroboration and publishes one alias-free binary', detail)
 
 
 def case_agy_committed_corroboration(work: Path, fixture: AgyFixture) -> None:
@@ -1477,9 +1452,10 @@ def case_agy_committed_corroboration(work: Path, fixture: AgyFixture) -> None:
         root.mkdir()
         log = work / f'agy-evidence-{index}.log'
         result = install_agy(fixture, root, events=log)
-        expect_agy_refusal(label, result, needle, root)
-        if log.exists() and 'fetch' in events_of(log):
-            fail(label, f'the archive must not be fetched: {log.read_text().strip()}')
+        fetched = log.exists() and 'fetch' in events_of(log)
+        expect_agy_refusal(label, result, needle, root,
+                           extra=not fetched,
+                           extra_detail=f'the archive must not be fetched: {log.read_text().strip()}' if fetched else '')
     fixture.restore()
 
 
@@ -1504,10 +1480,11 @@ def case_agy_archive_bytes(work: Path, fixture: AgyFixture) -> None:
     root = work / 'agy-sha256'
     root.mkdir()
     log = work / 'agy-sha256.log'
+    extracted = 'extract' in events_of(log) if log.exists() else False
     expect_agy_refusal('agy: changed bytes are refused before extraction',
-                       install_agy(fixture, root, events=log), 'the pin says', root)
-    if 'extract' in events_of(log):
-        fail('a mismatch never starts extraction', str(events_of(log)))
+                       install_agy(fixture, root, events=log), 'the pin says', root,
+                       extra=not extracted,
+                       extra_detail=f'a mismatch never starts extraction: {events_of(log)}' if extracted else '')
     fixture.restore()
 
     # Both corroboration records name a sha512 the served bytes do not have, and
@@ -1520,11 +1497,13 @@ def case_agy_archive_bytes(work: Path, fixture: AgyFixture) -> None:
     root = work / 'agy-sha512'
     root.mkdir()
     log = work / 'agy-sha512.log'
+    result = install_agy(fixture, root, events=log)
+    entries = events_of(log) if log.exists() else []
+    ordered = 'fetch' in entries and 'extract' not in entries
     expect_agy_refusal('a corroborated sha512 is checked after the fetch',
-                       install_agy(fixture, root, events=log), 'corroborated sha512', root)
-    entries = events_of(log)
-    if 'fetch' not in entries or 'extract' in entries:
-        fail('the sha512 is checked after the fetch and before extraction', str(entries))
+                       result, 'corroborated sha512', root,
+                       extra=ordered,
+                       extra_detail=f'the sha512 is checked after the fetch and before extraction: {entries}' if not ordered else '')
     fixture.restore()
 
     for index, (kind, needle) in enumerate({
@@ -1600,16 +1579,11 @@ def case_agy_publish_conflict(work: Path, fixture: AgyFixture) -> None:
     existing = root / 'usr/local/bin/agy'
     existing.write_bytes(b'#!/bin/sh\necho 1.0.0\n')
     result = install_agy(fixture, root)
-    if result.returncode == 0:
-        fail('an installed agy is not replaced', 'the install succeeded')
-        return
-    if 'refusing to replace an installed path' not in result.stderr:
-        fail('an installed agy is not replaced', result.stderr.strip())
-        return
-    if existing.read_bytes() != b'#!/bin/sh\necho 1.0.0\n':
-        fail('an installed agy is not replaced', 'the existing bytes changed')
-        return
-    report('an installed agy is left untouched and nothing else is published')
+    expect(result.returncode != 0
+           and 'refusing to replace an installed path' in result.stderr
+           and existing.read_bytes() == b'#!/bin/sh\necho 1.0.0\n',
+           'an installed agy is left untouched and nothing else is published',
+           result.stderr.strip() if result.returncode != 0 else 'the install succeeded')
 
 
 def case_agy_pin_refusals(work: Path, fixture: AgyFixture) -> None:
@@ -1677,9 +1651,8 @@ def case_agy_pin_refusals(work: Path, fixture: AgyFixture) -> None:
         root.mkdir()
         expect_agy_refusal(f'agy pin refusal: {label}', install_agy(fixture, root), needle, root)
     fixture.restore()
-    report(f'agy: {len(rows)} pin mutations are refused, naming the field')
-    if asset != 'agy_cli_linux_x64.tar.gz':
-        fail('the agy asset name', asset)
+    expect(asset == 'agy_cli_linux_x64.tar.gz',
+           f'agy: {len(rows)} pin mutations are refused, naming the field', asset)
 
 
 def case_agy_named_by_directory(work: Path, fixture: AgyFixture) -> None:
@@ -1689,18 +1662,15 @@ def case_agy_named_by_directory(work: Path, fixture: AgyFixture) -> None:
     tree.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(fixture.directory, tree)
     named = run([str(HELPER), 'artifact-pin', 'version', str(tree / 'pin.json')])
-    if named.returncode != 0 or not named.stdout.strip():
-        fail('a pin.json names its artifact by its directory', named.stderr.strip())
-        return
     renamed = work / 'committed' / 'minimal'
     renamed.mkdir(parents=True, exist_ok=True)
     shutil.copy(tree / 'pin.json', renamed / 'pin.json')
     refused = run([str(HELPER), 'artifact-pin', 'version', str(renamed / 'pin.json')])
-    if refused.returncode == 0 or 'unknown artifact' not in refused.stderr:
-        fail('a pin.json names its artifact by its directory',
-             'an unknown directory was accepted: ' + refused.stderr.strip())
-        return
-    report('a pin.json names its artifact by its directory')
+    expect(named.returncode == 0 and bool(named.stdout.strip())
+           and refused.returncode != 0 and 'unknown artifact' in refused.stderr,
+           'a pin.json names its artifact by its directory',
+           named.stderr.strip() if named.returncode != 0 or not named.stdout.strip()
+           else 'an unknown directory was accepted: ' + refused.stderr.strip())
 
 
 def case_agy_duplicate_keys(work: Path, fixture: AgyFixture) -> None:
@@ -1725,20 +1695,25 @@ def case_agy_duplicate_keys(work: Path, fixture: AgyFixture) -> None:
          f'"sha256": "{amd64}",',
          f'"sha256": "{zeros}", "sha256": "{amd64}",'),
     ]
+    all_refused = True
     for index, (label, needle, replacement) in enumerate(rows):
         if needle not in text:
-            fail(f'a duplicate-key row still applies: {label}', 'the pin changed shape')
-            return
+            expect(False, f'agy pin refusal: duplicate {label}', 'the pin changed shape')
+            all_refused = False
+            continue
         (fixture.directory / 'pin.json').write_text(text.replace(needle, replacement, 1))
         root = work / f'agy-duplicate-{index}'
         root.mkdir()
         log = work / f'agy-duplicate-{index}.log'
-        expect_agy_refusal(f'agy pin refusal: duplicate {label}',
-                           install_agy(fixture, root, events=log), 'duplicate JSON key', root)
-        if log.exists() and 'fetch' in events_of(log):
-            fail(f'duplicate {label}', 'a refused pin must not fetch anything')
+        result = install_agy(fixture, root, events=log)
+        fetched = log.exists() and 'fetch' in events_of(log)
+        all_refused &= expect_agy_refusal(
+            f'agy pin refusal: duplicate {label}', result, 'duplicate JSON key', root,
+            extra=not fetched,
+            extra_detail='a refused pin must not fetch anything' if fetched else '')
     fixture.restore()
-    report('agy: a pin with a duplicate key is refused before any fetch')
+    expect(all_refused, 'agy: a pin with a duplicate key is refused before any fetch',
+           'one or more duplicate-key rows did not refuse')
 
 
 def case_unknown_artifact_name(work: Path, fixture: AgyFixture) -> None:
@@ -1755,30 +1730,24 @@ def case_unknown_artifact_name(work: Path, fixture: AgyFixture) -> None:
     root = work / 'agy-unknown-name'
     root.mkdir()
     result = install_agy(fixture, root, pin=tree / 'pin.json')
-    if result.returncode == 0:
-        fail('an unknown artifact name is refused', 'it installed')
-        return
-    if 'unknown artifact' not in result.stderr or 'other' not in result.stderr:
-        fail('an unknown artifact name is refused', result.stderr.strip())
-        return
-    report('a pin whose directory names no reviewed artifact is refused')
+    expect(result.returncode != 0 and 'unknown artifact' in result.stderr
+           and 'other' in result.stderr,
+           'a pin whose directory names no reviewed artifact is refused',
+           result.stderr.strip() if result.returncode != 0 else 'it installed')
 
 
 def case_agy_wrong_artifact(work: Path, fixture: AgyFixture) -> None:
     """A pin may only be installed as the artifact it names, however the caller
     spells the path."""
     installed = ROOT / 'images/tools/agy/pin.json'
-    if not installed.is_file():
-        fail('the committed agy pin exists', f'{installed} is missing')
-        return
     result = run(['bash', str(INSTALLER), 'gh', str(installed), 'amd64',
                   '--root', str(work / 'agy-wrong-artifact')],
                  env=dict(os.environ, ARTIFACT_SOURCE_DIR=str(ROOT / 'images'),
-                          RECIPE_CONTRACT_HELPER=str(HELPER)))
-    if result.returncode == 0 or 'pins agy, not gh' not in result.stderr:
-        fail('the committed agy pin cannot be installed as gh', result.stderr.strip())
-        return
-    report('the committed agy pin cannot be installed as another artifact')
+                          RECIPE_CONTRACT_HELPER=str(HELPER))) if installed.is_file() else None
+    expect(installed.is_file() and result is not None and result.returncode != 0
+           and 'pins agy, not gh' in result.stderr,
+           'the committed agy pin cannot be installed as another artifact',
+           f'{installed} is missing' if not installed.is_file() else result.stderr.strip())
 
 
 
@@ -1814,14 +1783,10 @@ def case_ordering(work: Path, fixture: Fixture) -> None:
     root = work / 'ordering-success'
     root.mkdir()
     result = install(fixture, 'node', 'amd64', root, events=log)
-    if result.returncode != 0:
-        fail('the ordering case installs', result.stderr.strip())
-        return
-    problems = ordering_problems(log, node_name_amd64)
-    if problems:
-        fail('a successful install fetches once and extracts after the hash', '; '.join(problems))
-        return
-    report('a successful install fetches the archive once and extracts after hashing')
+    problems = ordering_problems(log, node_name_amd64) if result.returncode == 0 else []
+    expect(result.returncode == 0 and not problems,
+           'a successful install fetches the archive once and extracts after hashing',
+           result.stderr.strip() if result.returncode != 0 else '; '.join(problems))
 
     original = fixture.node_path('linux/amd64').read_bytes()
     # A valid archive whose bytes are not the pinned ones: the corruption must not
@@ -1833,22 +1798,18 @@ def case_ordering(work: Path, fixture: Fixture) -> None:
         root = work / 'ordering-refusal'
         root.mkdir()
         result = install(fixture, 'node', 'amd64', root, events=log)
-        if result.returncode == 0 or 'the pin says' not in result.stderr:
-            fail('a mismatch refuses before extraction', result.stderr.strip())
-            return
-        entries = [line.split(' ', 1)[0] for line in log.read_text().splitlines() if line.strip()]
-        if 'extract' in entries:
-            fail('a mismatch never starts extraction', str(entries))
-            return
-        problems = ordering_problems(log, node_name_amd64, expect_extraction=False)
-        if problems:
-            fail('a mismatch fetches the archive exactly once', '; '.join(problems))
-            return
+        entries = [line.split(' ', 1)[0] for line in log.read_text().splitlines() if line.strip()] if log.exists() else []
+        problems = ordering_problems(log, node_name_amd64, expect_extraction=False) if log.exists() else []
         # The source-level half of this case mutated the retired Python installer.
         # The ordering it guarded is a Go property now, and internal/artifactinstall
         # asserts it directly: an install that hashes after extracting, or that
         # fetches twice, cannot keep the event log this case reads.
-        report('a mismatch fetches the archive once and never starts extraction')
+        expect(result.returncode != 0
+               and 'the pin says' in result.stderr
+               and 'extract' not in entries and not problems,
+               'a mismatch fetches the archive once and never starts extraction',
+               result.stderr.strip() if result.returncode == 0 else
+               f'extracted: {entries}' if 'extract' in entries else '; '.join(problems))
     finally:
         fixture.node_path('linux/amd64').write_bytes(original)
 
@@ -1896,13 +1857,6 @@ def main() -> int:
         case_agy_wrong_artifact(work, agy)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    # The limit this roster does not cover, stated where the check lives:
-    # `report(label)` is called on the success path of an `if ...: fail(...)`
-    # chain, so a mutation that deletes one of those conditions while leaving its
-    # `report(label)` in place still prints the row and this diff still passes. No
-    # choke point fires only when a check held, so the roster cannot see that
-    # deletion. The honest fix is an `expect(condition, label)` helper that reports
-    # only when the condition is true, deferred as #372 rather than claimed here.
     missing, unexpected = roster_diff()
     problems = []
     if missing or unexpected:
