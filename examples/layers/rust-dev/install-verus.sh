@@ -5,7 +5,7 @@
 # location as build args.
 #
 # Environment:
-#   VERUS_RELEASE  required; the tagged release (e.g. 0.2026.09.20.aef82ed)
+#   VERUS_RELEASE  required; the tagged release (e.g. 0.2026.12.20.7c69201)
 #   VERUS_SHA256   required; sha256 of the x86-linux asset for that release
 #   VERUS_DIR      default /opt/verus
 #

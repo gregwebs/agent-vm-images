@@ -104,9 +104,9 @@ LABEL org.agent-vm.network-requests.image.rust-dev="crates.io,index.crates.io,st
 # .github/workflows/verus.yml. This repository does not check out/read those files;
 # docs/image-source-ownership.md states the bump order and what is and is not
 # machine-checked. Move the two Verus values together.
-ARG RUST_TOOLCHAIN=1.98.1
-ARG VERUS_RELEASE=0.2026.09.20.aef82ed
-ARG VERUS_SHA256=7b870fa12bc589015c2fab60a8b3d9f07c7b1adb3444eb0fadffcbf7f0447b33
+ARG RUST_TOOLCHAIN=1.100.1
+ARG VERUS_RELEASE=0.2026.12.20.7c69201
+ARG VERUS_SHA256=eadaef1792343e7bb8c220d63411d228d898085f5a66bca79e15754cf443b365
 
 # kache pins (https://github.com/kunobi-ninja/kache, Apache-2.0). Upstream ships
 # one static musl tarball per host with a `.sha256` sidecar and a detached
@@ -203,6 +203,15 @@ ENV RUSTC_WRAPPER=/opt/kache/bin/kache
 # locally. There is deliberately no RUSTUP_TOOLCHAIN and no CARGO_HOME here, so
 # project selection still works and cargo keeps a per-user $HOME/.cargo cache.
 ENV RUSTUP_AUTO_INSTALL=0
+# Cargo refuses to resolve crate versions published less than a week ago unless
+# an existing Cargo.lock already selects them. These environment variables
+# outrank a project's .cargo/config.toml; a guest can opt out per command with
+# CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE=0, --config, or a project override. The
+# guard is best-effort: Cargo still honours locked versions, cargo install does
+# not apply the cooldown, registries without publish times are unaffected, and
+# toolchains older than Cargo 1.100 ignore both settings.
+ENV CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="1 week"
+ENV CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=deny
 # PATH stays additive: the base's entries are preserved via ${PATH}. The shim farm
 # comes first because a shim only works as the first `cc`, `gcc` or `clang` the
 # shell finds; kache then skips that directory (its `.kache-shims` marker) and

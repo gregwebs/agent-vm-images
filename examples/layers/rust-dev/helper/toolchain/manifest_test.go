@@ -55,12 +55,12 @@ func TestRealManifestSelection(t *testing.T) {
 	}{
 		{"manifest-version", manifestWith(t, "manifest-version = \"2\"",
 			"manifest-version = \"3\""), "manifest: unsupported manifest-version"},
-		{"date", manifestWith(t, "date = \"2026-09-03\"", "date = \"2026-09-02\""),
+		{"date", manifestWith(t, "date = \"2026-11-27\"", "date = \"2026-11-26\""),
 			"manifest: release date does not match the pin"},
-		{"unquoted date", manifestWith(t, "date = \"2026-09-03\"", "date = 2026-09-03"),
+		{"unquoted date", manifestWith(t, "date = \"2026-11-27\"", "date = 2026-11-27"),
 			"manifest.date: expected YYYY-MM-DD"},
-		{"rust version", manifestWith(t, "[pkg.rust]\nversion = \"1.98.1 (48a229cea 2026-09-01)\"",
-			"[pkg.rust]\nversion = \"1.98.0 (48a229cea 2026-09-01)\""),
+		{"rust version", manifestWith(t, "[pkg.rust]\nversion = \"1.100.1 (20ddd0171 2026-11-25)\"",
+			"[pkg.rust]\nversion = \"1.100.0 (20ddd0171 2026-11-25)\""),
 			"manifest: release version does not match the pinned channel"},
 		{"rename target", manifestWith(t, "[renames.clippy]\nto = \"clippy-preview\"",
 			"[renames.clippy]\nto = \"clippy\""),
@@ -94,22 +94,22 @@ func TestRealManifestSelection(t *testing.T) {
 			"[pkg.clippy-preview.target."+host+"]\navailable = false"),
 			"manifest: clippy-preview " + host + " is not available"},
 		{"xz url", manifestWith(t,
-			"xz_url = \"https://static.rust-lang.org/dist/2026-09-03/clippy-1.98.1-"+host+".tar.xz\"",
-			"xz_url = \"https://static.rust-lang.org/dist/2026-09-02/clippy-1.98.1-"+host+".tar.xz\""),
+			"xz_url = \"https://static.rust-lang.org/dist/2026-11-27/clippy-1.100.1-"+host+".tar.xz\"",
+			"xz_url = \"https://static.rust-lang.org/dist/2026-11-26/clippy-1.100.1-"+host+".tar.xz\""),
 			"manifest: xz_url for clippy-preview " + host + " differs from the pin"},
 		{"missing xz pair", manifestWith(t,
-			"xz_url = \"https://static.rust-lang.org/dist/2026-09-03/clippy-1.98.1-"+host+".tar.xz\"\n",
+			"xz_url = \"https://static.rust-lang.org/dist/2026-11-27/clippy-1.100.1-"+host+".tar.xz\"\n",
 			""), "manifest: clippy-preview " + host + " lacks a full xz pair"},
 		{"zstd", manifestWith(t,
 			"[pkg.clippy-preview.target."+host+"]\navailable = true",
 			"[pkg.clippy-preview.target."+host+"]\navailable = true\nzst_url = \"https://static.rust-lang.org/dist/2026-09-03/clippy.tar.zst\""),
 			"advertises zstd; rustup 1.28.2 prefers zstd"},
 		{"half gzip pair", manifestWith(t,
-			"url = \"https://static.rust-lang.org/dist/2026-09-03/clippy-1.98.1-"+host+".tar.gz\"\n",
+			"url = \"https://static.rust-lang.org/dist/2026-11-27/clippy-1.100.1-"+host+".tar.gz\"\n",
 			""), "carries a half gzip format pair"},
 		{"gzip origin", manifestWith(t,
-			"url = \"https://static.rust-lang.org/dist/2026-09-03/clippy-1.98.1-"+host+".tar.gz\"",
-			"url = \"https://static.rust-lang.org/dist/2026-09-02/clippy-1.98.1-"+host+".tar.gz\""),
+			"url = \"https://static.rust-lang.org/dist/2026-11-27/clippy-1.100.1-"+host+".tar.gz\"",
+			"url = \"https://static.rust-lang.org/dist/2026-11-26/clippy-1.100.1-"+host+".tar.gz\""),
 			"gzip url is not the same dated origin as its xz pair"},
 		{"rust host entry unavailable", manifestWith(t,
 			"[pkg.rust.target."+host+"]\navailable = true",
@@ -137,17 +137,17 @@ func TestManifestStructure(t *testing.T) {
 		label string
 		doc   string
 	}{
-		{"pkg not a table", "manifest-version = \"2\"\ndate = \"2026-09-03\"\npkg = 1\n" +
+		{"pkg not a table", "manifest-version = \"2\"\ndate = \"2026-11-27\"\npkg = 1\n" +
 			"[renames.clippy]\nto = \"clippy-preview\"\n[renames.rustfmt]\nto = \"rustfmt-preview\"\n" +
 			"[profiles]\nminimal = [\"rustc\", \"cargo\", \"rust-std\", \"rust-mingw\"]\n"},
-		{"renames a string", "manifest-version = \"2\"\ndate = \"2026-09-03\"\n" +
-			"[pkg.rust]\nversion = \"1.98.1 (x)\"\nrenames = \"x\"\n"},
-		{"profiles not a table", "manifest-version = \"2\"\ndate = \"2026-09-03\"\n" +
-			"[pkg.rust]\nversion = \"1.98.1 (x)\"\nprofiles = 1\n"},
-		{"rust not a table", "manifest-version = \"2\"\ndate = \"2026-09-03\"\n" +
+		{"renames a string", "manifest-version = \"2\"\ndate = \"2026-11-27\"\n" +
+			"[pkg.rust]\nversion = \"1.100.1 (x)\"\nrenames = \"x\"\n"},
+		{"profiles not a table", "manifest-version = \"2\"\ndate = \"2026-11-27\"\n" +
+			"[pkg.rust]\nversion = \"1.100.1 (x)\"\nprofiles = 1\n"},
+		{"rust not a table", "manifest-version = \"2\"\ndate = \"2026-11-27\"\n" +
 			"[pkg]\nrust = 1\n"},
-		{"components not a list", "manifest-version = \"2\"\ndate = \"2026-09-03\"\n" +
-			"[pkg.rust]\nversion = \"1.98.1 (x)\"\n[pkg.rust.target." +
+		{"components not a list", "manifest-version = \"2\"\ndate = \"2026-11-27\"\n" +
+			"[pkg.rust]\nversion = \"1.100.1 (x)\"\n[pkg.rust.target." +
 			"x86_64-unknown-linux-gnu]\navailable = true\ncomponents = 1\n"},
 	}
 	for _, test := range cases {
@@ -355,7 +355,7 @@ func TestVerifyInputsSignaturePrecedesSemantics(t *testing.T) {
 	malformed := []byte("[renames.clippy\nto = \"clippy-preview\"\n")
 	write(t, filepath.Join(directory, ManifestPath), string(malformed))
 	write(t, filepath.Join(directory, ManifestChecksumPath),
-		shaOf(malformed)+"  channel-rust-1.98.1.toml\n")
+		shaOf(malformed)+"  channel-rust-1.100.1.toml\n")
 	document := map[string]any{}
 	raw, err := os.ReadFile(filepath.Join(directory, PinFile))
 	if err != nil {
@@ -367,7 +367,7 @@ func TestVerifyInputsSignaturePrecedesSemantics(t *testing.T) {
 	manifest := document["manifest"].(map[string]any)
 	manifest["sha256"] = shaOf(malformed)
 	manifest["checksum"].(map[string]any)["sha256"] = shaOf([]byte(
-		shaOf(malformed) + "  channel-rust-1.98.1.toml\n"))
+		shaOf(malformed) + "  channel-rust-1.100.1.toml\n"))
 	edited, err := json.MarshalIndent(document, "", "  ")
 	if err != nil {
 		t.Fatal(err)

@@ -23,7 +23,7 @@ func TestParseTypedValues(t *testing.T) {
 			strings.Repeat("a", 64)},
 		{"fingerprint", func(v any, w string) error { _, err := ParseFingerprint(v, w); return err },
 			"108F66205EAEB0AAA8DD5E1C85AB96E6FA1BE5FE"},
-		{"channel", func(v any, w string) error { _, err := ParseChannel(v, w); return err }, "1.98.1"},
+		{"channel", func(v any, w string) error { _, err := ParseChannel(v, w); return err }, "1.100.1"},
 		{"date", func(v any, w string) error { _, err := ParseDate(v, w); return err }, "2026-09-03"},
 		{"triple", func(v any, w string) error { _, err := ParseTriple(v, w); return err },
 			"x86_64-unknown-linux-gnu"},
@@ -32,7 +32,7 @@ func TestParseTypedValues(t *testing.T) {
 		{"evidence path", func(v any, w string) error { _, err := ParseEvidencePath(v, w); return err },
 			"evidence/rustup-amd64.sha256"},
 		{"member prefix", func(v any, w string) error { _, err := ParseMemberPrefix(v, w); return err },
-			"cargo-1.98.1-x86_64-unknown-linux-gnu/"},
+			"cargo-1.100.1-x86_64-unknown-linux-gnu/"},
 	}
 	for _, test := range good {
 		test := test
@@ -57,9 +57,9 @@ func TestParseTypedValues(t *testing.T) {
 		{"fingerprint lower", func(v any, w string) error { _, err := ParseFingerprint(v, w); return err },
 			"108f66205eaeb0aaa8dd5e1c85ab96e6fa1be5fe", "expected an uppercase 40-hex OpenPGP fingerprint"},
 		{"channel leading zero", func(v any, w string) error { _, err := ParseChannel(v, w); return err },
-			"01.98.1", "expected an exact X.Y.Z release channel"},
+			"01.100.1", "expected an exact X.Y.Z release channel"},
 		{"channel two parts", func(v any, w string) error { _, err := ParseChannel(v, w); return err },
-			"1.98", "expected an exact X.Y.Z release channel"},
+			"1.100", "expected an exact X.Y.Z release channel"},
 		{"date shape", func(v any, w string) error { _, err := ParseDate(v, w); return err },
 			"2026-9-03", "expected YYYY-MM-DD"},
 		{"date february 30", func(v any, w string) error { _, err := ParseDate(v, w); return err },

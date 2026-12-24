@@ -328,7 +328,7 @@ name agent-vm records.
 
 | Files | Disposition |
 |---|---|
-| `chrome-devtools/{Dockerfile,agent-vm-chrome-mcp}`, `rust-dev/verify-toolchain.sh` | byte-identical |
+| `chrome-devtools/{Dockerfile,agent-vm-chrome-mcp}`, `rust-dev/verify-toolchain.sh` | byte-identical at import; `rust-dev/verify-toolchain.sh` gained the guest cargo release-cooldown check in [#159](https://github.com/gregwebs/agent-vm-images/issues/159) |
 | `go-dev/{install-go,install-golangci-lint}.sh`, `rust-dev/install-verus.sh` | copied byte-identical; since [#33](https://github.com/gregwebs/agent-vm-images/issues/33) each prints the exact fetch URL immediately before `curl` ([ADR 0010](adr/0010-layer-build-ci.md)), so a withdrawn release names the URL in the build log. Pins, digests, retries and extraction order are unchanged |
 | `go-dev/{install-gopls,verify-toolchain}.sh`, `go-dev/Dockerfile` | rewritten by [#103](https://github.com/gregwebs/agent-vm-images/issues/103): gopls is built from a committed module closure instead of `go install pkg@version` (see [Go: reviewed gopls closure](#go-reviewed-gopls-closure-103)) |
 | `{rust-dev,wirenboard-cpp}/Dockerfile`, `rust-dev/install-rust.sh` | comments only: launcher file references qualified as agent-vm's; the rust-dev pin comment states the policy below |
@@ -505,10 +505,10 @@ the pins, evidence and the Dockerfile `ARG RUST_TOOLCHAIN` assertion as one
 transaction:
 
 ```bash
-bash script/dev/upgrade-rust-toolchain.sh 1.98.1 --rustup 1.28.2 \
+bash script/dev/upgrade-rust-toolchain.sh 1.100.1 --rustup 1.28.2 \
   --key /absolute/reviewed/rust-key.gpg.ascii \
   --review-bootstrap-exception "$(date -u +%F)" --reviewer gregwebs
-bash script/dev/upgrade-rust-toolchain.sh 1.98.1   # expected: unchanged
+bash script/dev/upgrade-rust-toolchain.sh 1.100.1   # expected: unchanged
 bash script/dev/upgrade-rust-toolchain.sh --check  # offline
 ```
 
@@ -526,14 +526,22 @@ five host components and the musl standard library work with no Rust
 distribution access. A project `rust-toolchain.toml` that only declares extra
 components or targets may still build; a command that needs them fails.
 `RUSTUP_TOOLCHAIN` and `CARGO_HOME` are deliberately not exported, so project
-selection keeps working and cargo keeps its per-user `$HOME/.cargo` cache. An
-explicit guest `rustup install/add/update` is outside the guarantee, as are
-project dependencies.
+selection keeps working and cargo keeps its per-user `$HOME/.cargo` cache. The
+image also exports Cargo's `CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="1 week"` and
+`CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=deny`, so a fresh dependency resolution
+prefers releases at least a week old; the environment outranks project config,
+and a guest can opt out per command or in its own config. The guard is
+best-effort: existing `Cargo.lock` selections stay, `cargo install` ignores the
+cooldown, registries without publish times are unaffected, and older cargo
+toolchains ignore the settings. An explicit guest `rustup install/add/update` is
+outside the guarantee, as are project dependencies.
 
 Machine-checked here: the committed closure (file set, digests, checksum lines,
 key identity, manifest signature, manifest-derived selection, ARG equality), the
 exact installer/verifier RUN shapes and mounts, `--network=none` on the verifier,
-the absence of a runtime `CARGO_HOME`/`RUSTUP_TOOLCHAIN`, the kache wrapper ENV,
+the absence of a runtime `CARGO_HOME`/`RUSTUP_TOOLCHAIN`, both cargo
+release-cooldown ENVs and the verifier check that resolves an old and a young
+crate version against a local registry, the kache wrapper ENV,
 the C/C++ shim farm its installer creates and the PATH that leads with it, its
 installer shape, the kache policy file, the two ENVs that select it (including
 the store's path outside `$HOME`) and that it is installed after the verifier,

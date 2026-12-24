@@ -75,7 +75,7 @@ sys.dont_write_bytecode = True
 FIXTURES = Path(__file__).resolve().parent / 'fixtures' / 'rust-toolchain'
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 REAL_DATADIR = REPOSITORY_ROOT / 'examples' / 'layers' / 'rust-dev' / 'data' / 'rust-toolchain'
-REAL_CHANNEL = '1.98.1'
+REAL_CHANNEL = '1.100.1'
 # The date these expectations were last checked against a second implementation —
 # 4a of #187, c35bf5d, the last commit where the Python was alive. It is a constant
 # on purpose: moving it would claim a comparison that can no longer happen.
@@ -627,7 +627,7 @@ def test_real_manifest() -> None:
     (target / 'rust-release-key.asc').write_bytes(dist.key.read_bytes())
     text = (target / 'channel.toml').read_bytes()
     (target / 'channel.toml.sha256').write_text(
-        driver.sha_of_bytes(text) + '  channel-rust-1.98.1.toml\n')
+        driver.sha_of_bytes(text) + '  channel-rust-1.100.1.toml\n')
     signed = Path(tempfile.mkdtemp(dir=fixture_root.root)) / 'real-resign'
     signed.write_bytes(text)
     signature = fixture.armored_sign(signed, fixture.sign_env(dist))
@@ -644,10 +644,10 @@ def test_real_manifest() -> None:
     go_row('real manifest unchanged', ['check', str(target)], channel=REAL_CHANNEL)
     mutated = driver.copy_pin(target, WORKROOT / 'real-rekeyed-mutant')
     text = (mutated / 'channel.toml').read_bytes()
-    changed = text.replace(b'xz_hash = "ea1de9f9', b'xz_hash = "00000000', 1)
+    changed = text.replace(b'xz_hash = "f0a81f7e', b'xz_hash = "00000000', 1)
     (mutated / 'channel.toml').write_bytes(changed)
     (mutated / 'channel.toml.sha256').write_text(
-        driver.sha_of_bytes(changed) + '  channel-rust-1.98.1.toml\n')
+        driver.sha_of_bytes(changed) + '  channel-rust-1.100.1.toml\n')
     signed = Path(tempfile.mkdtemp(dir=fixture_root.root)) / 'real-resign-2'
     signed.write_bytes(changed)
     signature = fixture.armored_sign(signed, fixture.sign_env(dist))

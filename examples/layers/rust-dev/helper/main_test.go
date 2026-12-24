@@ -65,34 +65,34 @@ func TestStatusMatrix(t *testing.T) {
 			"usage: " + usageText},
 		{"verify-installed without --rustup-home",
 			[]string{"verify-installed", committed, "--arch", "amd64", "--expect-channel",
-				"1.98.1", "--cargo-home", "/tmp"}, nil, 2, "", "usage: " + usageText},
+				"1.100.1", "--cargo-home", "/tmp"}, nil, 2, "", "usage: " + usageText},
 		{"verify-installed with --arch riscv64",
 			[]string{"verify-installed", committed, "--arch", "riscv64", "--expect-channel",
-				"1.98.1", "--rustup-home", "/tmp", "--cargo-home", "/tmp"}, nil, 2, "",
+				"1.100.1", "--rustup-home", "/tmp", "--cargo-home", "/tmp"}, nil, 2, "",
 			"usage: " + usageText},
-		{"install without --arch", []string{"install", committed, "--expect-channel", "1.98.1",
+		{"install without --arch", []string{"install", committed, "--expect-channel", "1.100.1",
 			"--rustup-home", "/tmp", "--cargo-home", "/tmp"}, nil, 2, "", "usage: " + usageText},
 		{"install with --arch riscv64", []string{"install", committed, "--arch", "riscv64",
-			"--expect-channel", "1.98.1", "--rustup-home", "/tmp", "--cargo-home", "/tmp"},
+			"--expect-channel", "1.100.1", "--rustup-home", "/tmp", "--cargo-home", "/tmp"},
 			nil, 2, "", "usage: " + usageText},
 		{"install over an existing home", []string{"install", committed, "--arch", "amd64",
-			"--expect-channel", "1.98.1", "--rustup-home", "/tmp", "--cargo-home",
+			"--expect-channel", "1.100.1", "--rustup-home", "/tmp", "--cargo-home",
 			filepath.Join(t.TempDir(), "cargo")}, nil, 1, "",
 			"rust_toolchain: refusing to install over an existing path: /tmp"},
 		{"install with a missing work dir", []string{"install", committed, "--arch", "amd64",
-			"--expect-channel", "1.98.1", "--rustup-home", filepath.Join(t.TempDir(), "r"),
+			"--expect-channel", "1.100.1", "--rustup-home", filepath.Join(t.TempDir(), "r"),
 			"--cargo-home", filepath.Join(t.TempDir(), "c"), "--work-dir",
 			filepath.Join(t.TempDir(), "absent")}, nil, 1, "",
 			"rust_toolchain: --work-dir must be an existing directory"},
 		{"check over an empty directory", []string{"check", t.TempDir()}, nil, 1, "",
 			"rust_toolchain: missing input: pin.json"},
 		{"asserted channel", []string{"check", committed, "--expect-channel", "9.9.9"}, nil, 1,
-			"", "rust_toolchain: pin channel 1.98.1 != asserted channel 9.9.9"},
+			"", "rust_toolchain: pin channel 1.100.1 != asserted channel 9.9.9"},
 		{"empty asserted channel", []string{"check", committed, "--expect-channel", ""}, nil, 1,
-			"", "rust_toolchain: pin channel 1.98.1 != asserted channel "},
-		{"the committed pin", []string{"check", committed}, nil, 0, "1.98.1\n", ""},
+			"", "rust_toolchain: pin channel 1.100.1 != asserted channel "},
+		{"the committed pin", []string{"check", committed}, nil, 0, "1.100.1\n", ""},
 		{"an unset verb with the environment set", []string{"check", committed},
-			[]string{"RUST_TOOLCHAIN=1.98.1"}, 0, "1.98.1\n", ""},
+			[]string{"RUST_TOOLCHAIN=1.100.1"}, 0, "1.100.1\n", ""},
 	}
 	for _, test := range cases {
 		t.Run(test.label, func(t *testing.T) {
@@ -111,7 +111,7 @@ func TestStatusMatrix(t *testing.T) {
 	t.Run("env does not supply a flag", func(t *testing.T) {
 		// `--expect-channel` is required by verify-installed; an ambient
 		// RUST_TOOLCHAIN must not stand in for it.
-		_, stderr, status := runBuilt(t, binary, []string{"RUST_TOOLCHAIN=1.98.1"},
+		_, stderr, status := runBuilt(t, binary, []string{"RUST_TOOLCHAIN=1.100.1"},
 			"verify-installed", committed, "--arch", "amd64", "--rustup-home", "/tmp",
 			"--cargo-home", "/tmp")
 		if status != 2 {
@@ -136,7 +136,7 @@ func TestNoArgumentReadsTheEnvironment(t *testing.T) {
 	}
 	// The grammar reading the environment is the other half: a verb that needs a
 	// flag must still need it with the matching variable set.
-	t.Setenv("EXPECT_CHANNEL", "1.98.1")
+	t.Setenv("EXPECT_CHANNEL", "1.100.1")
 	binary := build(t, "")
 	_, stderr, status := runBuilt(t, binary, nil, "verify-installed", committedPinDir(t),
 		"--arch", "amd64", "--rustup-home", "/tmp", "--cargo-home", "/tmp")
@@ -152,7 +152,7 @@ func TestCheckCommittedData(t *testing.T) {
 	scratch := t.TempDir()
 	stdout, stderr, status := runBuilt(t, binary, []string{"TMPDIR=" + scratch},
 		"check", committedPinDir(t))
-	if status != 0 || stdout != "1.98.1\n" || stderr != "" {
+	if status != 0 || stdout != "1.100.1\n" || stderr != "" {
 		t.Fatalf("status %d, stdout %q, stderr %q", status, stdout, stderr)
 	}
 	entries, err := os.ReadDir(scratch)

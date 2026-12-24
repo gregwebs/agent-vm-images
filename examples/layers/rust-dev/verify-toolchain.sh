@@ -115,6 +115,73 @@ HOME="$kache_scratch" TMPDIR="$kache_scratch" "$KACHE_DIR/bin/kache" doctor --pr
 # Explicitly, not through the EXIT trap: the Verus branch below installs its own.
 rm -rf "$kache_scratch"
 
+# Cargo release cooldown: resolve a fresh dependency graph against a local
+# registry holding one old and one freshly published version. The project's
+# .cargo/config.toml tries to turn the guard off, so the image's environment
+# variables must win; dropping either ENV line flips the selected version to
+# the younger release. The scratch directory keeps this independent of the
+# guest's cache and of the image's kache policy.
+cooldown_scratch=$(mktemp -d)
+cooldown_project="$cooldown_scratch/project"
+cooldown_registry="$cooldown_scratch/registry"
+mkdir -p "$cooldown_registry/index/co/ol" "$cooldown_project/src" "$cooldown_project/.cargo" \
+    "$cooldown_scratch/build" "$cooldown_scratch/home" "$cooldown_scratch/cargo-home"
+printf '[package]\nname = "cooldown-check"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\ncooldown-probe = "1"\n' \
+    >"$cooldown_project/Cargo.toml"
+printf 'fn main() {}\n' >"$cooldown_project/src/main.rs"
+printf '[source.crates-io]\nreplace-with = "local"\n\n[source.local]\nlocal-registry = "%s"\n\n[registry]\nglobal-min-publish-age = "0"\n\n[resolver]\nincompatible-publish-age = "allow"\n' \
+    "$cooldown_registry" >"$cooldown_project/.cargo/config.toml"
+: >"$cooldown_registry/index/co/ol/cooldown-probe"
+for cooldown_version in 1.0.0 1.1.0; do
+    cooldown_crate="cooldown-probe-$cooldown_version"
+    mkdir -p "$cooldown_scratch/build/$cooldown_crate/src"
+    printf '[package]\nname = "cooldown-probe"\nversion = "%s"\nedition = "2021"\n' \
+        "$cooldown_version" >"$cooldown_scratch/build/$cooldown_crate/Cargo.toml"
+    printf 'pub fn probe() {}\n' >"$cooldown_scratch/build/$cooldown_crate/src/lib.rs"
+    tar -C "$cooldown_scratch/build" -czf "$cooldown_registry/$cooldown_crate.crate" "$cooldown_crate"
+    cooldown_sha=$(sha256sum "$cooldown_registry/$cooldown_crate.crate")
+    cooldown_sha=${cooldown_sha%% *}
+    if [ "$cooldown_version" = 1.0.0 ]; then
+        cooldown_pubtime=2000-01-01T00:00:00Z
+    else
+        cooldown_pubtime=2999-01-01T00:00:00Z
+    fi
+    printf '{"name":"cooldown-probe","vers":"%s","deps":[],"cksum":"%s","features":{},"yanked":false,"links":null,"pubtime":"%s"}\n' \
+        "$cooldown_version" "$cooldown_sha" "$cooldown_pubtime" \
+        >>"$cooldown_registry/index/co/ol/cooldown-probe"
+done
+cooldown_lock() {
+    local log=$1
+    shift
+    rm -f "$cooldown_project/Cargo.lock"
+    (
+        cd "$cooldown_project"
+        unset RUSTC_WRAPPER
+        env HOME="$cooldown_scratch/home" CARGO_HOME="$cooldown_scratch/cargo-home" \
+            TMPDIR="$cooldown_scratch" CARGO_TARGET_DIR="$cooldown_scratch/target" "$@" \
+            cargo generate-lockfile --offline
+    ) >"$log" 2>&1
+}
+cooldown_locked_version() {
+    awk '/^name = "cooldown-probe"$/{ found=1; next }
+         found && /^version = "/{ gsub(/"/, "", $3); print $3; exit }' "$1"
+}
+cooldown_lock "$cooldown_scratch/inherited.log"
+[ "$(cooldown_locked_version "$cooldown_project/Cargo.lock")" = 1.0.0 ] || {
+    echo "verify-toolchain: cargo cooldown did not select the old release under the image ENV" >&2
+    cat "$cooldown_scratch/inherited.log" >&2
+    rm -rf "$cooldown_scratch"
+    exit 1
+}
+cooldown_lock "$cooldown_scratch/opt-out.log" CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE=0
+[ "$(cooldown_locked_version "$cooldown_project/Cargo.lock")" = 1.1.0 ] || {
+    echo "verify-toolchain: cargo cooldown opt-out did not select the young release" >&2
+    cat "$cooldown_scratch/opt-out.log" >&2
+    rm -rf "$cooldown_scratch"
+    exit 1
+}
+rm -rf "$cooldown_scratch"
+
 if [ "$arch" = amd64 ]; then
     verus="$VERUS_DIR/verus-x86-linux/verus"
     "$verus" --version

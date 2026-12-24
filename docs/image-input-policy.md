@@ -76,6 +76,14 @@ owning writer still authenticates the selected payload's bytes. Codex and claude
 keep their own release channel as the ceiling (the GitHub release and the native
 channel); the registry supplies only the publish dates.
 
+The `rust-dev` guest image also applies Cargo's own release cooldown at runtime,
+with `CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="1 week"` and
+`CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=deny`. It is a guest dependency
+resolution guard, not a pin-selection policy: image builds still consume
+committed exact pins, the environment outranks project config, and an existing
+`Cargo.lock` wins. `cargo install` ignores the cooldown, registries without
+publish times are unaffected, and cargo older than 1.100 ignores both settings.
+
 ## What this guarantee is, and is not
 
 The committed pin binds the *source identity and selection* of a parent. It does

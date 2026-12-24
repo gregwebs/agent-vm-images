@@ -1158,6 +1158,8 @@ run_docker() { # ARGS...
     case "$last" in
         *'env | sort'*)
             printf 'RUSTUP_AUTO_INSTALL=0\n'
+            printf 'CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE=1 week\n'
+            printf 'CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=deny\n'
             printf 'RUSTC_WRAPPER=/opt/kache/bin/kache\n'
             printf 'KACHE_CONFIG=/opt/kache/config.toml\n'
             printf 'KACHE_CACHE_DIR=/var/tmp/kache\n'
@@ -1182,7 +1184,7 @@ run_docker() { # ARGS...
                 exit 1 ;;
             *'env -u RUSTUP_AUTO_INSTALL cargo build'*)
                 [ "$persisted" = enable ] &&
-                    printf 'request /dist/channel-rust-1.98.1.toml\n' \
+                    printf 'request /dist/channel-rust-1.100.1.toml\n' \
                         >>"$state/requests.$(cat "$state/canary")"
                 exit 1 ;;
             *) exit 0 ;;
@@ -1640,13 +1642,15 @@ run_bounded inspect-env "$RUN_SECONDS" "$LOG_DIR/inspect.log" \
 # PATH leads with the farm, and the farm is a read-only part of /opt like the
 # toolchain it shadows.
 if grep -qx 'RUSTUP_AUTO_INSTALL=0' "$LOG_DIR/inspect.log" &&
+    grep -qx 'CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE=1 week' "$LOG_DIR/inspect.log" &&
+    grep -qx 'CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=deny' "$LOG_DIR/inspect.log" &&
     grep -qx 'RUSTC_WRAPPER=/opt/kache/bin/kache' "$LOG_DIR/inspect.log" &&
     grep -qx 'KACHE_CONFIG=/opt/kache/config.toml' "$LOG_DIR/inspect.log" &&
     grep -qx 'KACHE_CACHE_DIR=/var/tmp/kache' "$LOG_DIR/inspect.log" &&
     grep -qE '^PATH=/opt/kache/shims:/opt/kache/bin:' "$LOG_DIR/inspect.log" &&
     ! grep -q '^CARGO_HOME=' "$LOG_DIR/inspect.log" &&
     ! grep -q '^RUSTUP_TOOLCHAIN=' "$LOG_DIR/inspect.log"; then
-    pass 'image ENV: RUSTUP_AUTO_INSTALL=0, kache as RUSTC_WRAPPER, the C/C++ shims first on PATH, the kache policy and store selected, no CARGO_HOME and no forced toolchain'
+    pass 'image ENV: RUSTUP_AUTO_INSTALL=0, cargo release cooldown, kache as RUSTC_WRAPPER, the C/C++ shims first on PATH, the kache policy and store selected, no CARGO_HOME and no forced toolchain'
 else
     fail 'image ENV contract'
 fi

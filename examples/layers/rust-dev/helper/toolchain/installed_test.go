@@ -35,14 +35,14 @@ func newInstalledTree(t *testing.T, arch Architecture) (Homes, string) {
 	root := t.TempDir()
 	homes := Homes{Rustup: filepath.Join(root, "rustup"), Cargo: filepath.Join(root, "cargo")}
 	populateInstalledTree(t, homes, arch)
-	return homes, "1.98.1-" + string(arch.Host())
+	return homes, "1.100.1-" + string(arch.Host())
 }
 
 func populateInstalledTree(t *testing.T, homes Homes, arch Architecture) {
 	t.Helper()
 	rustupHome := homes.Rustup
 	cargoHome := homes.Cargo
-	channel := "1.98.1"
+	channel := "1.100.1"
 	toolchain := channel + "-" + string(arch.Host())
 	if err := os.MkdirAll(filepath.Join(rustupHome, "toolchains", toolchain, "lib", "rustlib",
 		string(arch.Host()), "lib"), 0o755); err != nil {
@@ -83,13 +83,13 @@ func cleanOutputs(arch Architecture) map[string]Result {
 	}
 	return map[string]Result{
 		"rustup --version":                  {Stdout: "rustup 1.28.2 (e4f3ad6f8 2025-04-28)\n"},
-		"rustup toolchain list":             {Stdout: "1.98.1-" + string(arch.Host()) + " (active, default)\n"},
+		"rustup toolchain list":             {Stdout: "1.100.1-" + string(arch.Host()) + " (active, default)\n"},
 		"rustup component list --installed": {Stdout: lines},
 		"rustup target list --installed":    {Stdout: string(arch.Musl()) + "\n" + string(arch.Host()) + "\n"},
-		"rustc -vV": {Stdout: "rustc 1.98.1 (48a229cea 2026-09-01)\nbinary: rustc\nhost: " +
-			string(arch.Host()) + "\nrelease: 1.98.1\n"},
-		"cargo --version":        {Stdout: "cargo 1.98.1\n"},
-		"cargo clippy --version": {Stdout: "clippy 0.1.98\n"},
+		"rustc -vV": {Stdout: "rustc 1.100.1 (20ddd0171 2026-11-25)\nbinary: rustc\nhost: " +
+			string(arch.Host()) + "\nrelease: 1.100.1\n"},
+		"cargo --version":        {Stdout: "cargo 1.100.1\n"},
+		"cargo clippy --version": {Stdout: "clippy 0.1.100\n"},
 		"rustfmt --version":      {Stdout: "rustfmt 1.8.0\n"},
 	}
 }
@@ -129,17 +129,17 @@ func TestCheckInstalled(t *testing.T) {
 			rewriteSettings(t, homes, `profile = "minimal"`, `profile = 2026-01-01`)
 		}, "installed: rustup setting profile is"},
 		{"default toolchain wrong", func(t *testing.T, homes Homes, outputs map[string]Result, runner *fakeRunner) {
-			rewriteSettings(t, homes, `default_toolchain = "1.98.1-`,
-				`default_toolchain = "1.98.0-`)
+			rewriteSettings(t, homes, `default_toolchain = "1.100.1-`,
+				`default_toolchain = "1.100.0-`)
 		}, "installed: rustup default toolchain is not the pinned exact channel"},
 		{"RUSTUP_TOOLCHAIN key", func(t *testing.T, homes Homes, outputs map[string]Result, runner *fakeRunner) {
-			appendSettings(t, homes, `RUSTUP_TOOLCHAIN = "1.98.1-x86_64-unknown-linux-gnu"`)
+			appendSettings(t, homes, `RUSTUP_TOOLCHAIN = "1.100.1-x86_64-unknown-linux-gnu"`)
 		}, "installed: rustup settings override RUSTUP_TOOLCHAIN"},
 		{"rustup 1.28.1", func(t *testing.T, homes Homes, outputs map[string]Result, runner *fakeRunner) {
 			outputs["rustup --version"] = Result{Stdout: "rustup 1.28.1 (e4f3ad6f8 2025-04-28)\n"}
 		}, "installed: rustup is not 1.28.2"},
 		{"extra toolchain", func(t *testing.T, homes Homes, outputs map[string]Result, runner *fakeRunner) {
-			outputs["rustup toolchain list"] = Result{Stdout: "1.98.1-x86_64-unknown-linux-gnu (active, default)\n" +
+			outputs["rustup toolchain list"] = Result{Stdout: "1.100.1-x86_64-unknown-linux-gnu (active, default)\n" +
 				"stable-x86_64-unknown-linux-gnu\n"}
 		}, "installed: unexpected toolchains"},
 		{"component missing", func(t *testing.T, homes Homes, outputs map[string]Result, runner *fakeRunner) {
@@ -156,16 +156,16 @@ func TestCheckInstalled(t *testing.T) {
 		}, "installed: missing x86_64-unknown-linux-musl standard library"},
 		{"std has no rlib", func(t *testing.T, homes Homes, outputs map[string]Result, runner *fakeRunner) {
 			if err := os.Remove(filepath.Join(homes.Rustup, "toolchains",
-				"1.98.1-x86_64-unknown-linux-gnu", "lib", "rustlib",
+				"1.100.1-x86_64-unknown-linux-gnu", "lib", "rustlib",
 				"x86_64-unknown-linux-gnu", "lib", "libstd.rlib")); err != nil {
 				t.Fatal(err)
 			}
 		}, "installed: missing x86_64-unknown-linux-gnu standard library"},
 		{"rustc release wrong", func(t *testing.T, homes Homes, outputs map[string]Result, runner *fakeRunner) {
-			outputs["rustc -vV"] = Result{Stdout: "release: 1.98.0\nhost: x86_64-unknown-linux-gnu\n"}
-		}, "installed: rustc release '1.98.0' != 1.98.1"},
+			outputs["rustc -vV"] = Result{Stdout: "release: 1.100.0\nhost: x86_64-unknown-linux-gnu\n"}
+		}, "installed: rustc release '1.100.0' != 1.100.1"},
 		{"rustc host wrong", func(t *testing.T, homes Homes, outputs map[string]Result, runner *fakeRunner) {
-			outputs["rustc -vV"] = Result{Stdout: "release: 1.98.1\nhost: aarch64-unknown-linux-gnu\n"}
+			outputs["rustc -vV"] = Result{Stdout: "release: 1.100.1\nhost: aarch64-unknown-linux-gnu\n"}
 		}, "installed: rustc host 'aarch64-unknown-linux-gnu' != x86_64-unknown-linux-gnu"},
 		{"clippy fails", func(t *testing.T, homes Homes, outputs map[string]Result, runner *fakeRunner) {
 			outputs["cargo clippy --version"] = Result{Status: 1, Stderr: "error: no such command\n"}
@@ -324,7 +324,7 @@ func appendSettings(t *testing.T, homes Homes, line string) {
 func removeStd(t *testing.T, homes Homes, target string) {
 	t.Helper()
 	if err := os.RemoveAll(filepath.Join(homes.Rustup, "toolchains",
-		"1.98.1-x86_64-unknown-linux-gnu", "lib", "rustlib", target)); err != nil {
+		"1.100.1-x86_64-unknown-linux-gnu", "lib", "rustlib", target)); err != nil {
 		t.Fatal(err)
 	}
 }
